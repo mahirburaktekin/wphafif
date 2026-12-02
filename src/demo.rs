@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use slint::ComponentHandle;
+
 use crate::AppWindow;
 use crate::store::Msg;
 use crate::ui::{self, Shared};
@@ -41,6 +43,7 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
                     sender: sender.to_string(),
                     text: text.to_string(),
                     ts: now - ago,
+                    failed: mode == "extras" && *me && i == 0 && j == 1,
                 });
             }
             let chat = data.chat_mut(id);
@@ -50,8 +53,29 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
             chat.unread = if i == 1 { 3 } else { 0 };
         }
     }
+    if mode == "empty" {
+        shared.data.lock().unwrap().chats.clear();
+        app.set_connection_status("Bağlantı koptu, tekrar deneniyor…".into());
+        app.set_online(false);
+        app.set_view("main".into());
+        ui::refresh(app, shared);
+        return;
+    }
     app.set_connection_status("Çevrimiçi".into());
+    app.set_online(true);
     app.set_view("main".into());
-    app.set_current_chat_id("905551112233@s.whatsapp.net".into());
+    if mode == "extras" {
+        // Shows the jump button and the copy toast together.
+        app.set_toast("Kopyalandı".into());
+        let weak = app.as_weak();
+        slint::Timer::single_shot(std::time::Duration::from_millis(300), move || {
+            if let Some(app) = weak.upgrade() {
+                app.set_show_jump(true);
+            }
+        });
+        app.set_draft("Yarın görüşürüz".into());
+    }
+    let open = if mode == "group" { "120363000000000001@g.us" } else { "905551112233@s.whatsapp.net" };
+    app.set_current_chat_id(open.into());
     ui::refresh(app, shared);
 }

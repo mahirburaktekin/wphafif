@@ -17,6 +17,8 @@ export struct MsgItem {
     sender: string,
     show-sender: bool,
     day-label: string,
+    // "" (sent), "pending" or "failed"; only used for own messages
+    status: string,
 }
 
 global Theme {
@@ -29,6 +31,9 @@ global Theme {
     out property <color> text: #e8ecf3;
     out property <color> muted: #8a94a6;
     out property <color> accent: #5b8cff;
+    out property <color> online: #3fb68b;
+    out property <color> warn: #e39b3b;
+    out property <color> danger: #ef6b73;
     out property <color> bubble-in: #1c2230;
     out property <color> bubble-out: #2a4378;
     out property <length> radius: 14px;
@@ -237,14 +242,18 @@ component ChatRow inherits Rectangle {
 component Bubble inherits HorizontalLayout {
     in property <MsgItem> msg;
     in property <length> max-bubble-width;
+    callback copy(string);
     alignment: msg.mine ? LayoutAlignment.end : LayoutAlignment.start;
     padding-left: 18px;
     padding-right: 18px;
 
     Rectangle {
         max-width: root.max-bubble-width;
-        background: msg.mine ? Theme.bubble-out : Theme.bubble-in;
+        background: (msg.mine ? Theme.bubble-out : Theme.bubble-in).brighter(touch.has-hover ? 6% : 0%);
         border-radius: Theme.radius;
+        touch := TouchArea {
+            double-clicked => { root.copy(msg.text); }
+        }
         VerticalLayout {
             padding-left: 12px;
             padding-right: 12px;
@@ -263,13 +272,67 @@ component Bubble inherits HorizontalLayout {
                 font-size: 14px;
                 wrap: word-wrap;
             }
-            Text {
-                text: msg.time;
-                color: msg.mine ? #b9c8ea : Theme.muted;
-                font-size: 10px;
-                horizontal-alignment: right;
+            HorizontalLayout {
+                alignment: end;
+                spacing: 4px;
+                if msg.status == "failed": Text {
+                    text: "Gönderilemedi";
+                    color: Theme.danger;
+                    font-size: 10px;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: msg.time;
+                    color: msg.mine ? #b9c8ea : Theme.muted;
+                    font-size: 10px;
+                    vertical-alignment: center;
+                }
+                // Sent: a check mark. Sending: a hollow dot.
+                if msg.mine && msg.status == "": Path {
+                    width: 11px;
+                    height: 8px;
+                    viewbox-width: 11;
+                    viewbox-height: 8;
+                    commands: "M 1 4 L 4 7 L 10 1";
+                    stroke: #b9c8ea;
+                    stroke-width: 1.4px;
+                }
+                if msg.mine && msg.status == "pending": VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 7px;
+                        height: 7px;
+                        border-radius: 3.5px;
+                        border-width: 1.2px;
+                        border-color: #b9c8ea;
+                    }
+                }
             }
         }
+    }
+}
+
+component SendButton inherits Rectangle {
+    in property <bool> enabled;
+    callback clicked;
+    width: 40px;
+    height: 40px;
+    border-radius: 20px;
+    background: !enabled ? Theme.line : ta.pressed ? Theme.accent.darker(20%) : ta.has-hover ? Theme.accent.brighter(10%) : Theme.accent;
+    animate background { duration: 120ms; }
+    Path {
+        width: 16px;
+        height: 16px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: "M 8 14 L 8 2 M 3 7 L 8 2 L 13 7";
+        stroke: root.enabled ? white : Theme.muted;
+        stroke-width: 2px;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
     }
 }
 
@@ -279,11 +342,26 @@ component ChatView inherits Rectangle {
     in property <ChatItem> chat;
     in property <[MsgItem]> messages;
     in-out property <string> draft;
+    in-out property <bool> show-jump;
+    in property <string> toast;
     callback send(string);
+    callback copy(string);
     background: Theme.panel;
+
+    out property <bool> at-bottom: scroller.content-y <= scroller.visible-height - scroller.content-height + 48px;
+    changed at-bottom => {
+        if self.at-bottom {
+            self.show-jump = false;
+        }
+    }
 
     public function scroll-to-bottom() {
         scroller.content-y = min(0px, scroller.visible-height - scroller.content-height);
+        root.show-jump = false;
+    }
+
+    public function focus-input() {
+        input.focus();
     }
 
     VerticalLayout {
@@ -331,7 +409,11 @@ component ChatView inherits Rectangle {
                             }
                         }
                     }
-                    Bubble { msg: m; max-bubble-width: scroller.visible-width * 0.68; }
+                    Bubble {
+                        msg: m;
+                        max-bubble-width: scroller.visible-width * 0.68;
+                        copy(t) => { root.copy(t); }
+                    }
                 }
             }
         }
@@ -352,9 +434,7 @@ component ChatView inherits Rectangle {
                         }
                     }
                 }
-                PrimaryButton {
-                    width: 88px;
-                    label: "Gönder";
+                SendButton {
                     enabled: root.draft != "";
                     clicked => {
                         root.send(root.draft);
@@ -365,10 +445,60 @@ component ChatView inherits Rectangle {
             }
         }
     }
+
+    // "Jump to newest" button, shown when new messages arrive while scrolled up.
+    if root.show-jump: Rectangle {
+        x: parent.width - self.width - 24px;
+        y: parent.height - 64px - self.height - 16px;
+        width: 40px;
+        height: 40px;
+        border-radius: 20px;
+        background: jump.has-hover ? Theme.selected : Theme.hover;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: #00000060;
+        Path {
+            width: 14px;
+            height: 14px;
+            viewbox-width: 14;
+            viewbox-height: 14;
+            commands: "M 7 2 L 7 12 M 2.5 7.5 L 7 12 L 11.5 7.5";
+            stroke: Theme.text;
+            stroke-width: 1.8px;
+        }
+        Rectangle {
+            x: parent.width - 10px;
+            y: 0px;
+            width: 10px;
+            height: 10px;
+            border-radius: 5px;
+            background: Theme.accent;
+        }
+        jump := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.scroll-to-bottom(); }
+        }
+    }
+
+    if root.toast != "": Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 64px + 14px;
+        width: toast-text.preferred-width + 28px;
+        height: 32px;
+        border-radius: 16px;
+        background: Theme.selected;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: #00000060;
+        toast-text := Text {
+            text: root.toast;
+            color: Theme.text;
+            font-size: 12px;
+        }
+    }
 }
 
 export component AppWindow inherits Window {
-    title: "Hafif";
+    in property <int> total-unread;
+    title: total-unread > 0 ? "Hafif (" + total-unread + ")" : "Hafif";
     preferred-width: 1180px;
     preferred-height: 760px;
     min-width: 760px;
@@ -379,6 +509,7 @@ export component AppWindow inherits Window {
     // "connecting" | "login" | "main"
     in property <string> view: "connecting";
     in property <string> connection-status;
+    in property <bool> online;
 
     // login
     in property <image> qr;
@@ -397,9 +528,21 @@ export component AppWindow inherits Window {
     callback open-chat(string);
     callback search-changed(string);
     callback send-text(string, string);
+    callback copy-text(string);
+    in-out property <string> draft;
+    in-out property <bool> show-jump;
+    in property <string> toast;
 
     public function scroll-to-bottom() {
         chat-view.scroll-to-bottom();
+    }
+
+    public function focus-input() {
+        chat-view.focus-input();
+    }
+
+    public pure function at-bottom() -> bool {
+        chat-view.at-bottom
     }
 
     if root.view == "connecting": Rectangle {
@@ -433,7 +576,27 @@ export component AppWindow inherits Window {
                     padding-right: 18px;
                     alignment: space-between;
                     Text { text: "Sohbetler"; color: Theme.text; font-size: 20px; font-weight: 700; vertical-alignment: center; }
-                    Text { text: root.connection-status; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: end;
+                        if !root.online: Text {
+                            text: root.connection-status;
+                            color: Theme.muted;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            max-width: 180px;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 8px;
+                                height: 8px;
+                                border-radius: 4px;
+                                background: root.online ? Theme.online : Theme.warn;
+                            }
+                        }
+                    }
                 }
                 HorizontalLayout {
                     padding-left: 12px;
@@ -445,14 +608,24 @@ export component AppWindow inherits Window {
                         edited(t) => { root.search-changed(t); }
                     }
                 }
-                ListView {
-                    for c in root.chats: ChatRow {
-                        chat: c;
-                        active: c.id == root.current-chat-id;
-                        clicked => {
-                            root.current-chat-id = c.id;
-                            root.open-chat(c.id);
+                Rectangle {
+                    vertical-stretch: 1;
+                    ListView {
+                        for c in root.chats: ChatRow {
+                            chat: c;
+                            active: c.id == root.current-chat-id;
+                            clicked => {
+                                root.current-chat-id = c.id;
+                                root.open-chat(c.id);
+                            }
                         }
+                    }
+                    if root.chats.length == 0: Text {
+                        y: 40px;
+                        height: 20px;
+                        text: root.search != "" ? "Sonuç yok" : "Sohbetler yükleniyor…";
+                        color: Theme.muted;
+                        horizontal-alignment: center;
                     }
                 }
             }
@@ -466,7 +639,11 @@ export component AppWindow inherits Window {
                 subtitle: root.current-subtitle;
                 chat: root.current-chat;
                 messages: root.messages;
+                draft <=> root.draft;
+                show-jump <=> root.show-jump;
+                toast: root.toast;
                 send(t) => { root.send-text(root.current-chat-id, t); }
+                copy(t) => { root.copy-text(t); }
             }
             if root.current-chat-id == "": Rectangle {
                 background: Theme.panel;

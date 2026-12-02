@@ -2036,6 +2036,7 @@ dependencies = [
 name = "hafif"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "chrono",
  "dirs",
  "env_logger",

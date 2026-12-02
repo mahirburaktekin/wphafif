@@ -17,6 +17,16 @@ pub struct Msg {
     pub sender: String,
     pub text: String,
     pub ts: i64,
+    /// Own message the server did not accept.
+    #[serde(default)]
+    pub failed: bool,
+}
+
+impl Msg {
+    /// Own message still on its way to the server.
+    pub fn pending(&self) -> bool {
+        self.from_me && !self.failed && self.id.starts_with("local-")
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

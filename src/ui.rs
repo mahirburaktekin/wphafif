@@ -1,6 +1,7 @@
 //! Glue between the shared chat data and the Slint window.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -84,6 +85,9 @@ struct Models {
     messages: Rc<VecModel<MsgItem>>,
     /// (chat id, message count, last message id) of what is on screen.
     shown: (String, usize, String),
+    /// Unsent text per chat, kept while switching between chats.
+    drafts: HashMap<String, SharedString>,
+    toast_timer: Option<slint::Timer>,
 }
 
 thread_local! {
@@ -101,13 +105,39 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
         let weak = app.as_weak();
         app.on_open_chat(move |id| {
             *s.current.lock().unwrap() = id.to_string();
+            if let Some(app) = weak.upgrade() {
+                MODELS.with_borrow_mut(|m| {
+                    // The chat whose messages are on screen owns the draft.
+                    let previous = m.shown.0.clone();
+                    if previous != id.as_str() {
+                        let draft = app.get_draft();
+                        if draft.is_empty() {
+                            m.drafts.remove(&previous);
+                        } else {
+                            m.drafts.insert(previous, draft);
+                        }
+                        app.set_draft(m.drafts.remove(id.as_str()).unwrap_or_default());
+                    }
+                });
+            }
             if let Some(chat) = s.data.lock().unwrap().chats.get_mut(id.as_str()) {
                 chat.unread = 0;
             }
             s.dirty.store(true, Ordering::Relaxed);
             if let Some(app) = weak.upgrade() {
                 refresh(&app, &s);
+                app.invoke_focus_input();
             }
+        });
+    }
+    {
+        let weak = app.as_weak();
+        app.on_copy_text(move |text| {
+            let Some(app) = weak.upgrade() else { return };
+            let ok = arboard::Clipboard::new()
+                .and_then(|mut c| c.set_text(text.to_string()))
+                .is_ok();
+            show_toast(&app, if ok { "Kopyalandı" } else { "Kopyalanamadı" });
         });
     }
     {
@@ -135,8 +165,12 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
         .collect();
     chats.sort_by(|a, b| b.last_ts.cmp(&a.last_ts));
     let items: Vec<ChatItem> = chats.iter().take(600).map(|c| chat_item(c)).collect();
+    let total_unread: u32 = data.chats.values().map(|c| c.unread).sum();
+    app.set_total_unread(total_unread.min(i32::MAX as u32) as i32);
 
     let open = data.chats.get(&current);
+    // Read before the message list changes: were we following the newest?
+    let was_at_bottom = app.invoke_at_bottom();
     let scroll = MODELS.with_borrow_mut(|m| {
         if !same_items(&m.chats, &items) {
             m.chats.set_vec(items);
@@ -154,9 +188,21 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
         if m.shown == key {
             return false;
         }
+        let switched = m.shown.0 != key.0;
+        let grew = !switched && key.1 >= m.shown.1;
+        let own_last = chat.msgs.last().is_some_and(|x| x.from_me);
         m.messages.set_vec(message_items(chat));
         m.shown = key;
-        true
+        if switched || own_last || was_at_bottom {
+            true
+        } else {
+            // Something arrived while the user reads older messages: leave
+            // the position alone and offer the jump button instead.
+            if grew {
+                app.set_show_jump(true);
+            }
+            false
+        }
     });
 
     if let Some(chat) = open {
@@ -247,6 +293,14 @@ fn message_items(c: &Chat) -> Vec<MsgItem> {
             sender: m.sender.clone().into(),
             show_sender,
             day_label: day_label.into(),
+            status: if m.failed {
+                "failed"
+            } else if m.pending() {
+                "pending"
+            } else {
+                ""
+            }
+            .into(),
         });
     }
     out
@@ -287,6 +341,20 @@ fn tint(id: &str) -> Color {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     id.hash(&mut h);
     Color::from_argb_encoded(0xff00_0000 | PALETTE[(h.finish() % 8) as usize])
+}
+
+/// Shows a short message above the input box for a moment.
+fn show_toast(app: &AppWindow, text: &str) {
+    app.set_toast(text.into());
+    let weak = app.as_weak();
+    let timer = slint::Timer::default();
+    timer.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(1400), move || {
+        if let Some(app) = weak.upgrade() {
+            app.set_toast("".into());
+        }
+    });
+    // Replacing the previous timer cancels it, so quick repeats stay visible.
+    MODELS.with_borrow_mut(|m| m.toast_timer = Some(timer));
 }
 
 /// Shows a desktop notification without blocking the caller.

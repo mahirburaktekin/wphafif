@@ -12,7 +12,11 @@ WhatsApp bağlantısı [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust
 - Sohbet listesi, arama, okunmamış sayısı
 - Yazılı mesaj gönderme ve alma (gruplar dahil), medya mesajları yazı olarak görünür (`[Fotoğraf]` gibi)
 - İlk bağlanmada geçmiş sohbetlerin yüklenmesi
-- Masaüstü bildirimleri
+- Masaüstü bildirimleri, pencere başlığında okunmamış sayısı
+- Mesaj durumu: gönderiliyor, gönderildi, gönderilemedi
+- Mesaja çift tıklayınca kopyalama
+- Sohbetler arasında geçerken yarım kalan mesaj (taslak) korunur
+- Yukarıdaki eski mesajları okurken yeni mesaj gelirse sayfa kaymaz, "en alta in" butonu çıkar
 
 Henüz yok: medya gösterme/gönderme, okundu bilgisi gönderme, yanıtlama, tepkiler, aramalar.
 
@@ -32,7 +36,7 @@ telefondan bağlı cihazı kaldırman yeterli.
 
 ## Geliştirme
 
-`HAFIF_DEMO=main` ya da `HAFIF_DEMO=login` ile uygulama örnek verilerle, internete bağlanmadan açılır.
+`HAFIF_DEMO` değişkenine `main`, `group`, `extras`, `empty` ya da `login` vererek uygulama örnek verilerle, internete bağlanmadan açılır.
 Tasarım üzerinde çalışırken işe yarar.
 
 - `ui/app.slint`: bütün arayüz

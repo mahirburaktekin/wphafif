@@ -134,6 +134,7 @@ async fn send_text(s: Arc<Shared>, client: Arc<Client>, chat: String, text: Stri
                 sender: "Sen".into(),
                 text: text.clone(),
                 ts: chrono::Utc::now().timestamp(),
+                failed: false,
             },
         );
     }
@@ -154,7 +155,7 @@ async fn send_text(s: Arc<Shared>, client: Arc<Client>, chat: String, text: Stri
             Ok(r) => m.id = r.message_id.to_string(),
             Err(e) => {
                 log::warn!("send failed: {e}");
-                m.text.push_str("\n(gönderilemedi)");
+                m.failed = true;
             }
         }
     }
@@ -198,6 +199,7 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
         Event::Connected(_) => {
             s.ui_do(|app| {
                 app.set_connection_status("Çevrimiçi".into());
+                app.set_online(true);
                 app.set_view("main".into());
             });
             let s = s.clone();
@@ -205,7 +207,10 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
             tokio::spawn(async move { load_group_names(s, client).await });
         }
         Event::Disconnected(_) => {
-            s.set_connection_status("Bağlantı koptu, tekrar deneniyor…");
+            s.ui_do(|app| {
+                app.set_online(false);
+                app.set_connection_status("Bağlantı koptu, tekrar deneniyor…".into());
+            });
         }
         Event::LoggedOut(_) => {
             s.ui_do(|app| {
@@ -316,6 +321,7 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
                     sender: sender.clone(),
                     text: text.clone(),
                     ts: info.timestamp.as_secs(),
+                    failed: false,
                 },
             );
             let chat = data.chat_mut(&chat_id);
@@ -386,14 +392,24 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync) {
                             format!("+{}", participant.split(['@', ':']).next().unwrap_or(""))
                         })
                 };
+                let ts = wmi.message_timestamp.unwrap_or(0) as i64;
+                // Without an id the message could not be told apart from
+                // others, so derive a stable one.
+                let msg_id = wmi
+                    .key
+                    .id
+                    .clone()
+                    .filter(|i| !i.is_empty())
+                    .unwrap_or_else(|| format!("hs-{ts}-{}-{}", from_me as u8, text.len()));
                 data.add_msg(
                     &id,
                     Msg {
-                        id: wmi.key.id.clone().unwrap_or_default(),
+                        id: msg_id,
                         from_me,
                         sender,
                         text,
-                        ts: wmi.message_timestamp.unwrap_or(0) as i64,
+                        ts,
+                        failed: false,
                     },
                 );
             }
