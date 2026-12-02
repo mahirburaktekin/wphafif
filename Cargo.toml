@@ -18,3 +18,8 @@ whatsapp-rust = "0.8.0"
 
 [build-dependencies]
 slint-build = "1.19.1"
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 4
