@@ -157,7 +157,7 @@ fn rename_media(s: &Shared, from: &str, to: &str) {
     }
 }
 
-fn finish(s: &Arc<Shared>, chat: &str, local: &str, result: Result<String, String>, sent: Option<&wa::Message>) {
+pub(crate) fn finish(s: &Arc<Shared>, chat: &str, local: &str, result: Result<String, String>, sent: Option<&wa::Message>) {
     {
         let mut data = s.data.lock().unwrap();
         match &result {

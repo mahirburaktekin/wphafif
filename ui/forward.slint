@@ -1,0 +1,154 @@
+// "İlet": picking the chats a message goes to. Rust fills ForwardState
+// (see src/forward.rs); several messages can be forwarded at once, so
+// multi-select only has to call ForwardState.start-with(ids).
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Avatar, Glass, GlassField, PrimaryButton } from "widgets.slint";
+import { MenuRow } from "controls.slint";
+
+export struct PickItem {
+    id: string,
+    name: string,
+    initial: string,
+    tint: color,
+    photo: image,
+    has-photo: bool,
+    group: bool,
+    selected: bool,
+}
+
+export global ForwardState {
+    in-out property <bool> open;
+    // "1 mesaj" / "3 mesaj"
+    in property <string> what;
+    in property <[PickItem]> chats;
+    in property <int> picked;
+    in-out property <string> search;
+    // Opens the picker for messages of the open chat, ids separated by
+    // newlines (for multi-select).
+    callback start-with(string);
+    callback search-changed(string);
+    callback toggle(string);
+    callback send();
+    callback cancel();
+}
+
+component PickRow inherits Rectangle {
+    in property <PickItem> item;
+    callback clicked;
+    height: 52px;
+    border-radius: 14px;
+    background: item.selected ? Theme.accent.with-alpha(0.22) : ta.has-hover ? #ffffff14 : transparent;
+    accessible-role: checkbox;
+    accessible-checked: item.selected;
+    accessible-label: item.name;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Avatar {
+                initial: item.initial;
+                tint: item.tint;
+                picture: item.photo;
+                has-picture: item.has-photo;
+                size: 36px;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text { text: item.name; color: Theme.text; font-size: 14px; overflow: elide; }
+            if item.group: Text { text: "Grup"; color: Theme.faint; font-size: 11px; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 20px;
+                height: 20px;
+                border-radius: 10px;
+                border-width: item.selected ? 0px : 1.5px;
+                border-color: #ffffff66;
+                background: item.selected ? Theme.accent : transparent;
+                if item.selected: Path {
+                    width: 12px;
+                    height: 12px;
+                    viewbox-width: 12;
+                    viewbox-height: 12;
+                    stroke: white;
+                    stroke-width: 2px;
+                    commands: "M 2 6.5 L 5 9.5 L 10 3";
+                }
+            }
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ForwardDialog inherits Rectangle {
+    background: #00000080;
+    TouchArea { clicked => { ForwardState.cancel(); } }
+    Glass {
+        width: min(440px, parent.width - 40px);
+        height: min(560px, parent.height - 80px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        radius: 26px;
+        film: Theme.glass-strong;
+        opaque: true;
+        TouchArea { }
+        VerticalLayout {
+            padding: 20px;
+            spacing: 10px;
+            Text {
+                text: "İlet · " + ForwardState.what;
+                color: Theme.text;
+                font-size: 17px;
+                font-weight: 600;
+            }
+            GlassField {
+                placeholder: "Sohbet ara";
+                search-icon: true;
+                text <=> ForwardState.search;
+                edited(t) => { ForwardState.search-changed(t); }
+            }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    spacing: 2px;
+                    for c in ForwardState.chats: PickRow {
+                        item: c;
+                        clicked => { ForwardState.toggle(c.id); }
+                    }
+                    if ForwardState.chats.length == 0: Text {
+                        text: "Sohbet bulunamadı";
+                        color: Theme.faint;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                MenuRow {
+                    width: 90px;
+                    label: "Vazgeç";
+                    clicked => { ForwardState.cancel(); }
+                }
+                PrimaryButton {
+                    width: 150px;
+                    label: ForwardState.picked > 1 ? ForwardState.picked + " sohbete gönder" : "Gönder";
+                    enabled: ForwardState.picked > 0;
+                    clicked => { ForwardState.send(); }
+                }
+            }
+        }
+    }
+}

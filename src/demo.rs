@@ -1,6 +1,6 @@
 //! Sample data for `HAFIF_DEMO`, so the UI can be checked without an account.
 //! Modes: login, main, group, community, long, extras, empty, ai, ai-settings,
-//! voice, voice-live.
+//! voice, voice-live, forward.
 
 use std::sync::Arc;
 
@@ -252,6 +252,10 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
     }
     if mode == "settings" {
         app.set_show_settings(true);
+    }
+    if mode == "forward" {
+        ui::msg_action(app, shared, "forward", "a3", "");
+        app.global::<crate::ForwardState>().invoke_toggle(GROUP.into());
     }
     if mode == "extras" {
         ui::msg_action(app, shared, "reply", "a6", "");

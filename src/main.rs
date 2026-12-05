@@ -5,6 +5,7 @@ mod ai;
 mod backend;
 mod db;
 mod demo;
+mod forward;
 mod media;
 mod notify;
 mod platform;
