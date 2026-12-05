@@ -490,6 +490,10 @@ component Bubble inherits VerticalLayout {
                         label: "Kopyala";
                         clicked => { root.action("copy", ""); }
                     }
+                    if msg.mine && !msg.deleted && msg.status != "pending" && msg.status != "failed": MenuRow {
+                        label: "Bilgi";
+                        clicked => { root.action("info", ""); }
+                    }
                     if !msg.deleted && msg.media != "poll" && msg.status != "pending" && msg.status != "failed": MenuRow {
                         label: "İlet";
                         clicked => { root.action("forward", ""); }

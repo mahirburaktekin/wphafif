@@ -143,6 +143,14 @@ impl Db {
              );
              CREATE INDEX IF NOT EXISTS messages_by_time ON messages (chat, ts);
              CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, json TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS receipts (
+                 chat TEXT NOT NULL,
+                 msg TEXT NOT NULL,
+                 who TEXT NOT NULL,
+                 kind INTEGER NOT NULL,
+                 ts INTEGER NOT NULL,
+                 PRIMARY KEY (chat, msg, who, kind)
+             );
              CREATE TABLE IF NOT EXISTS scheduled (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
                  chat TEXT NOT NULL,
@@ -156,10 +164,28 @@ impl Db {
     /// Forgets every chat, message and name (logging out).
     pub fn wipe(&mut self) -> rusqlite::Result<()> {
         self.conn.execute_batch(
-            "DELETE FROM messages; DELETE FROM chats; DELETE FROM meta; DELETE FROM scheduled;",
+            "DELETE FROM messages; DELETE FROM chats; DELETE FROM meta; DELETE FROM scheduled; DELETE FROM receipts;",
         )?;
         self.written = Written::default();
         Ok(())
+    }
+
+    /// Notes that `who` got (kind [`crate::store::ACK_DELIVERED`]) or read
+    /// ([`crate::store::ACK_READ`]) message `msg` at `ts`. The first time
+    /// counts.
+    pub fn receipt_add(&self, chat: &str, msg: &str, who: &str, kind: u8, ts: i64) -> rusqlite::Result<()> {
+        self.conn
+            .prepare_cached("INSERT OR IGNORE INTO receipts (chat, msg, who, kind, ts) VALUES (?1, ?2, ?3, ?4, ?5)")?
+            .execute(params![chat, msg, who, kind, ts])?;
+        Ok(())
+    }
+
+    /// (who, kind, ts) of every receipt for one message, oldest first.
+    pub fn receipts(&self, chat: &str, msg: &str) -> rusqlite::Result<Vec<(String, u8, i64)>> {
+        let mut stmt =
+            self.conn.prepare_cached("SELECT who, kind, ts FROM receipts WHERE chat = ?1 AND msg = ?2 ORDER BY ts, who")?;
+        let rows = stmt.query_map([chat, msg], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect()
     }
 
     /// Plans a message for `at` (unix seconds). Returns its id.
@@ -806,6 +832,22 @@ mod tests {
         assert_eq!(db.scheduled(Some("c")).unwrap().len(), 1);
         db.wipe().unwrap();
         assert!(db.scheduled(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn receipts_keep_the_first_time_per_person_and_kind() {
+        let mut db = Db::memory().unwrap();
+        db.receipt_add("g", "m1", "a", 2, 100).unwrap();
+        db.receipt_add("g", "m1", "a", 2, 150).unwrap();
+        db.receipt_add("g", "m1", "a", 3, 200).unwrap();
+        db.receipt_add("g", "m1", "b", 2, 120).unwrap();
+        db.receipt_add("g", "m2", "a", 2, 90).unwrap();
+        assert_eq!(
+            db.receipts("g", "m1").unwrap(),
+            [("a".to_string(), 2, 100), ("b".to_string(), 2, 120), ("a".to_string(), 3, 200)]
+        );
+        db.wipe().unwrap();
+        assert!(db.receipts("g", "m1").unwrap().is_empty());
     }
 
     #[test]

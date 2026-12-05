@@ -31,6 +31,9 @@ pub fn user_of(jid: &str) -> &str {
 /// A person's name for a mention: address book, push name, else the number.
 pub fn name_of(data: &Data, jid: &str) -> String {
     let resolved = data.resolve(jid);
+    if data.me.iter().any(|m| m == jid || data.resolve(m) == resolved) {
+        return "Sen".into();
+    }
     data.contacts
         .get(jid)
         .or_else(|| data.contacts.get(resolved))

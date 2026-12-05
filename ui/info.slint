@@ -1,0 +1,100 @@
+// "Bilgi" of an own message: who read it and who it reached, with times.
+// Rust fills InfoState (see src/receipts.rs).
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Glass } from "widgets.slint";
+import { MenuRow, Ticks } from "controls.slint";
+
+export struct ReceiptRow {
+    name: string,
+    time: string,
+}
+
+export global InfoState {
+    in-out property <bool> open;
+    in property <string> text;
+    in property <string> sent;
+    in property <[ReceiptRow]> read;
+    in property <[ReceiptRow]> delivered;
+    // Members it has not reached yet (groups).
+    in property <int> waiting;
+}
+
+component Section inherits VerticalLayout {
+    in property <string> title;
+    in property <int> level;
+    in property <[ReceiptRow]> rows;
+    in property <string> empty;
+    spacing: 4px;
+    HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout { alignment: center; Ticks { level: root.level; base-color: Theme.muted; } }
+        Text { text: root.title; color: Theme.text; font-size: 14px; font-weight: 600; }
+    }
+    if root.rows.length == 0: Text { text: root.empty; color: Theme.faint; font-size: 12px; }
+    for r in root.rows: HorizontalLayout {
+        padding-left: 4px;
+        accessible-role: text;
+        accessible-label: r.name + " " + r.time;
+        Text { text: r.name; color: Theme.text; font-size: 13px; horizontal-stretch: 1; overflow: elide; }
+        Text { text: r.time; color: Theme.muted; font-size: 12px; }
+    }
+}
+
+export component InfoDialog inherits Rectangle {
+    background: #00000080;
+    TouchArea { clicked => { InfoState.open = false; } }
+    Glass {
+        width: min(420px, parent.width - 40px);
+        height: min(box.preferred-height, parent.height - 80px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        radius: 26px;
+        film: Theme.glass-strong;
+        opaque: true;
+        TouchArea { }
+        ScrollView {
+            box := VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+                Text { text: "Mesaj bilgisi"; color: Theme.text; font-size: 17px; font-weight: 600; }
+                Rectangle {
+                    border-radius: 14px;
+                    background: Theme.bubble-out;
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 2px;
+                        Text { text: InfoState.text; color: Theme.text; font-size: 13px; wrap: word-wrap; }
+                        Text { text: InfoState.sent; color: Theme.bubble-out-meta; font-size: 10px; horizontal-alignment: right; }
+                    }
+                }
+                Section {
+                    title: "Okuyanlar";
+                    level: 3;
+                    rows: InfoState.read;
+                    empty: "Henüz kimse okumadı";
+                }
+                Section {
+                    title: "Ulaştı";
+                    level: 2;
+                    rows: InfoState.delivered;
+                    empty: "—";
+                }
+                if InfoState.waiting > 0: Text {
+                    text: InfoState.waiting + " kişiye henüz ulaşmadı";
+                    color: Theme.faint;
+                    font-size: 12px;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    MenuRow {
+                        width: 90px;
+                        label: "Kapat";
+                        clicked => { InfoState.open = false; }
+                    }
+                }
+            }
+        }
+    }
+}

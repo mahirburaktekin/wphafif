@@ -1011,7 +1011,7 @@ fn missed_plans_wait_for_the_user() {
 fn mentions_show_names_and_mark_the_chat() {
     let t = setup("group");
     let m = t.msg("g8");
-    assert_eq!(m.text, "@Sen sen kaleye geç, @Can forvet".replace("@Sen", &format!("@{}", crate::backend::fallback_name(&t.s.data.lock().unwrap(), demo::ME))));
+    assert_eq!(m.text, "@Sen sen kaleye geç, @Can forvet");
     assert!(m.mentions_me);
     assert!(!t.msg("g6").mentions_me);
     // Opening the group read it, so the "@" is gone; it shows on others.
@@ -1049,4 +1049,23 @@ fn typing_at_picks_a_member_and_sends_the_mention() {
     t.app.set_draft("@".into());
     t.app.invoke_typed(DM.into());
     assert!(!ms.get_open());
+}
+
+#[test]
+fn message_info_lists_readers_and_who_it_reached() {
+    let t = setup("group");
+    let g = t.app.global::<crate::InfoState>();
+    t.app.invoke_msg_action("info".into(), "g3".into(), "".into());
+    assert!(g.get_open());
+    assert_eq!(g.get_text(), "Ben de");
+    let names = |m: slint::ModelRc<crate::ReceiptRow>| m.iter().map(|r| r.name.to_string()).collect::<Vec<_>>();
+    assert_eq!(names(g.get_read()), ["Mert"]);
+    assert_eq!(names(g.get_delivered()), ["Can"]);
+    assert_eq!(g.get_waiting(), 1);
+    assert!(g.get_read().row_data(0).unwrap().time.starts_with("bugün") || g.get_read().row_data(0).unwrap().time.starts_with("dün"));
+    // A new receipt shows the next time.
+    crate::receipts::record(&t.s, GROUP, &["g3".into()], "selin@s.whatsapp.net", store::ACK_READ, chrono::Utc::now().timestamp());
+    t.app.invoke_msg_action("info".into(), "g3".into(), "".into());
+    assert_eq!(names(g.get_read()), ["Mert", "Selin"]);
+    assert_eq!(g.get_waiting(), 0);
 }
