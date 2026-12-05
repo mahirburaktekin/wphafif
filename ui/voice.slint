@@ -1,0 +1,244 @@
+// Voice notes: the player inside a message bubble, the mic button and the
+// recording bar of the input row. State lives in the VoiceState global so
+// the rest of the UI only has to place these components.
+
+export global VoiceState {
+    // Note playing now ("" when none), its progress 0..1 and pause state.
+    in-out property <string> playing-id;
+    in-out property <float> progress;
+    in-out property <bool> paused;
+    in-out property <string> elapsed: "0:00";
+    // Note being downloaded/decoded before it can play.
+    in-out property <string> loading-id;
+    in-out property <bool> recording;
+    in-out property <string> rec-time: "0:00";
+    in-out property <[float]> rec-bars;
+    callback toggle-play(string);
+    callback seek(string, float);
+    callback start-record();
+    // true: send the note, false: throw it away.
+    callback stop-record(bool);
+    // Header button of the open chat.
+    callback set-auto-translate(bool);
+}
+
+// Mirrors the main Theme (grey glass, steel-blue accent); app.slint
+// imports this file, so it cannot import Theme back.
+global VoiceTheme {
+    out property <color> text: #eceef2;
+    out property <color> muted: #a2a7b1;
+    out property <color> faint: #ffffff80;
+    out property <color> accent: #9db4d6;
+    out property <brush> accent-fill: @linear-gradient(160deg, #a9bcd8 0%, #8597b3 100%);
+    out property <color> rec: #f0959c;
+}
+
+component RoundIcon inherits Rectangle {
+    in property <string> icon;
+    in property <bool> filled;
+    in property <brush> fill: #ffffff1f;
+    in property <length> size: 36px;
+    in property <string> label;
+    callback clicked;
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: ta.has-hover ? fill.brighter(20%) : fill;
+    border-width: 1px;
+    border-color: #ffffff30;
+    opacity: ta.pressed ? 0.8 : 1;
+    Path {
+        width: root.size * 0.42;
+        height: root.size * 0.42;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: root.icon;
+        fill: root.filled ? white : transparent;
+        stroke: white;
+        stroke-width: 1.7px;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+}
+
+export component VoicePlayer inherits HorizontalLayout {
+    in property <string> msg-id;
+    in property <[float]> bars;
+    in property <string> duration;
+    in property <bool> mine;
+    property <bool> active: VoiceState.playing-id == msg-id;
+    property <bool> playing: active && !VoiceState.paused;
+    property <bool> loading: VoiceState.loading-id == msg-id;
+    property <float> progress: active ? VoiceState.progress : 0;
+    spacing: 10px;
+    min-width: 220px;
+
+    VerticalLayout {
+        alignment: center;
+        RoundIcon {
+            icon: root.loading ? "M 3 8 L 3.5 8 M 7.75 8 L 8.25 8 M 12.5 8 L 13 8" : root.playing ? "M 5 3 L 5 13 M 11 3 L 11 13" : "M 5 2.5 L 13 8 L 5 13.5 Z";
+            filled: !root.playing && !root.loading;
+            fill: root.mine ? #ffffff30 : VoiceTheme.accent-fill;
+            label: root.playing ? "Duraklat" : "Sesli mesajı oynat";
+            clicked => { VoiceState.toggle-play(root.msg-id); }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        spacing: 3px;
+        wave := Rectangle {
+            height: 28px;
+            HorizontalLayout {
+                spacing: 2px;
+                alignment: stretch;
+                for v[i] in root.bars: Rectangle {
+                    horizontal-stretch: 1;
+                    min-width: 1.5px;
+                    max-width: 4px;
+                    Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        height: max(2px, v * parent.height);
+                        border-radius: 1.5px;
+                        background: (i + 0.5) / root.bars.length <= root.progress
+                            ? (root.mine ? white : VoiceTheme.accent)
+                            : (root.mine ? #ffffff70 : #ffffff55);
+                    }
+                }
+            }
+            TouchArea {
+                mouse-cursor: root.active ? pointer : default;
+                clicked => {
+                    if root.active {
+                        VoiceState.seek(root.msg-id, self.mouse-x / self.width);
+                    }
+                }
+            }
+            accessible-role: progress-indicator;
+            accessible-label: "Dalga formu";
+            accessible-value: Math.round(root.progress * 100) + "%";
+        }
+        Text {
+            text: root.active ? VoiceState.elapsed : root.duration;
+            color: VoiceTheme.faint;
+            font-size: 10px;
+        }
+    }
+}
+
+// Replaces the text field while recording.
+export component RecordingBar inherits HorizontalLayout {
+    spacing: 10px;
+    RoundIcon {
+        size: 42px;
+        icon: "M 2.5 4 L 13.5 4 M 6 4 L 6 2.5 L 10 2.5 L 10 4 M 4 4 L 4.8 14 L 11.2 14 L 12 4";
+        fill: #ffffff14;
+        label: "Kaydı sil";
+        clicked => { VoiceState.stop-record(false); }
+    }
+    Rectangle {
+        horizontal-stretch: 1;
+        border-radius: 21px;
+        background: #ffffff10;
+        border-width: 1px;
+        border-color: #ffffff22;
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                dot := Rectangle {
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 5px;
+                    background: VoiceTheme.rec;
+                    opacity: Math.mod(animation-tick(), 1.2s) < 0.7s ? 1 : 0.35;
+                }
+            }
+            Text {
+                text: VoiceState.rec-time;
+                color: VoiceTheme.text;
+                font-size: 13px;
+                vertical-alignment: center;
+                accessible-role: text;
+                accessible-label: "Kayıt süresi";
+            }
+            HorizontalLayout {
+                horizontal-stretch: 1;
+                alignment: start;
+                spacing: 2px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+                for v in VoiceState.rec-bars: Rectangle {
+                    width: 3px;
+                    Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        height: max(2px, v * parent.height);
+                        border-radius: 1.5px;
+                        background: VoiceTheme.rec;
+                    }
+                }
+            }
+        }
+    }
+    RoundIcon {
+        size: 42px;
+        icon: "M 8 14 L 8 2 M 3 7 L 8 2 L 13 7";
+        fill: VoiceTheme.accent-fill;
+        label: "Sesli mesajı gönder";
+        clicked => { VoiceState.stop-record(true); }
+    }
+}
+
+// Transcript or translation under a message.
+export component NoteText inherits VerticalLayout {
+    in property <string> title;
+    in property <string> body;
+    in property <bool> mine;
+    spacing: 1px;
+    padding-top: 2px;
+    Text {
+        text: root.title;
+        color: root.mine ? #ffffffb0 : #bccbe2;
+        font-size: 10px;
+        font-weight: 600;
+    }
+    if root.body != "": Text {
+        text: root.body;
+        color: root.mine ? #ffffffe0 : VoiceTheme.text;
+        font-size: 13px;
+        font-italic: true;
+        wrap: word-wrap;
+    }
+}
+
+// Small pill button under a voice note.
+export component TextChip inherits Rectangle {
+    in property <string> label;
+    callback clicked;
+    height: 22px;
+    width: t.preferred-width + 18px;
+    border-radius: 11px;
+    background: ta.has-hover ? #ffffff26 : #ffffff14;
+    border-width: 1px;
+    border-color: #ffffff22;
+    t := Text {
+        text: root.label;
+        color: VoiceTheme.text;
+        font-size: 11px;
+        accessible-role: none;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+}

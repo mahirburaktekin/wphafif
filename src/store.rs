@@ -78,6 +78,26 @@ pub struct Msg {
     /// A small preview picture was saved next to the cache.
     #[serde(default)]
     pub has_thumb: bool,
+    /// Voice note ("push to talk") rather than an audio file.
+    #[serde(default)]
+    pub voice: bool,
+    /// Length of audio in seconds.
+    #[serde(default)]
+    pub seconds: u32,
+    /// WhatsApp waveform: 64 values from 0 to 100.
+    #[serde(default)]
+    pub waveform: Vec<u8>,
+    /// Text of a voice note, once transcribed.
+    #[serde(default)]
+    pub transcript: String,
+    /// Translation of the text, and the language it came from.
+    #[serde(default)]
+    pub translation: String,
+    #[serde(default)]
+    pub translated_from: String,
+    /// Work in progress on this message ("Yazıya dökülüyor…"); not saved.
+    #[serde(skip)]
+    pub busy: String,
 }
 
 impl Msg {
@@ -106,6 +126,9 @@ impl Msg {
     pub fn preview(&self) -> String {
         if self.deleted {
             return "Bu mesaj silindi".into();
+        }
+        if self.voice {
+            return format!("🎤 Sesli mesaj ({})", crate::voice::clock(self.seconds));
         }
         self.text.lines().next().unwrap_or("").to_string()
     }
@@ -141,6 +164,9 @@ pub struct Chat {
     /// This group is the community's announcement group.
     #[serde(default)]
     pub announcement: bool,
+    /// Incoming messages are translated as they arrive.
+    #[serde(default)]
+    pub auto_translate: bool,
     #[serde(skip)]
     pub typing: Option<Typing>,
 }
@@ -351,6 +377,45 @@ impl Data {
         }
     }
 
+    /// Sets the transcript of a voice note. Returns whether it was found.
+    pub fn set_transcript(&mut self, chat_id: &str, id: &str, text: &str) -> bool {
+        let Some(m) = self.msg_mut(chat_id, id).filter(|m| !m.deleted) else { return false };
+        m.transcript = text.to_string();
+        m.busy.clear();
+        true
+    }
+
+    pub fn set_translation(&mut self, chat_id: &str, id: &str, text: &str, from: &str) -> bool {
+        let Some(m) = self.msg_mut(chat_id, id).filter(|m| !m.deleted) else { return false };
+        m.translation = text.to_string();
+        m.translated_from = from.to_string();
+        m.busy.clear();
+        true
+    }
+
+    pub fn set_busy(&mut self, chat_id: &str, id: &str, what: &str) -> bool {
+        let Some(m) = self.msg_mut(chat_id, id) else { return false };
+        m.busy = what.to_string();
+        true
+    }
+
+    /// Incoming text messages of a chat that have no translation yet, newest
+    /// last, at most `limit`.
+    pub fn untranslated(&self, chat_id: &str, limit: usize) -> Vec<String> {
+        let Some(c) = self.chats.get(chat_id) else { return Vec::new() };
+        let mut ids: Vec<String> = c
+            .msgs
+            .iter()
+            .rev()
+            .filter(|m| !m.from_me && !m.deleted && m.translation.is_empty() && m.media.is_empty())
+            .filter(|m| crate::translate::worth_translating(&m.text))
+            .take(limit)
+            .map(|m| m.id.clone())
+            .collect();
+        ids.reverse();
+        ids
+    }
+
     pub fn mark_failed(&mut self, chat_id: &str, id: &str) {
         if let Some(m) = self.msg_mut(chat_id, id) {
             m.failed = true;
@@ -367,6 +432,10 @@ impl Data {
         m.pinned = false;
         m.media.clear();
         m.has_thumb = false;
+        m.voice = false;
+        m.waveform.clear();
+        m.transcript.clear();
+        m.translation.clear();
         true
     }
 
@@ -383,6 +452,7 @@ impl Data {
             Some(m) if !m.deleted => {
                 m.text = text.to_string();
                 m.edited = true;
+                m.translation.clear();
                 true
             }
             _ => false,
@@ -824,5 +894,62 @@ mod tests {
         assert!(Data::load(&path).chats.is_empty());
         assert!(Data::load(&dir.join("missing.json")).chats.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn voice_preview_and_revoke() {
+        let mut d = Data::default();
+        let mut v = msg("v", false, 1);
+        v.media = "audio".into();
+        v.voice = true;
+        v.seconds = 65;
+        v.waveform = vec![10; 64];
+        v.transcript = "selam".into();
+        assert_eq!(v.preview(), "🎤 Sesli mesaj (1:05)");
+        d.add_msg(DM, v);
+        assert!(d.revoke(DM, "v"));
+        let m = &d.chats[DM].msgs[0];
+        assert!(!m.voice && m.waveform.is_empty() && m.transcript.is_empty());
+        assert_eq!(m.preview(), "Bu mesaj silindi");
+    }
+
+    #[test]
+    fn transcript_translation_and_busy() {
+        let mut d = Data::default();
+        d.add_msg(DM, msg("a", false, 1));
+        assert!(d.set_busy(DM, "a", "Çevriliyor…"));
+        assert!(d.set_translation(DM, "a", "metin a", "en"));
+        let m = &d.chats[DM].msgs[0];
+        assert_eq!((m.translation.as_str(), m.translated_from.as_str(), m.busy.as_str()), ("metin a", "en", ""));
+        assert!(d.set_transcript(DM, "a", "merhaba"));
+        assert!(!d.set_translation(DM, "nope", "x", "en"));
+        // An edit makes the old translation wrong.
+        assert!(d.edit(DM, "a", "new text"));
+        assert!(d.chats[DM].msgs[0].translation.is_empty());
+    }
+
+    #[test]
+    fn untranslated_picks_recent_incoming_text() {
+        let mut d = Data::default();
+        for (i, from_me) in [false, true, false, false].into_iter().enumerate() {
+            d.add_msg(DM, msg(&i.to_string(), from_me, i as i64));
+        }
+        let mut emoji = msg("e", false, 9);
+        emoji.text = "😂".into();
+        d.add_msg(DM, emoji);
+        d.set_translation(DM, "2", "x", "en");
+        assert_eq!(d.untranslated(DM, 10), ["0", "3"]);
+        assert_eq!(d.untranslated(DM, 1), ["3"]);
+        assert!(d.untranslated("none", 5).is_empty());
+    }
+
+    #[test]
+    fn old_cache_files_still_load() {
+        let json = r#"{"chats":{"a@s.whatsapp.net":{"id":"a@s.whatsapp.net","name":null,"unread":0,"last_ts":1,
+            "msgs":[{"id":"x","from_me":false,"sender":"A","text":"hi","ts":1}]}}}"#;
+        let d: Data = serde_json::from_str(json).unwrap();
+        let c = &d.chats["a@s.whatsapp.net"];
+        assert!(!c.auto_translate);
+        assert!(!c.msgs[0].voice && c.msgs[0].transcript.is_empty());
     }
 }

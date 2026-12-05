@@ -1,5 +1,6 @@
 //! Sample data for `HAFIF_DEMO`, so the UI can be checked without an account.
-//! Modes: login, main, group, community, long, extras, empty, ai, ai-settings.
+//! Modes: login, main, group, community, long, extras, empty, ai, ai-settings,
+//! voice, voice-live.
 
 use std::sync::Arc;
 
@@ -14,6 +15,7 @@ pub const GROUP: &str = "120363000000000001@g.us";
 pub const COMMUNITY: &str = "120363000000000099@g.us";
 pub const ANNOUNCE: &str = "120363000000000100@g.us";
 pub const BLOCK: &str = "120363000000000101@g.us";
+pub const FRIEND: &str = "4915112345678@s.whatsapp.net";
 
 fn msg(id: &str, me: bool, sender: &str, text: &str, ts: i64) -> Msg {
     Msg {
@@ -113,6 +115,50 @@ pub fn sample(data: &mut Data, now: i64, mode: &str) {
     let o = data.chat_mut("905557778899@s.whatsapp.net");
     o.name = Some("Kargo".into());
     o.archived = true;
+
+    if mode.starts_with("voice") {
+        voice_sample(data, now);
+    }
+}
+
+/// Speech-like sample audio (syllables of a few tones) for the voice demo.
+pub fn sample_speech(secs: f32, seed: u32) -> Vec<f32> {
+    let rate = crate::voice::VOICE_RATE as f32;
+    (0..(secs * rate) as usize)
+        .map(|i| {
+            let t = i as f32 / rate;
+            let syllable = ((t * 3.1 + seed as f32).sin() * (t * 1.3).cos()).abs();
+            let pitch = 140.0 + 40.0 * (t * 0.8 + seed as f32).sin();
+            0.5 * syllable * (t * pitch * std::f32::consts::TAU).sin()
+        })
+        .collect()
+}
+
+fn voice_sample(data: &mut Data, now: i64) {
+    let voice = |id: &str, me: bool, secs: u32, seed: u32, ts: i64| {
+        let mut m = msg(id, me, "Lena", "🎤 Ses kaydı", ts);
+        m.media = "audio".into();
+        m.voice = true;
+        m.seconds = secs;
+        m.waveform = crate::voice::waveform(&sample_speech(secs as f32, seed));
+        m
+    };
+    let mut v1 = voice("v1", false, 12, 1, now - 900);
+    v1.transcript = "Hallo! Ich komme morgen gegen acht nach Istanbul, kannst du mich am Flughafen abholen?".into();
+    v1.translation = "Merhaba! Yarın saat sekiz civarı İstanbul'a geliyorum, beni havalimanından alabilir misin?".into();
+    v1.translated_from = "de".into();
+    let mut t1 = msg("t1", false, "Lena", "See you tomorrow, I can't wait!", now - 600);
+    t1.translation = "Yarın görüşürüz, sabırsızlanıyorum!".into();
+    t1.translated_from = "en".into();
+    let v2 = voice("v2", true, 7, 2, now - 300);
+    let mut v3 = voice("v3", false, 23, 3, now - 60);
+    v3.busy = "Yazıya dökülüyor…".into();
+    for m in [v1, t1, v2, v3] {
+        data.add_msg(FRIEND, m);
+    }
+    let f = data.chat_mut(FRIEND);
+    f.name = Some("Lena".into());
+    f.auto_translate = true;
 }
 
 pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
@@ -154,7 +200,17 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
             }
         });
     }
+    if mode.starts_with("voice") {
+        // Real files, so the notes play in the demo.
+        let _ = std::fs::create_dir_all(shared.media_dir());
+        for (id, secs, seed) in [("v1", 12.0, 1), ("v2", 7.0, 2), ("v3", 23.0, 3)] {
+            if let Ok(ogg) = crate::voice::encode_ogg(&sample_speech(secs, seed)) {
+                let _ = std::fs::write(crate::voice_ui::ogg_path(shared, id), ogg);
+            }
+        }
+    }
     let open = match mode {
+        "voice" | "voice-live" => FRIEND,
         "group" => GROUP,
         "community" => BLOCK,
         _ => DM,
@@ -163,6 +219,17 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
         app.set_filter("communities".into());
     }
     ui::open_chat(app, shared, open);
+    if mode == "voice-live" {
+        // A note half played and a recording in progress, for the design.
+        let v = app.global::<crate::VoiceState>();
+        v.set_playing_id("v1".into());
+        v.set_progress(0.42);
+        v.set_elapsed("0:05".into());
+        v.set_recording(true);
+        v.set_rec_time("0:14".into());
+        let bars: Vec<f32> = crate::voice::bars(&crate::voice::waveform(&sample_speech(4.0, 9))).into_iter().take(40).collect();
+        v.set_rec_bars(slint::ModelRc::new(slint::VecModel::from(bars)));
+    }
     if mode == "extras" {
         ui::msg_action(app, shared, "reply", "a6", "");
         app.set_draft("Yarın görüşürüz".into());

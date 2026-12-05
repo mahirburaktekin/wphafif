@@ -1,6 +1,8 @@
 import { LineEdit, ScrollView, ListView } from "std-widgets.slint";
 import { AiState, AiNote, AiPanel, AiSettings, AiHeaderBadge } from "ai.slint";
 export { AiState, AiNote }
+import { VoiceState, VoicePlayer, RecordingBar, NoteText, TextChip } from "voice.slint";
+export { VoiceState }
 
 export struct ChatItem {
     id: string,
@@ -20,6 +22,7 @@ export struct ChatItem {
     last-ack: int,
     photo: image,
     has-photo: bool,
+    auto-translate: bool,
 }
 
 export struct StickerItem {
@@ -48,6 +51,15 @@ export struct MsgItem {
     has-thumb: bool,
     thumb: image,
     can-edit: bool,
+    // Voice note: player with waveform bars (0..1) and its length "0:07".
+    voice: bool,
+    duration: string,
+    wave: [float],
+    transcript: string,
+    translation: string,
+    translation-label: string,
+    // "Yazıya dökülüyor…" while a transcript or translation is on its way.
+    busy: string,
 }
 
 // Glassmorphism in muted greys: frosted layers over soft ambient light, thin
@@ -635,6 +647,10 @@ component ChatRow inherits Rectangle {
                         label: chat.unread > 0 ? "Okundu olarak işaretle" : "Okunmadı olarak işaretle";
                         clicked => { root.action(chat.unread > 0 ? "read" : "unread"); }
                     }
+                    MenuRow {
+                        label: chat.auto-translate ? "Otomatik çeviriyi kapat" : "Otomatik çeviriyi aç";
+                        clicked => { root.action(chat.auto-translate ? "translate-off" : "translate-on"); }
+                    }
                     MenuDivider { }
                     MenuRow {
                         label: "Sohbeti sil";
@@ -707,9 +723,17 @@ component Bubble inherits VerticalLayout {
                             label: "Yanıtla";
                             clicked => { root.action("reply", ""); }
                         }
-                        if !msg.deleted && msg.text != "": MenuRow {
+                        if !msg.deleted && msg.text != "" && !msg.voice: MenuRow {
                             label: "Kopyala";
                             clicked => { root.action("copy", ""); }
+                        }
+                        if msg.voice: MenuRow {
+                            label: msg.transcript == "" ? "Yazıya dök" : "Yeniden yazıya dök";
+                            clicked => { root.action("transcribe", ""); }
+                        }
+                        if !msg.deleted && ((msg.media == "" && msg.text != "") || (msg.voice && msg.transcript != "")): MenuRow {
+                            label: msg.translation == "" ? "Türkçeye çevir" : "Yeniden çevir";
+                            clicked => { root.action("translate", ""); }
                         }
                         if msg.media != "" && !msg.deleted: MenuRow {
                             label: "Aç / indir";
@@ -807,7 +831,13 @@ component Bubble inherits VerticalLayout {
                             clicked => { root.action("open", ""); }
                         }
                     }
-                    if msg.media != "" && msg.media != "poll" && !msg.has-thumb && !msg.deleted: Rectangle {
+                    if msg.voice: VoicePlayer {
+                        msg-id: msg.id;
+                        bars: msg.wave;
+                        duration: msg.duration;
+                        mine: msg.mine;
+                    }
+                    if msg.media != "" && msg.media != "poll" && !msg.voice && !msg.has-thumb && !msg.deleted: Rectangle {
                         height: 32px;
                         border-radius: 10px;
                         background: media-ta.has-hover ? #ffffff26 : #ffffff14;
@@ -821,12 +851,35 @@ component Bubble inherits VerticalLayout {
                             clicked => { root.action("open", ""); }
                         }
                     }
-                    if !bubble.sticker: Text {
+                    if !bubble.sticker && !msg.voice: Text {
                         text: msg.deleted ? (msg.mine ? "Bu mesajı sildin" : "Bu mesaj silindi") : msg.text;
                         color: msg.deleted ? Theme.muted : Theme.text;
                         font-italic: msg.deleted;
                         font-size: 14px;
                         wrap: word-wrap;
+                    }
+                    if msg.voice && msg.transcript != "": NoteText {
+                        title: "Yazıya döküldü";
+                        body: msg.transcript;
+                        mine: msg.mine;
+                    }
+                    if msg.translation != "" && !msg.deleted: NoteText {
+                        title: msg.translation-label;
+                        body: msg.translation;
+                        mine: msg.mine;
+                    }
+                    if msg.busy != "": Text {
+                        text: msg.busy;
+                        color: Theme.faint;
+                        font-size: 11px;
+                        font-italic: true;
+                    }
+                    if msg.voice && msg.transcript == "" && msg.busy == "": HorizontalLayout {
+                        alignment: start;
+                        TextChip {
+                            label: "Yazıya dök";
+                            clicked => { root.action("transcribe", ""); }
+                        }
                     }
                     HorizontalLayout {
                         alignment: end;
@@ -1009,6 +1062,7 @@ global Icons {
     out property <string> photo: "M 1.5 3 L 14.5 3 L 14.5 13 L 1.5 13 Z M 1.5 11 L 5.5 7 L 9 10.5 L 11 8.5 L 14.5 12 M 11 5.5 L 11.5 5.5";
     out property <string> audio: "M 2.5 11 L 2.5 8 A 5.5 5.5 0 0 1 13.5 8 L 13.5 11 M 2 10 L 4.5 10 L 4.5 14 L 2 14 Z M 11.5 10 L 14 10 L 14 14 L 11.5 14 Z";
     out property <string> poll: "M 3 4 L 13 4 M 3 8 L 9 8 M 3 12 L 11 12";
+    out property <string> globe: "M 8 1.5 A 6.5 6.5 0 1 0 8 14.5 A 6.5 6.5 0 1 0 8 1.5 Z M 1.5 8 L 14.5 8 M 8 1.5 C 5.5 4 5.5 12 8 14.5 M 8 1.5 C 10.5 4 10.5 12 8 14.5";
     out property <string> mic: "M 6 2.5 A 2 2 0 0 1 10 2.5 L 10 8 A 2 2 0 0 1 6 8 Z M 3.5 7.5 A 4.5 4.5 0 0 0 12.5 7.5 M 8 12 L 8 14.5";
 }
 
@@ -1143,6 +1197,15 @@ component ChatView inherits Rectangle {
                     }
                 }
                 AiHeaderBadge { }
+                if chat.id != "": VerticalLayout {
+                    alignment: center;
+                    ToolButton {
+                        icon: Icons.globe;
+                        active: chat.auto-translate;
+                        label: chat.auto-translate ? "Otomatik çeviriyi kapat" : "Otomatik çeviriyi aç";
+                        clicked => { VoiceState.set-auto-translate(!chat.auto-translate); }
+                    }
+                }
             }
             Rectangle {
                 x: 16px;
@@ -1316,6 +1379,18 @@ component ChatView inherits Rectangle {
                         root.submit();
                         input.focus-text();
                     }
+                }
+            }
+            if VoiceState.recording: Rectangle {
+                // Opaque, close to the glass panel's own tone, so the text
+                // field underneath does not show through.
+                background: #2b2c2f;
+                border-radius: 20px;
+                RecordingBar {
+                    x: 10px;
+                    y: 13px;
+                    width: parent.width - 24px;
+                    height: 42px;
                 }
             }
             attach-menu := PopupWindow {

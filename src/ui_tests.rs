@@ -382,10 +382,10 @@ fn compose_bar_has_tools_and_title_bar_controls() {
     for label in ["Ekle", "Çıkartmalar", "Gönder", "Küçült", "Büyüt", "Kapat"] {
         assert!(!t.by_label(label).is_empty(), "missing {label}");
     }
-    // The mic slot stays hidden until voice messages are switched on.
-    assert!(t.by_label("Sesli mesaj").is_empty());
-    t.app.set_show_mic(true);
+    // Voice messages are on: the mic shows while the draft is empty.
     assert!(!t.by_label("Sesli mesaj").is_empty());
+    t.app.set_draft("x".into());
+    assert!(t.by_label("Sesli mesaj").is_empty());
 }
 
 #[test]
@@ -612,3 +612,91 @@ fn ai_working_key_is_saved_by_test_button() {
     assert_eq!(cfg.api_key, "AIza-yeni");
     assert_eq!(cfg.model, "gemini-3.5-flash-lite");
 }
+
+#[test]
+fn voice_notes_show_player_transcript_and_translation() {
+    let t = setup("voice");
+    assert_eq!(t.app.get_current_chat_id(), demo::FRIEND);
+    assert_eq!(t.by_label("Sesli mesajı oynat").len(), 3);
+    let msgs = t.app.get_messages();
+    let v1 = msgs.iter().find(|m| m.id == "v1").unwrap();
+    assert!(v1.voice);
+    assert_eq!(v1.duration, "0:12");
+    assert_eq!(v1.wave.row_count(), crate::voice::WAVE_BARS);
+    assert!(v1.transcript.starts_with("Hallo"));
+    assert_eq!(v1.translation_label, "Almanca dilinden çevrildi");
+    let v3 = msgs.iter().find(|m| m.id == "v3").unwrap();
+    assert_eq!(v3.busy, "Yazıya dökülüyor…");
+    // Only the own note without transcript offers the button.
+    assert_eq!(t.by_label("Yazıya dök").len(), 1);
+    // A refresh with nothing changed keeps the same rows (waveform models
+    // are reused), so the list is not rebuilt.
+    let before = t.app.get_messages().row_data(0).unwrap();
+    t.refresh();
+    assert!(before == t.app.get_messages().row_data(0).unwrap());
+}
+
+#[test]
+fn recorded_note_is_sent_offline() {
+    let t = setup("voice");
+    let n = t.app.get_messages().row_count();
+    let pcm = demo::sample_speech(2.0, 5);
+    t.s.send(crate::backend::Cmd::SendVoice { chat: demo::FRIEND.into(), pcm });
+    t.refresh();
+    let msgs = t.app.get_messages();
+    assert_eq!(msgs.row_count(), n + 1);
+    let last = msgs.row_data(n).unwrap();
+    assert!(last.voice && last.mine);
+    assert_eq!(last.duration, "0:02");
+    let ogg = std::fs::read(crate::voice_ui::ogg_path(&t.s, &last.id)).unwrap();
+    assert!((crate::voice::decode_ogg(&ogg).unwrap().seconds() - 2.0).abs() < 0.05);
+    let chat = t.s.data.lock().unwrap().chats[demo::FRIEND].clone();
+    assert_eq!(chat.msgs.last().unwrap().preview(), "🎤 Sesli mesaj (0:02)");
+}
+
+#[test]
+fn recording_bar_cancel_and_send_buttons() {
+    let t = setup("voice");
+    assert!(t.by_label("Kaydı sil").is_empty());
+    let v = t.app.global::<crate::VoiceState>();
+    v.set_recording(true);
+    assert!(!t.by_label("Kaydı sil").is_empty());
+    assert!(!t.by_label("Sesli mesajı gönder").is_empty());
+    t.click("Kaydı sil");
+    assert!(!v.get_recording());
+    let n = t.app.get_messages().row_count();
+    v.set_recording(true);
+    t.click("Sesli mesajı gönder");
+    t.refresh();
+    // Nothing was recording, so nothing is sent.
+    assert!(!v.get_recording());
+    assert_eq!(t.app.get_messages().row_count(), n);
+}
+
+#[test]
+fn auto_translate_toggle_in_header() {
+    let t = setup("voice");
+    t.click("Otomatik çeviriyi kapat");
+    t.refresh();
+    assert!(!t.s.data.lock().unwrap().chats[demo::FRIEND].auto_translate);
+    assert!(!t.app.get_current_chat().auto_translate);
+    t.click("Otomatik çeviriyi aç");
+    t.refresh();
+    assert!(t.s.data.lock().unwrap().chats[demo::FRIEND].auto_translate);
+}
+
+#[test]
+fn transcribe_action_marks_note_busy() {
+    let t = setup("voice");
+    // Without whisper set up the worker fails; the note must not stay busy.
+    unsafe { std::env::set_var("HAFIF_WHISPER", "/nonexistent/whisper-cli") };
+    ui::msg_action(&t.app, &t.s, "transcribe", "v2", "");
+    for _ in 0..100 {
+        if t.s.data.lock().unwrap().chats[demo::FRIEND].msgs.iter().find(|m| m.id == "v2").unwrap().busy.is_empty() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("note stayed busy");
+}
+
