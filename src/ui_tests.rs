@@ -342,13 +342,15 @@ fn cache_survives_restart() {
 #[test]
 fn sticker_picker_lists_and_sends() {
     let t = setup("main");
-    assert_eq!(t.app.get_stickers().row_count(), 4);
+    assert_eq!(t.app.get_stickers().row_count(), 5);
+    let first = t.app.get_stickers().row_data(0).unwrap();
+    assert_eq!((first.id.as_str(), first.favorite), ("fav-demo", true), "phone favourites come first");
     t.app.invoke_send_sticker("st1".into());
     t.refresh();
     let last = t.app.get_messages().iter().last().unwrap();
     assert_eq!(last.media, "sticker");
     assert!(last.has_thumb, "sent sticker shows its picture");
-    assert_eq!(t.app.get_stickers().row_data(0).unwrap().id, "st1", "used sticker moves to the front");
+    assert_eq!(t.app.get_stickers().row_data(1).unwrap().id, "st1", "used sticker moves to the front of the recent ones");
 }
 
 #[test]

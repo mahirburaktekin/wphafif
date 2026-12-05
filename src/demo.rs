@@ -385,10 +385,13 @@ fn demo_stickers(shared: &Arc<Shared>, now: i64) {
         let _ = std::fs::write(dir.join(format!("{id}.webp")), webp);
         ids.push(id);
     }
+    // One favourited on the phone, which the picker lists first.
+    let _ = std::fs::copy(dir.join("st2.webp"), dir.join("favdemo.webp"));
     let mut data = shared.data.lock().unwrap();
     for id in ids.iter().rev() {
         data.remember_sticker(id);
     }
+    data.set_favorite_sticker("fav-demo", true);
     let mut m = msg("st0", false, "Can", "Çıkartma", now - 1100);
     m.media = "sticker".into();
     m.has_thumb = true;

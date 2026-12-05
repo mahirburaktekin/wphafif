@@ -1249,7 +1249,7 @@ export component ChatView inherits VerticalLayout {
                     if root.stickers.length == 0: HorizontalLayout {
                         padding: 10px;
                         Text {
-                            text: "Henüz çıkartma yok. Gelen çıkartmalar burada birikir; dosyadan eklemek için 📎 > Yeni çıkartma.";
+                            text: "Henüz çıkartma yok. Telefondaki favori çıkartmaların ve gelen çıkartmalar burada görünür; dosyadan eklemek için 📎 > Yeni çıkartma.";
                             color: Theme.faint;
                             font-size: 12px;
                             wrap: word-wrap;
@@ -1270,6 +1270,18 @@ export component ChatView inherits VerticalLayout {
                                 height: 60px;
                                 source: st.image;
                                 image-fit: contain;
+                            }
+                            if st.favorite: Path {
+                                x: parent.width - 17px;
+                                y: 3px;
+                                width: 13px;
+                                height: 13px;
+                                viewbox-width: 24;
+                                viewbox-height: 24;
+                                fill: #ffd36b;
+                                stroke: #00000055;
+                                stroke-width: 1px;
+                                commands: "M 12 2 L 15 8.6 L 22 9.3 L 16.8 14 L 18.2 21 L 12 17.4 L 5.8 21 L 7.2 14 L 2 9.3 L 9 8.6 Z";
                             }
                             sta := TouchArea {
                                 mouse-cursor: pointer;

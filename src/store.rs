@@ -430,6 +430,12 @@ pub struct Data {
     /// Ids of messages whose sticker is on disk, newest first.
     #[serde(default)]
     pub stickers: Vec<String>,
+    /// Stickers favourited on the phone ("fav-…" ids), newest first.
+    #[serde(default)]
+    pub favorite_stickers: Vec<String>,
+    /// Whether the favourites were asked for once after linking.
+    #[serde(default)]
+    pub stickers_synced: bool,
     /// Phone-number JID for each LID JID seen. WhatsApp addresses a person
     /// by either, so chats are kept under the phone number.
     #[serde(default)]
@@ -907,6 +913,26 @@ impl Data {
         before != poll.votes.get(&voter).cloned()
     }
 
+    /// Adds or removes a favourite sticker. Returns whether the list changed.
+    pub fn set_favorite_sticker(&mut self, id: &str, favorite: bool) -> bool {
+        let had = self.favorite_stickers.iter().any(|x| x == id);
+        if favorite {
+            self.favorite_stickers.retain(|x| x != id);
+            self.favorite_stickers.insert(0, id.to_string());
+            self.favorite_stickers.truncate(200);
+        } else {
+            self.favorite_stickers.retain(|x| x != id);
+        }
+        had != favorite || (favorite && had)
+    }
+
+    /// What the sticker picker lists: favourites first, then recent ones.
+    pub fn picker_stickers(&self) -> Vec<String> {
+        let mut out = self.favorite_stickers.clone();
+        out.extend(self.stickers.iter().filter(|s| !self.favorite_stickers.contains(s)).cloned());
+        out
+    }
+
     /// Puts a sticker at the front of the picker (at most 48 kept).
     pub fn remember_sticker(&mut self, id: &str) {
         self.stickers.retain(|x| x != id);
@@ -1032,6 +1058,19 @@ mod tests {
         assert_eq!(ephemeral_label(86_400), "24 saat");
         assert_eq!(ephemeral_label(604_800), "7 gün");
         assert_eq!(ephemeral_label(7_776_000), "90 gün");
+    }
+
+    #[test]
+    fn favourite_stickers_lead_the_picker() {
+        let mut d = Data::default();
+        d.remember_sticker("a");
+        d.remember_sticker("b");
+        assert!(d.set_favorite_sticker("fav-1", true));
+        assert!(d.set_favorite_sticker("a", true));
+        assert_eq!(d.picker_stickers(), ["a", "fav-1", "b"]);
+        assert!(d.set_favorite_sticker("a", false));
+        assert!(!d.set_favorite_sticker("a", false));
+        assert_eq!(d.picker_stickers(), ["fav-1", "b", "a"]);
     }
 
     #[test]

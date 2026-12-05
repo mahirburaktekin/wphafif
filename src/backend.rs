@@ -596,6 +596,7 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
                 load_groups(s.clone(), client.clone()).await;
                 crate::account::load_blocklist(&s, &client).await;
                 sync_contacts(s.clone(), client.clone()).await;
+                sync_stickers(s.clone(), client.clone()).await;
                 load_avatars(s, client).await;
             });
         }
@@ -747,6 +748,11 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
             s.set_connection_status(&format!("WhatsApp hesabı geçici olarak kısıtladı ({:?})", b.code));
         }
         Event::Messages(batch) => on_messages(s, batch, client),
+        Event::FavoriteStickerUpdate(u) => {
+            let (s, client) = (s.clone(), client.clone());
+            let (hash, action) = (u.filehash.clone(), (*u.action).clone());
+            tokio::spawn(async move { crate::media::favorite_sticker(s, client, hash, action).await });
+        }
         Event::HistorySync(h) => {
             let Some(hs) = h.get() else { return };
             on_history_sync(s, hs, client.pn().map(|j| j.to_non_ad_string()));
@@ -1730,6 +1736,22 @@ async fn sync_contacts(s: Arc<Shared>, client: Arc<Client>) {
             s.changed();
         }
         Err(e) => log::warn!("contact sync failed: {e}"),
+    }
+}
+
+/// Favourite stickers come with the app state, which the phone sends in full
+/// only right after linking. Ask for that part again once, so devices
+/// linked before this existed see the favourites too.
+async fn sync_stickers(s: Arc<Shared>, client: Arc<Client>) {
+    if s.data.lock().unwrap().stickers_synced {
+        return;
+    }
+    match client.resync_app_state_collection(WAPatchName::RegularLow).await {
+        Ok(_) => {
+            s.data.lock().unwrap().stickers_synced = true;
+            s.changed();
+        }
+        Err(e) => log::warn!("sticker sync failed: {e}"),
     }
 }
 
