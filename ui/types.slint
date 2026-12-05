@@ -23,6 +23,8 @@ export struct ChatItem {
     // Stealth mode for this chat only (no read receipts or typing).
     stealth: bool,
     blocked: bool,
+    // Disappearing messages timer: "24 saat", "7 gün", "90 gün" or "".
+    ephemeral: string,
 }
 
 export struct StickerItem {

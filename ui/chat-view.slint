@@ -500,7 +500,7 @@ component Bubble inherits VerticalLayout {
                         label: msg.translation == "" ? "Türkçeye çevir" : "Yeniden çevir";
                         clicked => { root.action("translate", ""); }
                     }
-                    if msg.media != "" && msg.media != "poll" && !msg.deleted && !msg.voice: MenuRow {
+                    if msg.media != "" && msg.media != "poll" && msg.media != "view-once" && !msg.deleted && !msg.voice: MenuRow {
                         label: "Aç / indir";
                         clicked => { root.action("open", ""); }
                     }
@@ -637,6 +637,37 @@ component Bubble inherits VerticalLayout {
                     duration: msg.duration;
                     mine: msg.mine;
                 }
+                if msg.media == "view-once" && !msg.deleted: HorizontalLayout {
+                    spacing: 10px;
+                    padding-top: 2px;
+                    min-width: 220px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 38px;
+                            height: 38px;
+                            border-radius: 19px;
+                            border-width: 2px;
+                            border-color: msg.mine ? #ffffffc0 : Theme.accent;
+                            Text {
+                                text: "1";
+                                color: Theme.text;
+                                font-size: 15px;
+                                font-weight: 700;
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        Text { text: msg.text; color: Theme.text; font-size: 14px; font-weight: 600; }
+                        Text {
+                            text: msg.mine ? "Karşı taraf bir kez açabilir" : "Telefonunda aç";
+                            color: msg.mine ? Theme.bubble-out-meta : Theme.faint;
+                            font-size: 11px;
+                        }
+                    }
+                }
                 if root.poll: PollCard {
                     msg: msg;
                     vote(o) => { root.action("vote", o); }
@@ -678,7 +709,7 @@ component Bubble inherits VerticalLayout {
                         clicked => { root.action("open", ""); }
                     }
                 }
-                if !root.sticker && !msg.voice && !root.poll && (msg.deleted || msg.text != ""): HorizontalLayout {
+                if !root.sticker && !msg.voice && !root.poll && msg.media != "view-once" && (msg.deleted || msg.text != ""): HorizontalLayout {
                     padding-left: root.visual ? 8px : 0px;
                     padding-right: root.visual ? 8px : 0px;
                     Text {
@@ -908,6 +939,36 @@ export component ChatView inherits VerticalLayout {
                     overflow: elide;
                 }
             }
+            if chat.ephemeral != "": VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 24px;
+                    width: eph.preferred-width + 34px;
+                    border-radius: 12px;
+                    background: #ffffff14;
+                    border-width: 1px;
+                    border-color: #ffffff22;
+                    accessible-role: text;
+                    accessible-label: "Süreli mesajlar: " + chat.ephemeral;
+                    Path {
+                        x: 9px;
+                        width: 12px;
+                        height: 12px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        stroke: Theme.muted;
+                        stroke-width: 2.2px;
+                        commands: "M 12 3 A 9 9 0 1 0 21 12 M 12 7 L 12 12 L 15.5 14 M 16 3.5 L 21 3.5 L 21 8.5";
+                    }
+                    eph := Text {
+                        x: 25px;
+                        text: chat.ephemeral;
+                        color: Theme.muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
             if chat.stealth || Settings.stealth-read || Settings.stealth-typing: VerticalLayout {
                 alignment: center;
                 StealthBadge { }
@@ -956,6 +1017,24 @@ export component ChatView inherits VerticalLayout {
                 MenuRow {
                     label: chat.stealth ? "Gizli modu kapat" : "Bu sohbette gizli mod";
                     clicked => { root.chat-action(chat.stealth ? "stealth-off" : "stealth-on"); }
+                }
+                MenuDivider { }
+                MenuTitle { text: "Süreli mesajlar"; }
+                MenuRow {
+                    label: (chat.ephemeral == "" ? "✓  " : "     ") + "Kapalı";
+                    clicked => { root.chat-action("ephemeral-0"); }
+                }
+                MenuRow {
+                    label: (chat.ephemeral == "24 saat" ? "✓  " : "     ") + "24 saat";
+                    clicked => { root.chat-action("ephemeral-86400"); }
+                }
+                MenuRow {
+                    label: (chat.ephemeral == "7 gün" ? "✓  " : "     ") + "7 gün";
+                    clicked => { root.chat-action("ephemeral-604800"); }
+                }
+                MenuRow {
+                    label: (chat.ephemeral == "90 gün" ? "✓  " : "     ") + "90 gün";
+                    clicked => { root.chat-action("ephemeral-7776000"); }
                 }
                 MenuDivider { }
                 if !chat.group: MenuRow {
@@ -1155,6 +1234,7 @@ export component ChatView inherits VerticalLayout {
                 MenuPanel {
                     AttachRow { label: "Belge"; icon: Icons.doc; tint: #a9b8ff; clicked => { root.attach("document"); } }
                     AttachRow { label: "Fotoğraflar ve videolar"; icon: Icons.photo; tint: #8fc8ff; clicked => { root.attach("media"); } }
+                    AttachRow { label: "Tek seferlik fotoğraf / video"; icon: Icons.photo; tint: #ffb3c7; clicked => { root.attach("view-once"); } }
                     AttachRow { label: "Ses"; icon: Icons.audio; tint: #f0b48c; clicked => { root.attach("audio"); } }
                     AttachRow { label: "Anket"; icon: Icons.poll; tint: #e8d38c; clicked => { root.poll-open = true; } }
                     AttachRow { label: "Yeni çıkartma"; icon: Icons.sticker; tint: #8fd6b4; clicked => { root.attach("sticker-file"); } }

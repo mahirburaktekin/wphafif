@@ -206,7 +206,14 @@ macro_rules! fill_upload {
 }
 
 pub async fn send_file(s: Arc<Shared>, client: Arc<Client>, chat: String, path: std::path::PathBuf, choice: String) {
-    let kind = FileKind::detect(&choice, &path);
+    // View once: a photo or video the other side can open a single time.
+    // We keep no preview of it either.
+    let view_once = choice == "view-once";
+    let kind = FileKind::detect(if view_once { "media" } else { &choice }, &path);
+    if view_once && !matches!(kind, FileKind::Image | FileKind::Video) {
+        s.toast("Tek seferlik olarak yalnızca fotoğraf ve video gönderilebilir");
+        return;
+    }
     let bytes = match std::fs::read(&path) {
         Ok(b) => b,
         Err(e) => {
@@ -239,11 +246,17 @@ pub async fn send_file(s: Arc<Shared>, client: Arc<Client>, chat: String, path: 
         k => k.label().to_string(),
     };
     let preview = match kind {
+        _ if view_once => None,
         FileKind::Sticker => Some((bytes.as_slice(), "webp")),
         _ => thumb.as_ref().map(|t| (t.0.as_slice(), "jpg")),
     };
-    let local = add_pending(&s, &chat, &text, kind.media_name(), preview);
-    {
+    let (text, media) = match kind {
+        FileKind::Video if view_once => ("🎥 Tek seferlik video".to_string(), "view-once"),
+        _ if view_once => ("📷 Tek seferlik fotoğraf".to_string(), "view-once"),
+        _ => (text, kind.media_name()),
+    };
+    let local = add_pending(&s, &chat, &text, media, preview);
+    if !view_once {
         // Details the bubble shows: size, name, the photo's shape.
         let photo = if kind == FileKind::Image { save_preview(&s.media_dir(), &local, &bytes) } else { None };
         let mut data = s.data.lock().unwrap();
@@ -286,11 +299,17 @@ pub async fn send_file(s: Arc<Shared>, client: Arc<Client>, chat: String, path: 
                 m.width = Some(*w);
                 m.height = Some(*h);
             }
+            if view_once {
+                m.view_once = Some(true);
+            }
             msg.image_message = MessageField::some(m);
         }
         FileKind::Video => {
             let mut m = wa::message::VideoMessage::default();
             fill_upload!(m, upload, mime);
+            if view_once {
+                m.view_once = Some(true);
+            }
             msg.video_message = MessageField::some(m);
         }
         FileKind::Audio => {
@@ -315,10 +334,10 @@ pub async fn send_file(s: Arc<Shared>, client: Arc<Client>, chat: String, path: 
         }
     }
     let result = match chat.parse::<Jid>() {
-        Ok(jid) => client.send_message(jid, msg.clone()).await.map(|r| r.message_id.to_string()).map_err(|e| e.to_string()),
+        Ok(_) => crate::backend::send_to_chat(&s, &client, &chat, msg.clone()).await.map(|r| r.message_id.to_string()),
         Err(e) => Err(e.to_string()),
     };
-    finish(&s, &chat, &local, result, Some(&msg));
+    finish(&s, &chat, &local, result, if view_once { None } else { Some(&msg) });
 }
 
 /// Sends a sticker we already have (received or sent before) again.
@@ -338,7 +357,7 @@ pub async fn send_sticker(s: Arc<Shared>, client: Arc<Client>, chat: String, fro
     let mut msg = wa::Message::default();
     msg.sticker_message = MessageField::some(sticker);
     let result = match chat.parse::<Jid>() {
-        Ok(jid) => client.send_message(jid, msg.clone()).await.map(|r| r.message_id.to_string()).map_err(|e| e.to_string()),
+        Ok(_) => crate::backend::send_to_chat(&s, &client, &chat, msg.clone()).await.map(|r| r.message_id.to_string()),
         Err(e) => Err(e.to_string()),
     };
     finish(&s, &chat, &local, result, Some(&msg));

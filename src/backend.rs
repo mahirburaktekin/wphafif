@@ -12,7 +12,7 @@ use whatsapp_rust::pair_code::PairCodeOptions;
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::types::message::MessageSource;
 use whatsapp_rust::types::presence::{ChatActivity, PresenceStatus, ReceiptType};
-use whatsapp_rust::{PinDuration, WAPatchName};
+use whatsapp_rust::{PinDuration, SendOptions, SendRequest, SendResult, WAPatchName};
 
 use crate::store::{self, Msg, Quote, Typing};
 use crate::ui::Shared;
@@ -41,6 +41,8 @@ pub enum Cmd {
     /// Downloads a photo so its bubble shows it (see `media::download`).
     FetchMedia { chat: String, id: String },
     Poll { chat: String, question: String, options: Vec<String> },
+    /// Disappearing-messages timer of a chat in seconds; 0 turns it off.
+    SetEphemeral { chat: String, secs: u32 },
     /// Our choice in a poll; empty takes the vote back.
     Vote { chat: String, id: String, options: Vec<String> },
     PairPhone(String),
@@ -94,8 +96,14 @@ async fn run(shared: Arc<Shared>, db_path: PathBuf, mut rx: UnboundedReceiver<Cm
     let saver = {
         let s = shared.clone();
         tokio::spawn(async move {
+            let mut ticks = 0u32;
             loop {
                 tokio::time::sleep(Duration::from_secs(3)).await;
+                // Disappearing messages are checked every 30 seconds.
+                ticks += 1;
+                if ticks % 10 == 1 && s.expire_messages(chrono::Utc::now().timestamp()) {
+                    s.changed();
+                }
                 s.save_if_dirty();
             }
         })
@@ -204,6 +212,10 @@ pub fn apply_local(s: &Arc<Shared>, cmd: &Cmd) {
         }
         Cmd::Block { chat, block } => data.set_blocked(chat, *block),
         Cmd::Vote { chat, id, options } => data.set_vote(chat, id, "", options.clone()),
+        Cmd::SetEphemeral { chat, secs } => {
+            data.chat_mut(chat).ephemeral = *secs;
+            true
+        }
         Cmd::Transcribe { chat, id } => data.set_busy(chat, id, "Yazıya dökülüyor…"),
         Cmd::Translate { chat, id } => data.set_busy(chat, id, "Çevriliyor…"),
         _ => false,
@@ -212,6 +224,18 @@ pub fn apply_local(s: &Arc<Shared>, cmd: &Cmd) {
     if changed {
         s.changed();
     }
+}
+
+/// Sends `message` to `chat` with the chat's disappearing-messages timer, so
+/// it disappears on the other side too.
+pub async fn send_to_chat(s: &Shared, client: &Client, chat: &str, message: wa::Message) -> Result<SendResult, String> {
+    let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
+    let timer = s.data.lock().unwrap().chats.get(chat).map_or(0, |c| c.ephemeral);
+    let mut req = SendRequest::new(&jid, message);
+    if timer > 0 {
+        req = req.with_options(SendOptions::default().with_ephemeral_expiration(timer));
+    }
+    client.send(req).await.map_err(|e| e.to_string())
 }
 
 fn msg_id(id: &str) -> Option<MessageId> {
@@ -379,6 +403,14 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
                     .map(|_| ())
                     .map_err(|e| e.to_string())
             }
+            Cmd::SetEphemeral { chat, secs } => {
+                let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
+                if chat.ends_with("@g.us") {
+                    client.groups().set_ephemeral(jid, secs).await.map_err(|e| e.to_string())
+                } else {
+                    client.set_chat_disappearing_timer(jid, secs).await.map(|_| ()).map_err(|e| e.to_string())
+                }
+            }
             Cmd::SendVoice { chat, pcm } => {
                 send_voice(s.clone(), client, chat, pcm).await;
                 Ok(())
@@ -499,10 +531,7 @@ async fn send_text(s: Arc<Shared>, client: Arc<Client>, chat: String, text: Stri
         }
         None => wa::Message::text(text),
     };
-    let result = match chat.parse::<Jid>() {
-        Ok(jid) => client.send_message(jid, message).await.map_err(|e| e.to_string()),
-        Err(e) => Err(e.to_string()),
-    };
+    let result = send_to_chat(&s, &client, &chat, message).await;
 
     {
         let mut data = s.data.lock().unwrap();
@@ -752,9 +781,27 @@ pub enum Inbound {
     Revoke { target: String },
     Edit { target: String, text: String },
     Pin { target: String, pinned: bool },
+    /// The chat's disappearing-messages timer changed (seconds, 0 = off).
+    Ephemeral { secs: u32 },
     /// An encrypted poll vote for the poll with id `target`.
     Vote { target: String, payload: Vec<u8>, iv: Vec<u8> },
     Ignore,
+}
+
+/// "📷 Tek seferlik fotoğraf" and the like.
+pub fn view_once_text(base: &wa::Message) -> String {
+    if base.video_message.is_set() {
+        "🎥 Tek seferlik video".into()
+    } else if base.audio_message.is_set() {
+        "🎤 Tek seferlik ses kaydı".into()
+    } else {
+        "📷 Tek seferlik fotoğraf".into()
+    }
+}
+
+/// Timer of a disappearing message, from its content (seconds, 0 if none).
+pub fn expiration_of(msg: &wa::Message) -> u32 {
+    context_info(msg.get_base_message()).and_then(|c| c.expiration).unwrap_or(0)
 }
 
 /// The poll in a message, whichever version of the poll message it uses.
@@ -896,6 +943,7 @@ pub fn classify(msg: &wa::Message) -> Inbound {
         let target = p.key.as_option().and_then(|k| k.id.clone()).unwrap_or_default();
         return match p.r#type {
             Some(ProtoType::REVOKE) if !target.is_empty() => Inbound::Revoke { target },
+            Some(ProtoType::EPHEMERAL_SETTING) => Inbound::Ephemeral { secs: p.ephemeral_expiration.unwrap_or(0) },
             Some(ProtoType::MESSAGE_EDIT) if !target.is_empty() => {
                 match p.edited_message.as_option().and_then(describe) {
                     Some(text) => Inbound::Edit { target, text },
@@ -922,6 +970,17 @@ pub fn classify(msg: &wa::Message) -> Inbound {
             return Inbound::Ignore;
         }
         return Inbound::Vote { target, payload, iv };
+    }
+    if msg.is_view_once() {
+        // Shown only as a note: the photo itself is for the phone, and
+        // nothing of it (not even the preview) is kept here.
+        let text = view_once_text(base);
+        let quote = context_info(base).and_then(|c| {
+            let id = c.stanza_id.clone().filter(|i| !i.is_empty())?;
+            let text = c.quoted_message.as_option().and_then(describe).unwrap_or_default();
+            Some((id, c.participant.clone().unwrap_or_default(), text))
+        });
+        return Inbound::Show { text, media: "view-once", thumb: None, quote };
     }
     let Some(text) = describe(msg) else { return Inbound::Ignore };
     let (media, thumb) = if let Some(i) = base.image_message.as_option() {
@@ -1224,7 +1283,7 @@ async fn send_voice(s: Arc<Shared>, client: Arc<Client>, chat: String, pcm: Vec<
     s.changed();
 
     let result: Result<String, String> = async {
-        let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
+        let _: Jid = chat.parse().map_err(|e| format!("{e}"))?;
         let up = client
             .upload(note.ogg.clone(), whatsapp_rust::download::MediaType::Audio, Default::default())
             .await
@@ -1244,7 +1303,7 @@ async fn send_voice(s: Arc<Shared>, client: Arc<Client>, chat: String, pcm: Vec<
         a.waveform = Some(note.waveform.clone());
         let mut message = wa::Message::default();
         message.audio_message = MessageField::some(a);
-        let r = client.send_message(jid, message).await.map_err(|e| e.to_string())?;
+                let r = send_to_chat(&s, &client, &chat, message).await?;
         Ok(r.message_id.to_string())
     }
     .await;
@@ -1312,6 +1371,10 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch, client: &Arc<Client>) {
                 data.pin_msg(&chat_id, &target, pinned);
                 continue;
             }
+            Inbound::Ephemeral { secs } => {
+                data.chat_mut(&chat_id).ephemeral = secs;
+                continue;
+            }
             Inbound::Vote { target, payload, iv } => {
                 votes.push(Vote {
                     chat: chat_id.clone(),
@@ -1348,8 +1411,17 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch, client: &Arc<Client>) {
                     Quote { id, sender: qsender, text: qtext }
                 });
                 let id = info.id.to_string();
-                let has_thumb = if media.is_empty() { false } else { save_media(s, &id, &m.message, thumb.as_deref()) };
+                let has_thumb = if media.is_empty() || media == "view-once" {
+                    false
+                } else {
+                    save_media(s, &id, &m.message, thumb.as_deref())
+                };
                 let card = card_with_thumb(s, &id, &m.message);
+                let timer = m.ephemeral_expiration.filter(|e| *e > 0).unwrap_or_else(|| expiration_of(&m.message));
+                if timer > 0 {
+                    data.chat_mut(&chat_id).ephemeral = timer;
+                }
+                let ts = info.timestamp.as_secs();
                 let open_and_seen = chat_id == current && focused;
                 let added = data.add_msg(
                     &chat_id,
@@ -1359,7 +1431,8 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch, client: &Arc<Client>) {
                         sender: sender.clone(),
                         sender_id: sender_id.clone(),
                         text: text.clone(),
-                        ts: info.timestamp.as_secs(),
+                        ts,
+                        expires: if timer > 0 { ts + timer as i64 } else { 0 },
                         ack: store::ACK_SENT,
                         seen: from_me || !live || open_and_seen,
                         quote,
@@ -1371,7 +1444,7 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch, client: &Arc<Client>) {
                             Box::new(p)
                         }),
                         card,
-                        ..media_fields(&m.message)
+                        ..if media == "view-once" { Msg::default() } else { media_fields(&m.message) }
                     },
                 );
                 let chat = data.chat_mut(&chat_id);
@@ -1553,7 +1626,9 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync, own: Option<String>) {
                             incoming_seen += 1;
                             incoming_seen > unread
                         };
-                        let has_thumb = !media.is_empty() && save_media(s, &msg_id, msg, thumb.as_deref());
+                        let has_thumb =
+                            !media.is_empty() && media != "view-once" && save_media(s, &msg_id, msg, thumb.as_deref());
+                        let timer = expiration_of(msg);
                         let card = card_with_thumb(s, &msg_id, msg);
                         let quote = quote.map(|(qid, p, qtext)| Quote {
                             id: qid,
@@ -1591,6 +1666,7 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync, own: Option<String>) {
                                 id: msg_id,
                                 poll,
                                 card,
+                                expires: if timer > 0 { ts + timer as i64 } else { 0 },
                                 from_me,
                                 sender,
                                 sender_id: participant,
@@ -1602,7 +1678,7 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync, own: Option<String>) {
                                 media: media.to_string(),
                                 has_thumb,
                                 forwarded: forward_score(msg),
-                                ..media_fields(msg)
+                                ..if media == "view-once" { Msg::default() } else { media_fields(msg) }
                             },
                         );
                     }
@@ -1618,7 +1694,7 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync, own: Option<String>) {
                     Inbound::Pin { target, pinned } => {
                         data.pin_msg(&id, &target, pinned);
                     }
-                    Inbound::Vote { .. } | Inbound::Ignore => {}
+                    Inbound::Vote { .. } | Inbound::Ephemeral { .. } | Inbound::Ignore => {}
                 }
             }
             let known_name = data.names.get(&id).cloned();
@@ -1627,6 +1703,9 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync, own: Option<String>) {
                 chat.name = Some(n);
             }
             chat.unread = chat.unread.max(unread as u32);
+            if let Some(e) = conv.ephemeral_expiration {
+                chat.ephemeral = e;
+            }
             if chat.last_ts == 0 {
                 chat.last_ts = conv
                     .conversation_timestamp
@@ -1881,7 +1960,7 @@ mod tests {
     fn classify_other_protocol_messages_are_ignored() {
         let mut m = wa::Message::default();
         let mut p = wa::message::ProtocolMessage::default();
-        p.r#type = Some(wa::message::protocol_message::Type::EPHEMERAL_SETTING);
+        p.r#type = Some(wa::message::protocol_message::Type::HISTORY_SYNC_NOTIFICATION);
         m.protocol_message = MessageField::some(p);
         assert_eq!(classify(&m), Inbound::Ignore);
         assert_eq!(classify(&wa::Message::default()), Inbound::Ignore);
@@ -2066,6 +2145,51 @@ mod tests {
     fn vcard_without_whatsapp_number() {
         assert_eq!(vcard_phone("TEL;TYPE=CELL:+49 151 1234"), ("+49 151 1234".into(), String::new()));
         assert_eq!(vcard_phone("FN:x"), (String::new(), String::new()));
+    }
+
+    #[test]
+    fn disappearing_timer_changes() {
+        let mut m = wa::Message::default();
+        let mut p = wa::message::ProtocolMessage::default();
+        p.r#type = Some(wa::message::protocol_message::Type::EPHEMERAL_SETTING);
+        p.ephemeral_expiration = Some(604_800);
+        m.protocol_message = MessageField::some(p);
+        assert_eq!(classify(&m), Inbound::Ephemeral { secs: 604_800 });
+        m.protocol_message.as_option_mut().unwrap().ephemeral_expiration = None;
+        assert_eq!(classify(&m), Inbound::Ephemeral { secs: 0 });
+
+        let mut ctx = wa::ContextInfo::default();
+        ctx.expiration = Some(86_400);
+        assert_eq!(expiration_of(&wa::Message::text_with_context("x", ctx)), 86_400);
+        assert_eq!(expiration_of(&text("x")), 0);
+    }
+
+    #[test]
+    fn view_once_keeps_nothing_of_the_media() {
+        let mut i = wa::message::ImageMessage::default();
+        i.view_once = Some(true);
+        i.jpeg_thumbnail = Some(vec![9, 9, 9]);
+        i.caption = Some("gizli".into());
+        let mut m = wa::Message::default();
+        m.image_message = MessageField::some(i);
+        assert_eq!(
+            classify(&m),
+            Inbound::Show { text: "📷 Tek seferlik fotoğraf".into(), media: "view-once", thumb: None, quote: None }
+        );
+        // The older wrapper form, with a video.
+        let mut inner = wa::Message::default();
+        inner.video_message = MessageField::some(Default::default());
+        let mut fp = wa::message::FutureProofMessage::default();
+        fp.message = MessageField::some(inner);
+        let mut m = wa::Message::default();
+        m.view_once_message_v2 = MessageField::some(fp);
+        match classify(&m) {
+            Inbound::Show { text, media, thumb, .. } => {
+                assert_eq!((text.as_str(), media), ("🎥 Tek seferlik video", "view-once"));
+                assert!(thumb.is_none());
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

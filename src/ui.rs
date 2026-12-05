@@ -573,7 +573,7 @@ fn pick_file(kind: &str) -> Option<PathBuf> {
     }
     let dialog = rfd::FileDialog::new();
     let dialog = match kind {
-        "media" => dialog.add_filter("Fotoğraf ve video", &["jpg", "jpeg", "png", "gif", "webp", "mp4", "mov", "m4v", "3gp", "webm"]),
+        "media" | "view-once" => dialog.add_filter("Fotoğraf ve video", &["jpg", "jpeg", "png", "gif", "webp", "mp4", "mov", "m4v", "3gp", "webm"]),
         "audio" => dialog.add_filter("Ses", &["mp3", "ogg", "opus", "m4a", "aac", "wav"]),
         "sticker-file" => dialog.add_filter("Resim", &["png", "jpg", "jpeg", "webp", "gif"]),
         _ => dialog,
@@ -818,6 +818,18 @@ pub fn chat_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str) {
             show_toast(app, "Otomatik çeviri açık");
         }
         "block" | "unblock" => s.send(Cmd::Block { chat, block: action == "block" }),
+        a if a.starts_with("ephemeral-") => {
+            let secs: u32 = a.trim_start_matches("ephemeral-").parse().unwrap_or(0);
+            s.send(Cmd::SetEphemeral { chat, secs });
+            show_toast(
+                app,
+                &if secs == 0 {
+                    "Süreli mesajlar kapalı".to_string()
+                } else {
+                    format!("Yeni mesajlar {} sonra kaybolacak", store::ephemeral_label(secs))
+                },
+            );
+        }
         "stealth-on" | "stealth-off" => {
             let on = action == "stealth-on";
             s.send(Cmd::Stealth { chat, on });
@@ -1131,6 +1143,7 @@ pub fn chat_item(data: &Data, c: &Chat, now: i64) -> ChatItem {
         auto_translate: c.auto_translate,
         stealth: c.stealth,
         blocked: data.is_blocked(&c.id),
+        ephemeral: store::ephemeral_label(c.ephemeral).into(),
         ..Default::default()
     }
 }
@@ -1262,6 +1275,8 @@ pub fn media_text<'a>(media: &str, text: &'a str) -> (&'a str, &'a str) {
         "video" => "🎥 Video",
         "audio" => "🎤 Ses kaydı",
         "poll" => "📊",
+        // The bubble draws its own "1" badge in place of the emoji.
+        "view-once" => return ("", text.split_once(' ').map_or(text, |x| x.1)),
         "document" => return text.strip_prefix("📄 ").map_or(("", text), |name| (name, "")),
         _ => return ("", text),
     };

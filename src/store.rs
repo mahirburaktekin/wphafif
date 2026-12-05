@@ -36,6 +36,20 @@ fn is_zero_u64(n: &u64) -> bool {
     *n == 0
 }
 
+fn is_zero_i64(n: &i64) -> bool {
+    *n == 0
+}
+
+/// "24 saat", "7 gün", "90 gün" or "" for off.
+pub fn ephemeral_label(secs: u32) -> String {
+    match secs {
+        0 => String::new(),
+        s if s % 86_400 == 0 && s >= 2 * 86_400 => format!("{} gün", s / 86_400),
+        s if s % 3600 == 0 => format!("{} saat", s / 3600),
+        s => format!("{} dk", s.div_ceil(60)),
+    }
+}
+
 fn is_zero_u8(n: &u8) -> bool {
     *n == 0
 }
@@ -224,6 +238,9 @@ pub struct Msg {
     /// passed on), at least 1; 0 when it was written by its sender.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub forwarded: u8,
+    /// Disappearing message: when it goes away (unix seconds), 0 for never.
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub expires: i64,
     /// Link preview, location or contact card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<Box<Card>>,
@@ -312,6 +329,9 @@ pub struct Chat {
     /// Stealth mode for this chat only: no read receipts, no "typing…".
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stealth: bool,
+    /// Disappearing messages timer in seconds, 0 when off.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub ephemeral: u32,
     #[serde(skip)]
     pub typing: Option<Typing>,
 }
@@ -586,8 +606,12 @@ impl Data {
 
     /// Adds a message unless a message with the same id is already there.
     /// Returns whether it was new.
-    pub fn add_msg(&mut self, chat_id: &str, msg: Msg) -> bool {
+    pub fn add_msg(&mut self, chat_id: &str, mut msg: Msg) -> bool {
         let chat = self.chat_mut(chat_id);
+        // What we write in a chat with a timer disappears like the rest.
+        if msg.from_me && msg.expires == 0 && chat.ephemeral > 0 && msg.id.starts_with("local-") {
+            msg.expires = msg.ts + chat.ephemeral as i64;
+        }
         if chat.msgs.iter().rev().take(200).any(|m| m.id == msg.id) {
             return false;
         }
@@ -611,8 +635,9 @@ impl Data {
     pub fn merge_older(&mut self, chat_id: &str, older: Vec<Msg>) -> usize {
         let Some(chat) = self.chats.get_mut(chat_id) else { return 0 };
         let mut added = 0;
+        let now = chrono::Utc::now().timestamp();
         for m in older.into_iter().rev() {
-            if chat.msgs.iter().any(|k| k.id == m.id) {
+            if chat.msgs.iter().any(|k| k.id == m.id) || (m.expires > 0 && m.expires <= now) {
                 continue;
             }
             // Newest first, each before messages of the same second, so ties
@@ -845,6 +870,27 @@ impl Data {
         out
     }
 
+    /// Removes disappearing messages whose time is up. Returns whether any
+    /// went.
+    pub fn expire(&mut self, now: i64) -> bool {
+        let mut gone = Vec::new();
+        for c in self.chats.values_mut() {
+            let chat = c.id.clone();
+            c.msgs.retain(|m| {
+                let keep = m.expires == 0 || m.expires > now;
+                if !keep {
+                    gone.push((chat.clone(), m.id.clone()));
+                }
+                keep
+            });
+        }
+        let any = !gone.is_empty();
+        for (chat, id) in gone {
+            self.disk_ops.push(DiskOp::DeleteMsg { chat, id });
+        }
+        any
+    }
+
     /// Records someone's vote ("" for us); an empty choice takes it back.
     /// Voters known by LID and by phone number count once.
     pub fn set_vote(&mut self, chat_id: &str, poll_id: &str, voter: &str, choice: Vec<String>) -> bool {
@@ -957,6 +1003,35 @@ mod tests {
         assert_eq!(back.poll, m.poll);
         let plain: Msg = serde_json::from_str(&serde_json::to_string(&msg("t", true, 1)).unwrap()).unwrap();
         assert!(plain.poll.is_none());
+    }
+
+    #[test]
+    fn disappearing_messages_expire() {
+        let mut d = Data::default();
+        d.chat_mut(DM).ephemeral = 86_400;
+        // Our own new message gets the chat's timer; history does not.
+        let mut mine = msg("local-1", true, 1000);
+        mine.ack = ACK_PENDING;
+        d.add_msg(DM, mine);
+        d.add_msg(DM, msg("old", true, 900));
+        d.add_msg(DM, Msg { expires: 2000, ..msg("theirs", false, 1100) });
+        assert_eq!(d.chats[DM].msgs.iter().find(|m| m.id == "local-1").unwrap().expires, 1000 + 86_400);
+        assert_eq!(d.chats[DM].msgs.iter().find(|m| m.id == "old").unwrap().expires, 0);
+        assert!(!d.expire(1999));
+        assert!(d.expire(2000));
+        let ids: Vec<&str> = d.chats[DM].msgs.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["old", "local-1"]);
+        assert!(d.disk_ops.contains(&DiskOp::DeleteMsg { chat: DM.into(), id: "theirs".into() }));
+        // Expired messages read back from disk are dropped too.
+        assert_eq!(d.merge_older(DM, vec![Msg { expires: 1, ..msg("ancient", false, 5) }]), 0);
+    }
+
+    #[test]
+    fn ephemeral_labels() {
+        assert_eq!(ephemeral_label(0), "");
+        assert_eq!(ephemeral_label(86_400), "24 saat");
+        assert_eq!(ephemeral_label(604_800), "7 gün");
+        assert_eq!(ephemeral_label(7_776_000), "90 gün");
     }
 
     #[test]
