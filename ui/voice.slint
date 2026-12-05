@@ -15,6 +15,8 @@ export global VoiceState {
     in-out property <bool> recording;
     in-out property <string> rec-time: "0:00";
     in-out property <[float]> rec-bars;
+    // Loudness of the microphone right now, 0..1; drives the aurora.
+    in-out property <float> level;
     callback toggle-play(string);
     callback seek(string, float);
     callback start-record();
@@ -242,4 +244,120 @@ export component TextChip inherits Rectangle {
     accessible-role: button;
     accessible-label: root.label;
     accessible-action-default => { root.clicked(); }
+}
+
+// One soft coloured light of the aurora: a radial glow whose centre sits
+// on the card's bottom edge.
+component Glow inherits Rectangle {
+    in property <color> tint;
+    in property <length> cx;
+    in property <length> size;
+    in property <length> base;
+    x: cx - size / 2;
+    y: base - size / 2;
+    width: size;
+    height: size;
+    background: @radial-gradient(circle, tint.with-alpha(0.75) 0%, tint.with-alpha(0.35) 35%, tint.with-alpha(0) 70%);
+}
+
+// Recording a voice note: a dark glass card with an aurora rising from its
+// bottom edge as you speak, the time in the middle and the two buttons.
+export component VoiceAurora inherits Rectangle {
+    // Smoothed loudness, so the light breathes rather than flickers.
+    property <float> loud: VoiceState.level;
+    animate loud { duration: 140ms; easing: ease-out; }
+    property <float> t: animation-tick() / 1ms;
+    // How far the light reaches, from a calm glow to a full bloom.
+    property <float> rise: 0.35 + 0.65 * min(1, loud * 1.6);
+    property <length> unit: min(root.width, 640px);
+
+    border-radius: 30px;
+    clip: true;
+    background: @linear-gradient(180deg, #0c1330f5 0%, #0a0f26fa 100%);
+    border-width: 1px;
+    border-color: #ffffff26;
+    drop-shadow-blur: 30px;
+    drop-shadow-color: #00000080;
+
+    // Base of the aurora: the colours side by side along the bottom,
+    // fading upwards into the card.
+    Rectangle {
+        y: root.height - self.height;
+        height: root.height * (0.35 + 0.4 * root.rise);
+        opacity: 0.55 + 0.45 * root.loud;
+        background: @linear-gradient(90deg, #3ddc9700 0%, #3ddc97 14%, #3db8ff 34%, #ff4fb8 52%, #9b6dff 68%, #ff8a3d 86%, #ff8a3d00 100%);
+        Rectangle {
+            background: @linear-gradient(180deg, #0c1330 0%, #0c1330e0 30%, #0c133000 100%);
+        }
+    }
+    Rectangle {
+        // The lights, layered from wide and dim to narrow and bright.
+        Glow { tint: #3ddc97; cx: root.width * (0.16 + 0.03 * sin(root.t * 0.021deg)); size: root.unit * 0.55 * root.rise; base: root.height + 20px; }
+        Glow { tint: #ff8a3d; cx: root.width * (0.84 + 0.03 * sin(root.t * 0.017deg + 90deg)); size: root.unit * 0.5 * root.rise; base: root.height + 24px; }
+        Glow { tint: #3db8ff; cx: root.width * (0.36 + 0.04 * sin(root.t * 0.025deg + 40deg)); size: root.unit * 0.75 * root.rise; base: root.height + 10px; }
+        Glow { tint: #9b6dff; cx: root.width * (0.64 + 0.04 * sin(root.t * 0.019deg + 200deg)); size: root.unit * 0.75 * root.rise; base: root.height + 12px; }
+        Glow { tint: #ff4fb8; cx: root.width * (0.5 + 0.02 * sin(root.t * 0.03deg)); size: root.unit * 0.95 * root.rise; base: root.height + 30px; }
+        // A bright rim of light where the aurora meets the edge.
+        Rectangle {
+            x: root.width * 0.18;
+            y: root.height - 3px;
+            width: root.width * 0.64;
+            height: 3px;
+            opacity: 0.35 + 0.65 * root.loud;
+            background: @linear-gradient(90deg, #ffffff00 0%, #ffd6f5 35%, #ffffff 50%, #c6f1ff 65%, #ffffff00 100%);
+        }
+    }
+
+    VerticalLayout {
+        padding: 18px;
+        padding-top: 22px;
+        spacing: 8px;
+        HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: VoiceTheme.rec;
+                    opacity: Math.mod(animation-tick(), 1.2s) < 0.7s ? 1 : 0.35;
+                }
+            }
+            Text {
+                text: "Dinleniyor…";
+                color: VoiceTheme.muted;
+                font-size: 13px;
+            }
+        }
+        Text {
+            text: VoiceState.rec-time;
+            color: VoiceTheme.text;
+            font-size: 34px;
+            font-weight: 300;
+            horizontal-alignment: center;
+            accessible-role: text;
+            accessible-label: "Kayıt süresi";
+        }
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 10px;
+            RoundIcon {
+                size: 44px;
+                icon: "M 4 4 L 12 12 M 12 4 L 4 12";
+                fill: #ffffff1f;
+                label: "Kaydı sil";
+                clicked => { VoiceState.stop-record(false); }
+            }
+            RoundIcon {
+                size: 44px;
+                icon: "M 8 14 L 8 2 M 3 7 L 8 2 L 13 7";
+                fill: #ffffff33;
+                label: "Sesli mesajı gönder";
+                clicked => { VoiceState.stop-record(true); }
+            }
+        }
+    }
 }

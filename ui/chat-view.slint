@@ -6,7 +6,7 @@ import { Theme } from "theme.slint";
 import { ChatItem, MsgItem, StickerItem } from "types.slint";
 import { Avatar, Glass, GlassField, JumpButton, PrimaryButton, SendButton, Toast } from "widgets.slint";
 import { AttachRow, Icons, MenuDivider, MenuPanel, MenuRow, MenuTitle, MoreButton, PinIcon, ReactionBar, Ticks, ToolButton } from "controls.slint";
-import { VoiceState, VoicePlayer, RecordingBar, NoteText, TextChip } from "voice.slint";
+import { VoiceState, VoicePlayer, VoiceAurora, NoteText, TextChip } from "voice.slint";
 import { AiHeaderBadge } from "ai.slint";
 
 component DayLabel inherits HorizontalLayout {
@@ -741,16 +741,6 @@ export component ChatView inherits VerticalLayout {
                     clicked => { root.submit(); }
                 }
             }
-            if VoiceState.recording: Rectangle {
-                border-radius: 30px;
-                background: #0b1433f5;
-                RecordingBar {
-                    x: 14px;
-                    y: 9px;
-                    width: parent.width - 28px;
-                    height: 42px;
-                }
-            }
             attach-menu := PopupWindow {
                 x: 6px;
                 y: -self.height - 8px;
@@ -802,6 +792,14 @@ export component ChatView inherits VerticalLayout {
                     }
                 }
             }
+        }
+
+        // Recording a voice note: the aurora card rises over the capsule.
+        if VoiceState.recording: VoiceAurora {
+            x: 18px;
+            width: parent.width - 36px;
+            height: min(220px, parent.height - 36px);
+            y: parent.height - self.height - 18px;
         }
 
         // Shown when new messages arrive while scrolled up.

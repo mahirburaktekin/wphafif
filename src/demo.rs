@@ -227,8 +227,12 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
         v.set_elapsed("0:05".into());
         v.set_recording(true);
         v.set_rec_time("0:14".into());
+        v.set_level(0.55);
         let bars: Vec<f32> = crate::voice::bars(&crate::voice::waveform(&sample_speech(4.0, 9))).into_iter().take(40).collect();
         v.set_rec_bars(slint::ModelRc::new(slint::VecModel::from(bars)));
+    }
+    if mode == "settings" {
+        app.set_show_settings(true);
     }
     if mode == "extras" {
         ui::msg_action(app, shared, "reply", "a6", "");

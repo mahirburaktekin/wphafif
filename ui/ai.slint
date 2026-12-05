@@ -244,7 +244,7 @@ export component AiPanel inherits Pane {
             spacing: 8px;
             Text { text: "✨ Asistan"; color: Look.text; font-size: 17px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
             Pill { label: "Ayarlar"; clicked => { AiState.settings-open = true; } }
-            Pill { label: "✕"; clicked => { AiState.panel-open = false; } }
+            Pill { label: "Kapat"; clicked => { AiState.panel-open = false; } }
         }
 
         if !AiState.configured: Field {
@@ -370,7 +370,7 @@ export component AiSettings inherits Rectangle {
 
             HorizontalLayout {
                 Text { text: "✨ Gemini asistanı"; color: Look.text; font-size: 20px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
-                Pill { label: "✕"; clicked => { AiState.settings-open = false; } }
+                Pill { label: "Kapat"; clicked => { AiState.settings-open = false; } }
             }
 
             VerticalLayout {

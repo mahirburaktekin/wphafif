@@ -194,90 +194,96 @@ export component AppWindow inherits Window {
             }
         }
 
+        // Chats, or one of the pages in their place. Hidden chats stay in
+        // the tree (the window calls into the chat view), so the pages are
+        // laid over them rather than next to them.
         Rectangle {
             horizontal-stretch: 1;
-            visible: root.page == "chats";
-            chat-view := ChatView {
-                visible: root.current-chat-id != "";
-                chat: root.current-chat;
-                subtitle: root.current-subtitle;
-                subtitle-live: root.current-subtitle-live;
-                messages: root.messages;
-                pinned-text: root.pinned-text;
-                pinned-count: root.pinned-count;
-                reply-sender: root.reply-sender;
-                reply-text: root.reply-text;
-                editing: root.editing-id != "";
-                draft <=> root.draft;
-                show-jump <=> root.show-jump;
-                toast: root.toast;
-                stickers: root.stickers;
-                show-mic: root.show-mic;
-                drop-hover: root.drop-hover;
-                send(t) => { root.send-text(root.current-chat-id, t); }
-                typed => { root.typed(root.current-chat-id); }
-                msg-action(a, id, extra) => { root.msg-action(a, id, extra); }
-                chat-action(a) => { root.chat-action(a, root.current-chat-id); }
-                cancel-compose => { root.cancel-compose(); }
-                attach(k) => { root.attach(k); }
-                send-sticker(id) => { root.send-sticker(id); }
-                send-poll(q, a, b, c, d) => { root.send-poll(q, a, b, c, d); }
-                mic-pressed => { root.mic-pressed(); }
-                load-older => { root.load-older(); }
-            }
-            if root.current-chat-id == "": Splash {
-                logo: true;
-                title: "Bir sohbet seç";
-                title-size: 22px;
-                title-weight: 600;
-                subtitle: "Mesajların uçtan uca şifreli.";
-            }
-            // The assistant slides over the right side of the chat, below
-            // its title bar, so the list stays in reach.
-            if AiState.panel-open && root.current-chat-id != "": Glass {
-                x: parent.width - self.width - 12px;
-                y: Theme.bar-height + Theme.gap + 12px;
-                width: min(360px, parent.width - 24px);
-                height: parent.height - self.y - 12px;
-                film: Theme.glass-strong;
-                opaque: true;
-                AiPanel {
-                    width: parent.width;
-                    height: parent.height;
-                    border-width: 0px;
+            HorizontalLayout {
+                visible: root.page == "chats";
+                spacing: 20px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    chat-view := ChatView {
+                        visible: root.current-chat-id != "";
+                        chat: root.current-chat;
+                        subtitle: root.current-subtitle;
+                        subtitle-live: root.current-subtitle-live;
+                        messages: root.messages;
+                        pinned-text: root.pinned-text;
+                        pinned-count: root.pinned-count;
+                        reply-sender: root.reply-sender;
+                        reply-text: root.reply-text;
+                        editing: root.editing-id != "";
+                        draft <=> root.draft;
+                        show-jump <=> root.show-jump;
+                        toast: root.toast;
+                        stickers: root.stickers;
+                        show-mic: root.show-mic;
+                        drop-hover: root.drop-hover;
+                        send(t) => { root.send-text(root.current-chat-id, t); }
+                        typed => { root.typed(root.current-chat-id); }
+                        msg-action(a, id, extra) => { root.msg-action(a, id, extra); }
+                        chat-action(a) => { root.chat-action(a, root.current-chat-id); }
+                        cancel-compose => { root.cancel-compose(); }
+                        attach(k) => { root.attach(k); }
+                        send-sticker(id) => { root.send-sticker(id); }
+                        send-poll(q, a, b, c, d) => { root.send-poll(q, a, b, c, d); }
+                        mic-pressed => { root.mic-pressed(); }
+                        load-older => { root.load-older(); }
+                    }
+                    if root.current-chat-id == "": Splash {
+                        logo: true;
+                        title: "Bir sohbet seç";
+                        title-size: 22px;
+                        title-weight: 600;
+                        subtitle: "Mesajların uçtan uca şifreli.";
+                    }
+                    // The assistant slides over the right side of the chat, below
+                    // its title bar, so the list stays in reach.
+                    if AiState.panel-open && root.current-chat-id != "": Glass {
+                        x: parent.width - self.width - 12px;
+                        y: Theme.bar-height + Theme.gap + 12px;
+                        width: min(360px, parent.width - 24px);
+                        height: parent.height - self.y - 12px;
+                        film: Theme.glass-strong;
+                        opaque: true;
+                        AiPanel {
+                            width: parent.width;
+                            height: parent.height;
+                            border-width: 0px;
+                        }
+                    }
+                }
+
+                ChatsPanel {
+                    width: 360px;
+                    chats: root.chats;
+                    pinned: root.pinned;
+                    current-chat-id: root.current-chat-id;
+                    filter: root.filter;
+                    online: root.online;
+                    connection-status: root.connection-status;
+                    search <=> root.search;
+                    search-changed(t) => { root.search-changed(t); }
+                    chat-action(a, id) => { root.chat-action(a, id); }
+                    open-chat(id) => {
+                        root.current-chat-id = id;
+                        root.open-chat(id);
+                    }
                 }
             }
-        }
 
-        ChatsPanel {
-            width: 360px;
-            visible: root.page == "chats";
-            chats: root.chats;
-            pinned: root.pinned;
-            current-chat-id: root.current-chat-id;
-            filter: root.filter;
-            online: root.online;
-            connection-status: root.connection-status;
-            search <=> root.search;
-            search-changed(t) => { root.search-changed(t); }
-            chat-action(a, id) => { root.chat-action(a, id); }
-            open-chat(id) => {
-                root.current-chat-id = id;
-                root.open-chat(id);
+            if root.page == "assistant": Glass {
+                AiSettings {
+                    width: parent.width;
+                    height: parent.height;
+                }
             }
-        }
 
-        if root.page == "assistant": Glass {
-            horizontal-stretch: 1;
-            AiSettings {
-                width: parent.width;
-                height: parent.height;
+            if root.page == "settings": SettingsPage {
+                close => { root.show-settings = false; }
             }
-        }
-
-        if root.page == "settings": SettingsPage {
-            horizontal-stretch: 1;
-            close => { root.show-settings = false; }
         }
     }
 

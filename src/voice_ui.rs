@@ -179,7 +179,9 @@ fn tick(app: &AppWindow) {
     }
     let mut rec = RECORDER.lock().unwrap();
     if let Some((_, r, history)) = rec.as_mut() {
-        history.push(r.level().max(0.05));
+        let level = r.level();
+        v.set_level(level.clamp(0.0, 1.0));
+        history.push(level.max(0.05));
         if history.len() > LIVE_BARS {
             history.remove(0);
         }
