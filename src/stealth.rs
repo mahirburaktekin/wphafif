@@ -61,6 +61,14 @@ mod tests {
     }
 
     #[test]
+    fn status_views_follow_the_read_switch() {
+        let d = Data::default();
+        let seen = Cmd::Read { chat: crate::status::BROADCAST.into(), items: vec![("S".into(), "1@lid".into())] };
+        assert!(!blocks(&seen, &Settings::default(), &d));
+        assert!(blocks(&seen, &Settings { stealth_read: true, ..Default::default() }, &d));
+    }
+
+    #[test]
     fn per_chat_switch_hides_both_there_only() {
         let st = Settings::default();
         let mut d = Data::default();

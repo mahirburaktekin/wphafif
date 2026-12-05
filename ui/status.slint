@@ -1,0 +1,638 @@
+// "Durumlar": contacts' statuses of the last day, and our own. Rust fills
+// StatusState (see src/status.rs).
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Avatar, Glass, GlassField, PrimaryButton } from "widgets.slint";
+import { MenuRow } from "controls.slint";
+import { PickItem } from "forward.slint";
+
+export struct StatusPerson {
+    key: string,
+    name: string,
+    initial: string,
+    tint: color,
+    photo: image,
+    has-photo: bool,
+    count: int,
+    unseen: int,
+    // "12 dk önce"
+    when: string,
+}
+
+export struct StoryItem {
+    id: string,
+    // "text", "image" or "video"
+    kind: string,
+    text: string,
+    bg: color,
+    image: image,
+    has-image: bool,
+    // The full photo is here (not only the small preview).
+    full: bool,
+    when: string,
+}
+
+export global StatusState {
+    // The page is open in place of the chats.
+    in-out property <bool> open;
+    in property <[StatusPerson]> people;
+    // People with something not seen yet, for the rail.
+    in property <int> unseen;
+    in property <int> mine-count;
+    in property <string> mine-when;
+    in property <color> mine-bg;
+    in property <image> mine-image;
+    in property <bool> mine-has-image;
+
+    // Viewer
+    in-out property <bool> viewing;
+    in property <string> viewer-name;
+    in property <bool> viewer-mine;
+    in property <[StoryItem]> stories;
+    in-out property <int> index;
+    in-out property <string> reply;
+    // Someone's statuses, "" for ours.
+    callback open-person(string);
+    // `index` changed.
+    callback show();
+    // Past the last status of this person.
+    callback next-person();
+    callback send-reply(string, string);
+    callback delete-story(string);
+    callback open-video(string);
+
+    // Posting
+    in-out property <bool> composing;
+    in-out property <string> text;
+    in-out property <int> color;
+    in property <[color]> colors;
+    // "contacts", or "except" for "my contacts except…"
+    in-out property <string> privacy: "contacts";
+    in property <[PickItem]> contacts;
+    in-out property <string> contact-search;
+    in property <int> excluded;
+    callback start-compose();
+    callback contact-search-changed(string);
+    callback toggle-contact(string);
+    callback post-text();
+    callback post-media();
+}
+
+// Avatar in a ring: coloured while there is something new.
+component Ringed inherits Rectangle {
+    in property <bool> fresh;
+    in property <string> initial;
+    in property <color> tint;
+    in property <image> picture;
+    in property <bool> has-picture;
+    width: 52px;
+    height: 52px;
+    border-radius: 26px;
+    border-width: 2.5px;
+    border-color: fresh ? Theme.accent : #ffffff40;
+    Avatar {
+        size: 42px;
+        initial: root.initial;
+        tint: root.tint;
+        picture: root.picture;
+        has-picture: root.has-picture;
+    }
+}
+
+component PersonRow inherits Rectangle {
+    in property <StatusPerson> item;
+    callback clicked;
+    height: 64px;
+    border-radius: 16px;
+    background: ta.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: "Durum: " + item.name;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Ringed {
+                fresh: item.unseen > 0;
+                initial: item.initial;
+                tint: item.tint;
+                picture: item.photo;
+                has-picture: item.has-photo;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text { text: item.name; color: Theme.text; font-size: 14px; font-weight: item.unseen > 0 ? 600 : 400; overflow: elide; }
+            Text {
+                text: item.when + (item.count > 1 ? " · " + item.count + " durum" : "");
+                color: Theme.faint;
+                font-size: 12px;
+            }
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Swatch inherits Rectangle {
+    in property <color> c;
+    in property <bool> on;
+    callback clicked;
+    width: 28px;
+    height: 28px;
+    border-radius: 14px;
+    background: c;
+    border-width: on ? 2px : 1px;
+    border-color: on ? white : #ffffff40;
+    accessible-role: button;
+    accessible-label: "Arka plan rengi";
+    accessible-action-default => { root.clicked(); }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Choice inherits Rectangle {
+    in property <string> label;
+    in property <bool> on;
+    callback clicked;
+    height: 34px;
+    border-radius: 17px;
+    background: on ? Theme.accent.with-alpha(0.35) : ta.has-hover ? Theme.hover : Theme.field;
+    border-width: 1px;
+    border-color: on ? Theme.accent : #ffffff1f;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        Text { text: label; color: Theme.text; font-size: 13px; vertical-alignment: center; }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ContactRow inherits Rectangle {
+    in property <PickItem> item;
+    callback clicked;
+    height: 44px;
+    border-radius: 12px;
+    background: ta.has-hover ? Theme.hover : transparent;
+    accessible-role: checkbox;
+    accessible-checked: item.selected;
+    accessible-label: item.name;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 10px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Avatar { size: 30px; initial: item.initial; tint: item.tint; picture: item.photo; has-picture: item.has-photo; }
+        }
+        Text { text: item.name; color: Theme.text; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                border-width: item.selected ? 0px : 1.5px;
+                border-color: #ffffff66;
+                background: item.selected ? Theme.danger : transparent;
+                if item.selected: Text { text: "✕"; color: white; font-size: 10px; }
+            }
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Writing a text status, or picking a photo or video, and who sees it.
+component Composer inherits VerticalLayout {
+    spacing: 12px;
+    HorizontalLayout {
+        Text { text: "Yeni durum"; color: Theme.text; font-size: 17px; font-weight: 600; horizontal-stretch: 1; }
+        MenuRow {
+            width: 90px;
+            label: "Kapat";
+            clicked => { StatusState.composing = false; }
+        }
+    }
+    // Live preview of the text status.
+    Rectangle {
+        height: 150px;
+        border-radius: 18px;
+        background: StatusState.colors[StatusState.color];
+        TextInput {
+            x: 16px;
+            width: parent.width - 32px;
+            height: parent.height - 24px;
+            text <=> StatusState.text;
+            color: white;
+            font-size: 20px;
+            font-weight: 600;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            single-line: false;
+            accessible-label: "Durum metni";
+        }
+        if StatusState.text == "": Text {
+            text: "Bir şey yaz…";
+            color: #ffffff99;
+            font-size: 20px;
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        for c[i] in StatusState.colors: Swatch {
+            c: c;
+            on: i == StatusState.color;
+            clicked => { StatusState.color = i; }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        PrimaryButton {
+            width: 150px;
+            label: "Metni paylaş";
+            enabled: StatusState.text != "";
+            clicked => { StatusState.post-text(); }
+        }
+        MenuRow {
+            width: 190px;
+            label: "📷 Fotoğraf / video seç";
+            clicked => { StatusState.post-media(); }
+        }
+    }
+    Rectangle { height: 1px; background: Theme.line; }
+    Text { text: "Kimler görsün"; color: Theme.muted; font-size: 13px; }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Choice {
+            label: "Kişilerim";
+            on: StatusState.privacy == "contacts";
+            clicked => { StatusState.privacy = "contacts"; }
+        }
+        Choice {
+            label: StatusState.excluded > 0 ? "Kişilerim, " + StatusState.excluded + " kişi hariç" : "Kişilerim, şunlar hariç…";
+            on: StatusState.privacy == "except";
+            clicked => { StatusState.privacy = "except"; }
+        }
+    }
+    if StatusState.privacy == "except": GlassField {
+        placeholder: "Kişi ara";
+        search-icon: true;
+        text <=> StatusState.contact-search;
+        edited(t) => { StatusState.contact-search-changed(t); }
+    }
+    if StatusState.privacy == "except": ScrollView {
+        vertical-stretch: 1;
+        min-height: 120px;
+        VerticalLayout {
+            spacing: 2px;
+            for c in StatusState.contacts: ContactRow {
+                item: c;
+                clicked => { StatusState.toggle-contact(c.id); }
+            }
+            if StatusState.contacts.length == 0: Text {
+                text: "Rehberde kişi yok";
+                color: Theme.faint;
+                font-size: 13px;
+                horizontal-alignment: center;
+            }
+        }
+    }
+    if StatusState.privacy != "except": Rectangle { vertical-stretch: 1; }
+}
+
+export component StatusPage inherits Glass {
+    HorizontalLayout {
+        padding: 22px;
+        spacing: 22px;
+        VerticalLayout {
+            width: 340px;
+            spacing: 12px;
+            Text { text: "Durumlar"; color: Theme.text; font-size: 22px; font-weight: 600; }
+            // Ours: open them, or post a new one.
+            Rectangle {
+                height: 72px;
+                border-radius: 18px;
+                background: mine-ta.has-hover ? Theme.hover : Theme.field;
+                accessible-role: button;
+                accessible-label: "Durumum";
+                accessible-action-default => {
+                    if StatusState.mine-count > 0 { StatusState.open-person(""); } else { StatusState.start-compose(); }
+                }
+                mine-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        if StatusState.mine-count > 0 { StatusState.open-person(""); } else { StatusState.start-compose(); }
+                    }
+                }
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 12px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 52px;
+                            height: 52px;
+                            border-radius: 26px;
+                            border-width: StatusState.mine-count > 0 ? 2.5px : 0px;
+                            border-color: Theme.accent;
+                            Rectangle {
+                                width: 42px;
+                                height: 42px;
+                                border-radius: 21px;
+                                clip: true;
+                                background: StatusState.mine-count > 0 ? StatusState.mine-bg : #ffffff26;
+                                if StatusState.mine-has-image: Image {
+                                    width: 42px;
+                                    height: 42px;
+                                    source: StatusState.mine-image;
+                                    image-fit: cover;
+                                }
+                                if StatusState.mine-count == 0: Text { text: "+"; color: white; font-size: 22px; }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Text { text: "Durumum"; color: Theme.text; font-size: 14px; font-weight: 600; }
+                        Text {
+                            text: StatusState.mine-count > 0 ? StatusState.mine-when + " · " + StatusState.mine-count + " durum" : "Durum eklemek için dokun";
+                            color: Theme.faint;
+                            font-size: 12px;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 34px;
+                            height: 34px;
+                            border-radius: 17px;
+                            background: add-ta.has-hover ? Theme.accent : Theme.accent.with-alpha(0.6);
+                            accessible-role: button;
+                            accessible-label: "Yeni durum";
+                            accessible-action-default => { StatusState.start-compose(); }
+                            Text { text: "+"; color: white; font-size: 18px; font-weight: 600; }
+                            add-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { StatusState.start-compose(); }
+                            }
+                        }
+                    }
+                }
+            }
+            Text { text: "Son güncellemeler"; color: Theme.muted; font-size: 13px; }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    spacing: 2px;
+                    for p in StatusState.people: PersonRow {
+                        item: p;
+                        clicked => { StatusState.open-person(p.key); }
+                    }
+                    if StatusState.people.length == 0: Text {
+                        text: "Son 24 saatte durum paylaşan yok.";
+                        color: Theme.faint;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+        Rectangle { width: 1px; background: Theme.line; }
+        if StatusState.composing: Composer { horizontal-stretch: 1; }
+        if !StatusState.composing: VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 6px;
+            Text { text: "Durumlar 24 saat sonra kaybolur"; color: Theme.muted; font-size: 15px; horizontal-alignment: center; }
+            Text {
+                text: "Bir kişiye tıkla, durumlarını gör. Sağ/sol ok ile geç, Esc ile kapat.";
+                color: Theme.faint;
+                font-size: 12px;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+// Full-window viewer with the progress bars on top.
+export component StatusViewer inherits Rectangle {
+    // How long one status stays before the next.
+    property <duration> span: 5s;
+    property <float> progress;
+    property <bool> paused: reply-field.has-focus || hold.pressed;
+    property <StoryItem> cur: StatusState.stories[StatusState.index];
+    background: #000000e0;
+
+    function go(step: int) {
+        root.progress = 0;
+        if StatusState.index + step >= StatusState.stories.length {
+            StatusState.next-person();
+        } else if StatusState.index + step < 0 {
+            StatusState.index = 0;
+            StatusState.show();
+        } else {
+            StatusState.index += step;
+            StatusState.show();
+        }
+    }
+
+    changed cur => { root.progress = 0; }
+
+    Timer {
+        interval: 50ms;
+        running: StatusState.viewing && !root.paused && root.cur.kind != "video";
+        triggered => {
+            root.progress += 50ms / root.span;
+            if root.progress >= 1 {
+                root.go(1);
+            }
+        }
+    }
+
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape { StatusState.viewing = false; return accept; }
+            if e.text == Key.RightArrow { root.go(1); return accept; }
+            if e.text == Key.LeftArrow { root.go(-1); return accept; }
+            reject
+        }
+    }
+    init => { fs.focus(); }
+
+    TouchArea { clicked => { StatusState.viewing = false; } }
+
+    card := Rectangle {
+        height: min(parent.height - 80px, 760px);
+        width: self.height * 9 / 16;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 22px;
+        clip: true;
+        background: root.cur.kind == "text" ? root.cur.bg : #000000;
+
+        if root.cur.kind != "text" && root.cur.has-image: Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.cur.image;
+            image-fit: contain;
+        }
+        if root.cur.kind == "text": Text {
+            x: 28px;
+            width: parent.width - 56px;
+            height: parent.height;
+            text: root.cur.text;
+            color: white;
+            font-size: 26px;
+            font-weight: 600;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        // Tap the left third to go back, the rest to go on; hold to pause.
+        hold := TouchArea {
+            clicked => { root.go(self.mouse-x < self.width / 3 ? -1 : 1); }
+        }
+        if root.cur.kind == "video": Rectangle {
+            width: 72px;
+            height: 72px;
+            border-radius: 36px;
+            background: play-ta.has-hover ? #ffffff40 : #ffffff26;
+            accessible-role: button;
+            accessible-label: "Videoyu oynat";
+            accessible-action-default => { StatusState.open-video(root.cur.id); }
+            Text { text: "▶"; color: white; font-size: 28px; }
+            play-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { StatusState.open-video(root.cur.id); }
+            }
+        }
+        if root.cur.kind != "text" && root.cur.text != "": Rectangle {
+            y: parent.height - self.height - (StatusState.viewer-mine ? 20px : 76px);
+            width: parent.width;
+            height: cap.preferred-height + 20px;
+            background: #00000080;
+            cap := Text {
+                x: 16px;
+                width: parent.width - 32px;
+                text: root.cur.text;
+                color: white;
+                font-size: 14px;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+        }
+
+        // Top: one bar per status, then who and when.
+        Rectangle {
+            y: 0;
+            height: 76px;
+            background: @linear-gradient(180deg, #00000099 0%, #00000000 100%);
+        }
+        HorizontalLayout {
+            y: 10px;
+            x: 12px;
+            width: parent.width - 24px;
+            height: 3px;
+            spacing: 4px;
+            for st[i] in StatusState.stories: Rectangle {
+                border-radius: 1.5px;
+                background: #ffffff4d;
+                Rectangle {
+                    x: 0;
+                    height: parent.height;
+                    border-radius: 1.5px;
+                    width: i < StatusState.index ? parent.width : i == StatusState.index ? parent.width * min(1, root.progress) : 0;
+                    background: white;
+                }
+            }
+        }
+        HorizontalLayout {
+            y: 22px;
+            x: 14px;
+            width: parent.width - 28px;
+            height: 40px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Text { text: StatusState.viewer-name; color: white; font-size: 14px; font-weight: 600; overflow: elide; }
+                Text { text: root.cur.when; color: #ffffffb3; font-size: 11px; }
+            }
+            if StatusState.viewer-mine: Rectangle {
+                width: 56px;
+                height: 30px;
+                border-radius: 15px;
+                y: 5px;
+                background: del-ta.has-hover ? Theme.danger.with-alpha(0.5) : #ffffff26;
+                accessible-role: button;
+                accessible-label: "Durumu sil";
+                accessible-action-default => { StatusState.delete-story(root.cur.id); }
+                Text { text: "Sil"; color: white; font-size: 12px; }
+                del-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { StatusState.delete-story(root.cur.id); }
+                }
+            }
+            Rectangle {
+                width: 30px;
+                height: 30px;
+                y: 5px;
+                border-radius: 15px;
+                background: x-ta.has-hover ? #ffffff40 : #ffffff1f;
+                accessible-role: button;
+                accessible-label: "Durumu kapat";
+                accessible-action-default => { StatusState.viewing = false; }
+                Text { text: "✕"; color: white; font-size: 13px; }
+                x-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { StatusState.viewing = false; }
+                }
+            }
+        }
+
+        // Bottom: answer in their chat.
+        HorizontalLayout {
+            visible: !StatusState.viewer-mine;
+            x: 12px;
+            y: parent.height - 56px;
+            width: parent.width - 24px;
+            height: 44px;
+            spacing: 8px;
+            reply-field := GlassField {
+                horizontal-stretch: 1;
+                height: 44px;
+                placeholder: "Yanıtla…";
+                text <=> StatusState.reply;
+                accepted(t) => {
+                    StatusState.send-reply(root.cur.id, t);
+                    StatusState.reply = "";
+                    fs.focus();
+                }
+            }
+        }
+    }
+}
