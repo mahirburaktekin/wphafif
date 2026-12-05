@@ -1,0 +1,126 @@
+// Account part of the settings page: blocked contacts and logging out.
+// Rust fills AccountState (see src/account.rs).
+
+import { Switch } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export struct BlockedItem {
+    id: string,
+    name: string,
+}
+
+export global AccountState {
+    in property <[BlockedItem]> blocked;
+    callback unblock(string);
+    // true: also forget the chats and media kept on this computer.
+    callback logout(bool);
+}
+
+component Pill inherits Rectangle {
+    in property <string> label;
+    in property <bool> danger;
+    callback clicked;
+    width: t.preferred-width + 28px;
+    height: 34px;
+    border-radius: 17px;
+    background: ta.has-hover ? (danger ? #ff5f6d55 : #ffffff2e) : (danger ? #ff5f6d2e : #ffffff17);
+    border-width: 1px;
+    border-color: danger ? #ff8a9259 : #ffffff26;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    t := Text { text: root.label; color: danger ? Theme.danger : Theme.text; font-size: 13px; }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component AccountSection inherits VerticalLayout {
+    property <bool> confirming;
+    property <bool> wipe;
+    spacing: 12px;
+
+    Text { text: "Engellenen kişiler"; color: Theme.text; font-size: 18px; font-weight: 700; }
+    if AccountState.blocked.length == 0: Text {
+        text: "Kimseyi engellemedin. Bir kişiyi sohbet menüsünden engelleyebilirsin.";
+        color: Theme.faint;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+    for b in AccountState.blocked: HorizontalLayout {
+        spacing: 10px;
+        Text {
+            text: b.name;
+            color: Theme.text;
+            font-size: 14px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        Pill {
+            label: "Engeli kaldır";
+            clicked => { AccountState.unblock(b.id); }
+        }
+    }
+
+    Rectangle { height: 1px; background: Theme.line; }
+    Text { text: "Hesap"; color: Theme.text; font-size: 18px; font-weight: 700; }
+    if !root.confirming: HorizontalLayout {
+        alignment: start;
+        Pill {
+            label: "Çıkış yap";
+            danger: true;
+            clicked => {
+                root.wipe = false;
+                root.confirming = true;
+            }
+        }
+    }
+    if root.confirming: Rectangle {
+        border-radius: 16px;
+        background: #ff5f6d14;
+        border-width: 1px;
+        border-color: #ff8a9240;
+        VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+            Text {
+                text: "Hafif telefonundaki Bağlı cihazlar listesinden kaldırılacak. Tekrar kullanmak için yeniden bağlaman gerekir.";
+                color: Theme.text;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: "Bu bilgisayardaki sohbetleri ve medyayı da sil";
+                    color: Theme.text;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Switch {
+                    checked <=> root.wipe;
+                    accessible-label: "Yerel verileri sil";
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                Pill {
+                    label: "Vazgeç";
+                    clicked => { root.confirming = false; }
+                }
+                Pill {
+                    label: root.wipe ? "Çıkış yap ve sil" : "Çıkış yap";
+                    danger: true;
+                    clicked => {
+                        root.confirming = false;
+                        AccountState.logout(root.wipe);
+                    }
+                }
+            }
+        }
+    }
+}

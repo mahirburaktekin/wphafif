@@ -860,3 +860,35 @@ fn stealth_mode_per_chat_from_the_menu() {
     assert!(!t.app.get_current_chat().stealth);
     assert!(t.by_label("Gizli mod").is_empty());
 }
+
+#[test]
+fn block_from_chat_menu_and_unblock_from_settings() {
+    let t = setup("main");
+    let acc = t.app.global::<crate::AccountState>();
+    assert_eq!(acc.get_blocked().row_count(), 0);
+    t.app.invoke_chat_action("block".into(), DM.into());
+    assert!(t.app.get_current_chat().blocked);
+    let blocked: Vec<String> = acc.get_blocked().iter().map(|b| b.name.to_string()).collect();
+    assert_eq!(blocked, ["Ayşe"]);
+    acc.invoke_unblock(DM.into());
+    t.refresh();
+    assert!(!t.app.get_current_chat().blocked);
+    assert_eq!(acc.get_blocked().row_count(), 0);
+}
+
+#[test]
+fn logout_with_wipe_returns_to_login_without_chats() {
+    let t = setup("main");
+    t.app.set_show_settings(true);
+    // Tall enough that the account part of the page is not scrolled away.
+    t.app.window().set_size(slint::LogicalSize::new(1200., 1800.));
+    t.click("Çıkış yap");
+    // Asks first; the switch chooses whether local data goes too.
+    assert_eq!(t.app.get_view(), "main");
+    t.click("Yerel verileri sil");
+    t.click("Çıkış yap ve sil");
+    assert!(t.s.data.lock().unwrap().chats.is_empty());
+    assert!(t.s.current.lock().unwrap().is_empty());
+    t.refresh();
+    assert_eq!(t.app.get_chats().row_count(), 0);
+}

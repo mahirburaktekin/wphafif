@@ -144,6 +144,7 @@ impl Shared {
                 self.changed();
             }
             Cmd::Forward { from, ids, to } => crate::forward::offline(self, &from, &ids, &to),
+            Cmd::Logout { wipe } => crate::account::offline_logout(self, wipe),
             c @ (Cmd::SendVoice { .. } | Cmd::PlayVoice { .. } | Cmd::Transcribe { .. } | Cmd::Translate { .. }) => {
                 crate::voice_ui::offline(self, c)
             }
@@ -501,6 +502,7 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     install_compose_extras(app, shared);
     crate::voice_ui::install(app, shared);
     crate::forward::install(app, shared);
+    crate::account::install(app, shared);
 
     // "typing…" fades out by itself after a few seconds.
     let s = shared.clone();
@@ -815,6 +817,7 @@ pub fn chat_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str) {
             }
             show_toast(app, "Otomatik çeviri açık");
         }
+        "block" | "unblock" => s.send(Cmd::Block { chat, block: action == "block" }),
         "stealth-on" | "stealth-off" => {
             let on = action == "stealth-on";
             s.send(Cmd::Stealth { chat, on });
@@ -977,6 +980,7 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
             app.set_pinned_count(0);
         }
     }
+    crate::account::sync_ui(app, &data);
     drop(presence);
     drop(data);
     crate::ai::sync_ui(app, s);
@@ -1126,6 +1130,7 @@ pub fn chat_item(data: &Data, c: &Chat, now: i64) -> ChatItem {
         last_ack: last.map(ack_level).unwrap_or(0),
         auto_translate: c.auto_translate,
         stealth: c.stealth,
+        blocked: data.is_blocked(&c.id),
         ..Default::default()
     }
 }

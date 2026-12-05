@@ -137,6 +137,13 @@ impl Db {
         Ok(Self { conn, written: Written::default() })
     }
 
+    /// Forgets every chat, message and name (logging out).
+    pub fn wipe(&mut self) -> rusqlite::Result<()> {
+        self.conn.execute_batch("DELETE FROM messages; DELETE FROM chats; DELETE FROM meta;")?;
+        self.written = Written::default();
+        Ok(())
+    }
+
     pub fn is_empty(&self) -> rusqlite::Result<bool> {
         let n: i64 = self.conn.query_row("SELECT COUNT(*) FROM chats", [], |r| r.get(0))?;
         Ok(n == 0)
@@ -687,6 +694,23 @@ mod tests {
         let loaded = reopen(&mut db);
         assert_eq!(loaded.chats["c"].msgs[0].forwarded, 6);
         assert_eq!(loaded.chats["c"].msgs[1].forwarded, 0);
+    }
+
+    #[test]
+    fn wipe_forgets_everything_and_blocked_list_is_kept_until_then() {
+        let mut db = Db::memory().unwrap();
+        let mut d = Data::default();
+        d.add_msg("c", msg("1", 1));
+        d.names.insert("c".into(), "Ali".into());
+        assert!(d.set_blocked("c", true));
+        assert!(!d.set_blocked("c", true));
+        db.save(&mut d).unwrap();
+        let loaded = reopen(&mut db);
+        assert!(loaded.is_blocked("c"));
+        db.wipe().unwrap();
+        assert_eq!(db.count("c").unwrap(), 0);
+        let loaded = reopen(&mut db);
+        assert!(loaded.chats.is_empty() && loaded.names.is_empty() && loaded.blocked.is_empty());
     }
 
     #[test]

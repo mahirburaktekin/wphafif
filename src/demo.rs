@@ -1,6 +1,6 @@
 //! Sample data for `HAFIF_DEMO`, so the UI can be checked without an account.
 //! Modes: login, main, group, community, long, extras, empty, ai, ai-settings,
-//! voice, voice-live, forward.
+//! voice, voice-live, forward, account.
 
 use std::sync::Arc;
 
@@ -279,8 +279,14 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
         let bars: Vec<f32> = crate::voice::bars(&crate::voice::waveform(&sample_speech(4.0, 9))).into_iter().take(40).collect();
         v.set_rec_bars(slint::ModelRc::new(slint::VecModel::from(bars)));
     }
-    if mode == "settings" {
+    if mode == "settings" || mode == "account" {
         app.set_show_settings(true);
+    }
+    if mode == "account" {
+        // Tall, so the blocked list and logout at the end of the page show.
+        shared.data.lock().unwrap().set_blocked("905556667788@s.whatsapp.net", true);
+        app.window().set_size(slint::LogicalSize::new(1280., 1500.));
+        ui::refresh(app, shared);
     }
     if mode == "forward" {
         ui::msg_action(app, shared, "forward", "a3", "");

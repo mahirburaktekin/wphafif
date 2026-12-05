@@ -414,6 +414,9 @@ pub struct Data {
     /// by either, so chats are kept under the phone number.
     #[serde(default)]
     pub lid_to_pn: HashMap<String, String>,
+    /// Chats (phone-number JIDs where known) the user blocked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked: Vec<String>,
     /// Removals and moves not yet written to disk.
     #[serde(skip)]
     pub disk_ops: Vec<DiskOp>,
@@ -794,6 +797,26 @@ impl Data {
                 (m.id.clone(), m.sender_id.clone())
             })
             .collect()
+    }
+
+    pub fn is_blocked(&self, chat_id: &str) -> bool {
+        self.blocked.iter().any(|b| b == chat_id)
+    }
+
+    /// Adds or removes a chat from the blocked list. Returns whether it
+    /// changed.
+    pub fn set_blocked(&mut self, chat_id: &str, blocked: bool) -> bool {
+        match (blocked, self.is_blocked(chat_id)) {
+            (true, false) => {
+                self.blocked.push(chat_id.to_string());
+                true
+            }
+            (false, true) => {
+                self.blocked.retain(|b| b != chat_id);
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn delete_chat(&mut self, chat_id: &str) -> bool {

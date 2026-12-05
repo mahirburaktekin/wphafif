@@ -958,6 +958,11 @@ export component ChatView inherits VerticalLayout {
                     clicked => { root.chat-action(chat.stealth ? "stealth-off" : "stealth-on"); }
                 }
                 MenuDivider { }
+                if !chat.group: MenuRow {
+                    label: chat.blocked ? "Engeli kaldır" : "Engelle";
+                    danger: !chat.blocked;
+                    clicked => { root.chat-action(chat.blocked ? "unblock" : "block"); }
+                }
                 MenuRow {
                     label: "Sohbeti sil";
                     danger: true;
@@ -1124,7 +1129,7 @@ export component ChatView inherits VerticalLayout {
                 }
                 input := GlassField {
                     bare: true;
-                    placeholder: root.editing ? "Yeni metin" : "Mesaj yaz";
+                    placeholder: root.editing ? "Yeni metin" : root.chat.blocked ? "Engellediğin kişiye mesaj gidemez" : "Mesaj yaz";
                     text <=> root.draft;
                     edited => { root.typed(); }
                     accepted => { root.submit(); }
