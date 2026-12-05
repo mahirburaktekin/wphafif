@@ -188,6 +188,30 @@ component Bubble inherits VerticalLayout {
                         font-weight: 600;
                     }
                 }
+                if msg.forwarded != "": HorizontalLayout {
+                    padding-left: root.visual ? 8px : 0px;
+                    spacing: 4px;
+                    Path {
+                        width: msg.forwarded == "Çok kez iletildi" ? 18px : 11px;
+                        height: 10px;
+                        viewbox-width: msg.forwarded == "Çok kez iletildi" ? 22 : 13;
+                        viewbox-height: 12;
+                        stroke: msg.mine ? Theme.bubble-out-meta : Theme.faint;
+                        stroke-width: 1.4px;
+                        commands: msg.forwarded == "Çok kez iletildi"
+                            ? "M 1 11 Q 1 5 7 5 L 11 5 M 8 2 L 11 5 L 8 8 M 10 11 Q 10 5 16 5 L 20 5 M 17 2 L 20 5 L 17 8"
+                            : "M 1 11 Q 1 5 7 5 L 11 5 M 8 2 L 11 5 L 8 8";
+                    }
+                    Text {
+                        text: msg.forwarded;
+                        color: msg.mine ? Theme.bubble-out-meta : Theme.faint;
+                        font-size: 11px;
+                        font-italic: true;
+                        vertical-alignment: center;
+                        accessible-role: text;
+                        accessible-label: msg.forwarded;
+                    }
+                }
                 if msg.has-quote: Rectangle {
                     border-radius: 11px;
                     background: #00000033;

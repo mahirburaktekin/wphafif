@@ -737,6 +737,21 @@ pub fn classify(msg: &wa::Message) -> Inbound {
     Inbound::Show { text, media, thumb: thumb.filter(|t| !t.is_empty()), quote }
 }
 
+/// WhatsApp shows "Forwarded many times" from this score on.
+pub const FORWARDED_MANY: u8 = 5;
+
+/// How often a message was passed on before it reached us: 0 when it was
+/// not forwarded, else WhatsApp's forwarding score (at least 1).
+pub fn forward_score(msg: &wa::Message) -> u8 {
+    let Some(c) = context_info(msg.get_base_message()) else { return 0 };
+    let score = c.forwarding_score.unwrap_or(0);
+    if c.is_forwarded.unwrap_or(false) || score > 0 {
+        score.clamp(1, u8::MAX as u32) as u8
+    } else {
+        0
+    }
+}
+
 fn context_info(base: &wa::Message) -> Option<&wa::ContextInfo> {
     let candidates = [
         base.extended_text_message.as_option().and_then(|m| m.context_info.as_option()),
@@ -1106,6 +1121,7 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
                         quote,
                         media: media.to_string(),
                         has_thumb,
+                        forwarded: forward_score(&m.message),
                         ..media_fields(&m.message)
                     },
                 );
@@ -1266,6 +1282,7 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync) {
                                 quote,
                                 media: media.to_string(),
                                 has_thumb,
+                                forwarded: forward_score(msg),
                                 ..media_fields(msg)
                             },
                         );
@@ -1598,6 +1615,27 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn forward_score_from_context() {
+        assert_eq!(forward_score(&text("selam")), 0);
+        let mut ctx = wa::ContextInfo::default();
+        ctx.is_forwarded = Some(true);
+        assert_eq!(forward_score(&wa::Message::text_with_context("selam", ctx.clone())), 1);
+        ctx.forwarding_score = Some(7);
+        assert_eq!(forward_score(&wa::Message::text_with_context("selam", ctx.clone())), 7);
+        ctx.forwarding_score = Some(1000);
+        assert_eq!(forward_score(&wa::Message::text_with_context("selam", ctx)), 255);
+        // Photos carry it in their own context.
+        let mut m = wa::Message::default();
+        let mut i = wa::message::ImageMessage::default();
+        let mut c = wa::ContextInfo::default();
+        c.is_forwarded = Some(true);
+        c.forwarding_score = Some(5);
+        i.context_info = MessageField::some(c);
+        m.image_message = MessageField::some(i);
+        assert_eq!(forward_score(&m), FORWARDED_MANY);
     }
 
     #[test]

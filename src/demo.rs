@@ -46,6 +46,7 @@ pub fn sample(data: &mut Data, now: i64, mode: &str) {
         msg("a9", true, "", "Yolda", now - 60),
     ];
     m[2].pinned = true;
+    m[2].forwarded = 1;
     m[3].media = "image".into();
     m[3].text = "📷 Fotoğraf".into();
     m[4].quote = Some(Quote { id: "a4".into(), sender: "Ayşe".into(), text: "📷 Fotoğraf".into() });
@@ -81,6 +82,7 @@ pub fn sample(data: &mut Data, now: i64, mode: &str) {
         msg("g4", false, "Mert", "Tamam 10 kişi olduk", now - 1300),
         msg("g5", false, "Can", "Kaleci kim?", now - 1250),
         msg("g6", false, "Mert", "Saat 21:00, sahayı ayırttım", now - 1200),
+        Msg { forwarded: 9, ..msg("g7", false, "Can", "Yarın yağmur bekleniyor, şemsiyesiz çıkmayın!", now - 1100) },
     ] {
         data.add_msg(GROUP, x);
     }
