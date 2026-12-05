@@ -1,5 +1,5 @@
 //! Sample data for `HAFIF_DEMO`, so the UI can be checked without an account.
-//! Modes: login, main, group, community, long, extras, empty.
+//! Modes: login, main, group, community, long, extras, empty, ai, ai-settings.
 
 use std::sync::Arc;
 
@@ -167,6 +167,46 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
         ui::msg_action(app, shared, "reply", "a6", "");
         app.set_draft("Yarın görüşürüz".into());
     }
+    if mode.starts_with("ai") {
+        fill_ai(app, shared);
+        if mode == "ai-settings" {
+            app.global::<crate::AiState>().set_settings_open(true);
+        }
+    }
+}
+
+/// Assistant panel with a suggestion and an answer, using a canned model.
+/// Nothing here is written to the real settings file.
+fn fill_ai(app: &AppWindow, shared: &Arc<Shared>) {
+    let ai = &shared.ai;
+    *ai.llm_override.lock().unwrap() = Some(Arc::new(crate::ai::Canned("8 gibi oradayım, pizza bende 🍕".into())));
+    {
+        let mut cfg = ai.cfg.lock().unwrap();
+        cfg.set_mode(DM, crate::ai::Mode::Suggest);
+        if cfg.persona.is_empty() {
+            cfg.persona = "Genel ton: samimi, rahat, esprili.\nHitap: \"kanka\", \"ya\" sık; selamlaşmayı atlar.\n\
+Argo ve yazım: küçük harfle başlar, \"tmm\", \"olur\" gibi kısaltmalar.\nEmoji: az ama yerinde; 😂 ve 🚀 favori.\n\
+Uzunluk: kısa, 3-6 kelime; uzun şeyleri birkaç mesaja böler.\nÖrnek: \"yolda 5 dk\", \"uçuyor 🚀\""
+                .into();
+        }
+    }
+    ai.suggestions.lock().unwrap().insert(DM.into(), "8 gibi oradayım, pizza bende 🍕".into());
+    ai.notes.lock().unwrap().insert(
+        DM.into(),
+        vec![
+            ("you".into(), "Sohbeti özetle".into()),
+            (
+                "ai".into(),
+                "• Akşam 8'de Ayşe'de buluşuyorsunuz, adres sabitlendi.\n• Pizza söylenecek.\n• Ayşe Rust projesinin hızını sordu, sen \"30 MB RAM\" dedin.".into(),
+            ),
+        ],
+    );
+    let g = app.global::<crate::AiState>();
+    g.set_persona(ai.cfg.lock().unwrap().persona.clone().into());
+    g.set_api_key("demo-anahtar".into());
+    g.set_persona_status("142 mesajından oluşturuldu. İstersen düzenleyip kaydet.".into());
+    g.set_panel_open(true);
+    ui::refresh(app, shared);
 }
 
 /// Draws a few simple stickers so the picker and sticker messages have
