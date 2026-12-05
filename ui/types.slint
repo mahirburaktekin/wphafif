@@ -67,4 +67,6 @@ export struct MsgItem {
     translation-label: string,
     // "Yazıya dökülüyor…" while a transcript or translation is on its way.
     busy: string,
+    // "İletildi" or "Çok kez iletildi"; empty when written by the sender.
+    forwarded: string,
 }

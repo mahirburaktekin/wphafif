@@ -36,6 +36,10 @@ fn is_zero_u64(n: &u64) -> bool {
     *n == 0
 }
 
+fn is_zero_u8(n: &u8) -> bool {
+    *n == 0
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Reaction {
     /// JID of whoever reacted ("" for us).
@@ -122,6 +126,10 @@ pub struct Msg {
     pub file: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub preview: String,
+    /// Forwarded to us: WhatsApp's forwarding score (how many times it was
+    /// passed on), at least 1; 0 when it was written by its sender.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub forwarded: u8,
     /// Work in progress on this message ("Yazıya dökülüyor…"); not saved.
     #[serde(skip)]
     pub busy: String,

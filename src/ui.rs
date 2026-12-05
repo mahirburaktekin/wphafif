@@ -1013,6 +1013,7 @@ pub fn message_items(
             translation: m.translation.clone().into(),
             translation_label: crate::translate::label(&m.translated_from).into(),
             busy: m.busy.clone().into(),
+            forwarded: forward_label(m).into(),
         });
     }
     out
@@ -1031,6 +1032,16 @@ pub fn media_text<'a>(media: &str, text: &'a str) -> (&'a str, &'a str) {
         _ => return ("", text),
     };
     text.strip_prefix(label).map_or(("", text), |rest| ("", rest.trim_start()))
+}
+
+/// "İletildi" line above a forwarded message's text.
+pub fn forward_label(m: &Msg) -> &'static str {
+    match m.forwarded {
+        _ if m.deleted => "",
+        0 => "",
+        n if n >= backend::FORWARDED_MANY => "Çok kez iletildi",
+        _ => "İletildi",
+    }
 }
 
 pub fn status_name(m: &Msg) -> &'static str {
@@ -1179,6 +1190,18 @@ mod tests {
         assert_eq!(status_name(&f), "failed");
         let theirs = Msg { from_me: false, ..own("b", store::ACK_READ, 0) };
         assert_eq!(status_name(&theirs), "");
+    }
+
+    #[test]
+    fn forwarded_labels() {
+        let mut m = own("a", store::ACK_SENT, 0);
+        assert_eq!(forward_label(&m), "");
+        m.forwarded = 1;
+        assert_eq!(forward_label(&m), "İletildi");
+        m.forwarded = backend::FORWARDED_MANY;
+        assert_eq!(forward_label(&m), "Çok kez iletildi");
+        m.deleted = true;
+        assert_eq!(forward_label(&m), "");
     }
 
     #[test]

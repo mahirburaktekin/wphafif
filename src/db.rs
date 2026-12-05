@@ -678,6 +678,18 @@ mod tests {
     }
 
     #[test]
+    fn forwarded_mark_survives_restart() {
+        let mut db = Db::memory().unwrap();
+        let mut d = Data::default();
+        d.add_msg("c", Msg { forwarded: 6, ..msg("f", 1) });
+        d.add_msg("c", msg("plain", 2));
+        db.save(&mut d).unwrap();
+        let loaded = reopen(&mut db);
+        assert_eq!(loaded.chats["c"].msgs[0].forwarded, 6);
+        assert_eq!(loaded.chats["c"].msgs[1].forwarded, 0);
+    }
+
+    #[test]
     fn nothing_changed_writes_nothing() {
         let mut db = Db::memory().unwrap();
         let mut d = Data::default();
