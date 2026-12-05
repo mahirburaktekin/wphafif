@@ -2,12 +2,43 @@
 // a floating input capsule at its bottom edge.
 
 import { ScrollView } from "std-widgets.slint";
-import { Theme } from "theme.slint";
+import { Theme, Settings } from "theme.slint";
 import { ChatItem, MsgItem, PollOption, StickerItem } from "types.slint";
 import { Avatar, Glass, GlassField, JumpButton, PrimaryButton, SendButton, Toast } from "widgets.slint";
 import { AttachRow, Icons, MenuDivider, MenuPanel, MenuRow, MenuTitle, MoreButton, PinIcon, ReactionBar, Ticks, ToolButton } from "controls.slint";
 import { VoiceState, VoicePlayer, VoiceAurora, NoteText, TextChip } from "voice.slint";
 import { AiHeaderBadge } from "ai.slint";
+
+// Small "gizli" pill in the chat's title bar while stealth mode hides
+// receipts or typing there.
+component StealthBadge inherits Rectangle {
+    height: 24px;
+    width: row.preferred-width + 18px;
+    border-radius: 12px;
+    background: #ffffff14;
+    border-width: 1px;
+    border-color: #ffffff24;
+    accessible-role: text;
+    accessible-label: "Gizli mod";
+    row := HorizontalLayout {
+        alignment: center;
+        spacing: 5px;
+        VerticalLayout {
+            alignment: center;
+            // An eye with a line through it.
+            Path {
+                width: 14px;
+                height: 12px;
+                viewbox-width: 16;
+                viewbox-height: 14;
+                stroke: Theme.muted;
+                stroke-width: 1.4px;
+                commands: "M 1 7 Q 8 0 15 7 Q 8 14 1 7 Z M 8 5 A 2 2 0 1 0 8 9 A 2 2 0 1 0 8 5 Z M 2 13 L 14 1";
+            }
+        }
+        Text { text: "gizli"; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+    }
+}
 
 component DayLabel inherits HorizontalLayout {
     in property <string> text;
@@ -657,6 +688,10 @@ export component ChatView inherits VerticalLayout {
                     overflow: elide;
                 }
             }
+            if chat.stealth || Settings.stealth-read || Settings.stealth-typing: VerticalLayout {
+                alignment: center;
+                StealthBadge { }
+            }
             AiHeaderBadge { }
             VerticalLayout {
                 alignment: center;
@@ -697,6 +732,10 @@ export component ChatView inherits VerticalLayout {
                 MenuRow {
                     label: "Okunmadı olarak işaretle";
                     clicked => { root.chat-action("unread"); }
+                }
+                MenuRow {
+                    label: chat.stealth ? "Gizli modu kapat" : "Bu sohbette gizli mod";
+                    clicked => { root.chat-action(chat.stealth ? "stealth-off" : "stealth-on"); }
                 }
                 MenuDivider { }
                 MenuRow {

@@ -10,6 +10,7 @@ mod media;
 mod notify;
 mod platform;
 mod settings;
+mod stealth;
 mod store;
 mod ui;
 mod voice;

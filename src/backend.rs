@@ -50,6 +50,10 @@ pub enum Cmd {
     Transcribe { chat: String, id: String },
     Translate { chat: String, id: String },
     AutoTranslate { chat: String, on: bool },
+    /// Stealth mode for one chat.
+    Stealth { chat: String, on: bool },
+    /// Appear online (true) or offline.
+    Presence(bool),
     /// Copies of messages of `from` (in their order there) to each of `to`.
     Forward { from: String, ids: Vec<String>, to: Vec<String> },
     Quit,
@@ -112,6 +116,9 @@ async fn run(shared: Arc<Shared>, db_path: PathBuf, mut rx: UnboundedReceiver<Cm
         if matches!(cmd, Cmd::Quit) {
             break;
         }
+        if crate::stealth::blocks(&cmd, &crate::settings::get(), &shared.data.lock().unwrap()) {
+            continue;
+        }
         if let Cmd::Typing { chat } = &cmd {
             // WhatsApp shows "typing" for a few seconds per signal.
             let now = Instant::now();
@@ -165,6 +172,10 @@ pub fn apply_local(s: &Arc<Shared>, cmd: &Cmd) {
         Cmd::DeleteChat { chat } => data.delete_chat(chat),
         Cmd::AutoTranslate { chat, on } => {
             data.chat_mut(chat).auto_translate = *on;
+            true
+        }
+        Cmd::Stealth { chat, on } => {
+            data.chat_mut(chat).stealth = *on;
             true
         }
         Cmd::Vote { chat, id, options } => data.set_vote(chat, id, "", options.clone()),
@@ -371,7 +382,8 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
                     .await
                     .map_err(|e| e.to_string())?
             }
-            Cmd::AutoTranslate { .. } => Ok(()),
+            Cmd::AutoTranslate { .. } | Cmd::Stealth { .. } => Ok(()),
+            Cmd::Presence(online) => set_presence(&client, online).await,
             Cmd::Forward { from, ids, to } => {
                 crate::forward::send(s.clone(), client, from, ids, to).await;
                 Ok(())
@@ -520,8 +532,9 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
             let s = s.clone();
             let client = client.clone();
             tokio::spawn(async move {
-                // Typing and online status only arrive while we are "available".
-                if let Err(e) = client.presence().set_available().await {
+                // Typing and online status only arrive while we are
+                // "available"; stealth mode gives that up to look offline.
+                if let Err(e) = set_presence(&client, !crate::settings::get().stealth_online).await {
                     log::warn!("presence failed: {e}");
                 }
                 load_groups(s.clone(), client.clone()).await;
@@ -683,6 +696,11 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
         }
         _ => {}
     }
+}
+
+async fn set_presence(client: &Client, online: bool) -> Result<(), String> {
+    let r = if online { client.presence().set_available().await } else { client.presence().set_unavailable().await };
+    r.map_err(|e| e.to_string())
 }
 
 /// WhatsApp's mute end is in milliseconds; -1 (or 0 while muted) means

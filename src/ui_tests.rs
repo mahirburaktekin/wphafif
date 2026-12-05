@@ -820,3 +820,22 @@ fn deleted_message_cannot_be_forwarded() {
     t.app.invoke_msg_action("forward".into(), "a8".into(), "".into());
     assert!(!t.app.global::<crate::ForwardState>().get_open());
 }
+
+#[test]
+fn stealth_mode_per_chat_from_the_menu() {
+    let t = setup("main");
+    assert!(!t.app.get_current_chat().stealth);
+    t.app.invoke_chat_action("stealth-on".into(), DM.into());
+    assert!(t.s.data.lock().unwrap().chats[DM].stealth);
+    assert!(t.app.get_current_chat().stealth);
+    assert!(!t.by_label("Gizli mod").is_empty());
+    // Read receipts and typing for this chat are held back; others still go.
+    let st = crate::settings::Settings::default();
+    let data = t.s.data.lock().unwrap();
+    assert!(crate::stealth::blocks(&crate::backend::Cmd::Typing { chat: DM.into() }, &st, &data));
+    assert!(!crate::stealth::blocks(&crate::backend::Cmd::Typing { chat: GROUP.into() }, &st, &data));
+    drop(data);
+    t.app.invoke_chat_action("stealth-off".into(), DM.into());
+    assert!(!t.app.get_current_chat().stealth);
+    assert!(t.by_label("Gizli mod").is_empty());
+}

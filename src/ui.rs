@@ -300,7 +300,7 @@ fn clear_compose(app: &AppWindow) {
 }
 
 /// Binds the settings page to the saved settings.
-fn install_settings(app: &AppWindow) {
+fn install_settings(app: &AppWindow, shared: &Arc<Shared>) {
     use crate::Settings as Look;
     let st = crate::settings::get();
     let g = app.global::<Look>();
@@ -311,12 +311,17 @@ fn install_settings(app: &AppWindow) {
     g.set_show_background(st.show_background);
     g.set_notifications(st.notifications);
     g.set_notify_preview(st.notify_preview);
+    g.set_stealth_read(st.stealth_read);
+    g.set_stealth_typing(st.stealth_typing);
+    g.set_stealth_online(st.stealth_online);
     let weak = app.as_weak();
+    let shared = shared.clone();
     g.on_changed(move || {
         let Some(app) = weak.upgrade() else { return };
         let g = app.global::<Look>();
         let c = g.get_accent();
-        crate::settings::update(|s| {
+        let was_online = !crate::settings::get().stealth_online;
+        let now = crate::settings::update(|s| {
             s.glass = g.get_glass();
             s.blur = g.get_blur();
             s.dim = g.get_dim();
@@ -324,7 +329,13 @@ fn install_settings(app: &AppWindow) {
             s.show_background = g.get_show_background();
             s.notifications = g.get_notifications();
             s.notify_preview = g.get_notify_preview();
+            s.stealth_read = g.get_stealth_read();
+            s.stealth_typing = g.get_stealth_typing();
+            s.stealth_online = g.get_stealth_online();
         });
+        if was_online == now.stealth_online {
+            shared.send(Cmd::Presence(!now.stealth_online));
+        }
     });
     g.on_test_notification(crate::notify::test_notification);
 }
@@ -346,7 +357,7 @@ fn load_older(app: &AppWindow, s: &Arc<Shared>) {
 }
 
 pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
-    install_settings(app);
+    install_settings(app, shared);
     {
         let s = shared.clone();
         let weak = app.as_weak();
@@ -705,6 +716,11 @@ pub fn chat_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str) {
             }
             show_toast(app, "Otomatik çeviri açık");
         }
+        "stealth-on" | "stealth-off" => {
+            let on = action == "stealth-on";
+            s.send(Cmd::Stealth { chat, on });
+            show_toast(app, if on { "Bu sohbette gizli mod açık" } else { "Gizli mod kapalı" });
+        }
         "translate-off" => {
             s.send(Cmd::AutoTranslate { chat, on: false });
             show_toast(app, "Otomatik çeviri kapalı");
@@ -987,6 +1003,7 @@ pub fn chat_item(data: &Data, c: &Chat, now: i64) -> ChatItem {
         typing: c.typing_now(now).is_some(),
         last_ack: last.map(ack_level).unwrap_or(0),
         auto_translate: c.auto_translate,
+        stealth: c.stealth,
         ..Default::default()
     }
 }

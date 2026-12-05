@@ -20,6 +20,8 @@ export struct ChatItem {
     photo: image,
     has-photo: bool,
     auto-translate: bool,
+    // Stealth mode for this chat only (no read receipts or typing).
+    stealth: bool,
 }
 
 export struct StickerItem {
