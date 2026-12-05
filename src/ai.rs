@@ -166,6 +166,34 @@ pub struct Prompt {
     pub system: String,
     pub user: String,
     pub temperature: f32,
+    /// Seconds to wait for the whole answer; 0 means `SHORT_TIMEOUT_SECS`.
+    pub timeout_secs: u64,
+    /// "low" keeps thinking models fast; `None` uses the model default.
+    pub thinking: Option<String>,
+}
+
+impl Prompt {
+    pub fn new(system: impl Into<String>, user: impl Into<String>, temperature: f32) -> Self {
+        Self {
+            system: system.into(),
+            user: user.into(),
+            temperature,
+            timeout_secs: SHORT_TIMEOUT_SECS,
+            thinking: Some("low".into()),
+        }
+    }
+}
+
+/// Replies, questions and the key test.
+pub const SHORT_TIMEOUT_SECS: u64 = 60;
+/// The persona reads a few hundred messages in one go.
+pub const PERSONA_TIMEOUT_SECS: u64 = 300;
+
+/// What went wrong in one HTTP attempt.
+enum Attempt {
+    Timeout,
+    Net(String),
+    Status(u16, String),
 }
 
 pub trait Llm: Send + Sync {
@@ -198,6 +226,9 @@ impl Gemini {
             "contents": [{ "role": "user", "parts": [{ "text": prompt.user }] }],
             "generationConfig": { "temperature": prompt.temperature },
         });
+        if let Some(level) = &prompt.thinking {
+            body["generationConfig"]["thinkingConfig"] = json!({ "thinkingLevel": level });
+        }
         if !prompt.system.is_empty() {
             body["systemInstruction"] = json!({ "parts": [{ "text": prompt.system }] });
         }
@@ -236,21 +267,35 @@ impl Gemini {
 }
 
 impl Llm for Gemini {
+    /// Sends the request, and once more after a timeout or a server-side
+    /// error. A model that rejects the thinking setting gets it dropped.
     fn generate(&self, prompt: &Prompt) -> Result<String, String> {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(90)))
-            .build()
-            .into();
-        let mut resp = agent
-            .post(&self.url())
-            .header("x-goog-api-key", &self.key)
-            .header("Content-Type", "application/json")
-            .send(Self::body(prompt).to_string())
-            .map_err(|e| format!("Gemini'ye ulaşılamadı: {}", e.to_string().replace(&self.key, "***")))?;
-        let status = resp.status().as_u16();
-        let text = resp.body_mut().read_to_string().map_err(|e| format!("Gemini yanıtı okunamadı: {e}"))?;
-        Self::parse(status, &text)
+        let mut prompt = prompt.clone();
+        let mut retried = false;
+        loop {
+            match self.attempt(&prompt) {
+                Ok((status, body)) if (200..300).contains(&status) => return Self::parse(status, &body),
+                Ok((status, body)) => match Self::retry_for(status, &body, &prompt, retried) {
+                    Some(fix) => {
+                        if fix {
+                            prompt.thinking = None;
+                        } else {
+                            retried = true;
+                            std::thread::sleep(Duration::from_secs(2));
+                        }
+                    }
+                    None => return Self::parse(status, &body),
+                },
+                Err(Attempt::Timeout) if !retried => retried = true,
+                Err(Attempt::Timeout) => {
+                    return Err(format!(
+                        "Gemini {} sn içinde yanıt vermedi. Daha hızlı bir model (ör. gemini-3.5-flash-lite) dene ya da biraz sonra tekrar dene.",
+                        prompt.timeout_secs
+                    ));
+                }
+                Err(Attempt::Net(e)) | Err(Attempt::Status(_, e)) => return Err(e),
+            }
+        }
     }
 }
 
@@ -265,7 +310,53 @@ impl Llm for Canned {
     }
 }
 
+impl Gemini {
+    fn attempt(&self, prompt: &Prompt) -> Result<(u16, String), Attempt> {
+        let secs = if prompt.timeout_secs == 0 { SHORT_TIMEOUT_SECS } else { prompt.timeout_secs };
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_connect(Some(Duration::from_secs(15)))
+            .timeout_global(Some(Duration::from_secs(secs)))
+            .build()
+            .into();
+        let sent = agent
+            .post(&self.url())
+            .header("x-goog-api-key", &self.key)
+            .header("Content-Type", "application/json")
+            .send(Self::body(prompt).to_string());
+        let mut resp = match sent {
+            Ok(r) => r,
+            Err(ureq::Error::Timeout(_)) => return Err(Attempt::Timeout),
+            Err(e) => {
+                return Err(Attempt::Net(format!("Gemini'ye ulaşılamadı: {}", e.to_string().replace(&self.key, "***"))));
+            }
+        };
+        let status = resp.status().as_u16();
+        match resp.body_mut().read_to_string() {
+            Ok(body) => Ok((status, body)),
+            Err(ureq::Error::Timeout(_)) => Err(Attempt::Timeout),
+            Err(e) => Err(Attempt::Status(status, format!("Gemini yanıtı okunamadı: {e}"))),
+        }
+    }
+
+    /// `Some(true)`: resend without thinking settings; `Some(false)`: resend
+    /// as is (server busy, once); `None`: give up.
+    fn retry_for(status: u16, body: &str, prompt: &Prompt, retried: bool) -> Option<bool> {
+        if status == 400 && prompt.thinking.is_some() && body.to_lowercase().contains("thinking") {
+            return Some(true);
+        }
+        if matches!(status, 500 | 502 | 503 | 504) && !retried {
+            return Some(false);
+        }
+        None
+    }
+}
+
 // ---------------------------------------------------------------- persona
+
+/// Enough to catch a style; more only makes the call slow.
+pub const PERSONA_MAX_MSGS: usize = 200;
+pub const PERSONA_MAX_CHARS: usize = 10_000;
 
 /// The user's own text messages, newest first, for the style profile.
 pub fn own_samples(data: &Data, max_msgs: usize, max_chars: usize) -> Vec<String> {
@@ -348,7 +439,7 @@ Sık kullandığı ifadeler; Örnek cümleler (3-5 tane, onun ağzından, yeni y
         style_stats(samples),
         samples.iter().map(|s| s.replace('\n', " ⏎ ")).collect::<Vec<_>>().join("\n")
     );
-    Prompt { system: system.into(), user, temperature: 0.4 }
+    Prompt { timeout_secs: PERSONA_TIMEOUT_SECS, ..Prompt::new(system, user, 0.4) }
 }
 
 // -------------------------------------------------------------- transcript
@@ -396,7 +487,7 @@ bot olup olmadığını soruyorsa sadece {SKIP} yaz.",
         chat.display_name(),
         transcript(data, chat, 30)
     );
-    Prompt { system, user, temperature: 0.8 }
+    Prompt::new(system, user, 0.8)
 }
 
 pub fn assistant_prompt(data: &Data, chat: &Chat, persona: &str, ask: &str) -> Prompt {
@@ -414,7 +505,7 @@ Soruları bu döküme dayanarak, Türkçe ve kısa yanıtla. Kullanıcı adına 
         other => other.to_string(),
     };
     let user = format!("Sohbet: {}\n\n{}\n\nİstek: {task}", chat.display_name(), transcript(data, chat, 80));
-    Prompt { system, user, temperature: 0.6 }
+    Prompt::new(system, user, 0.6)
 }
 
 /// Whether the chat waits for an answer that the bot may give: the newest
@@ -601,7 +692,7 @@ fn background<T: Send + 'static>(
 }
 
 pub fn build_persona(s: &Arc<Shared>) {
-    let samples = own_samples(&s.data.lock().unwrap(), 600, 24_000);
+    let samples = own_samples(&s.data.lock().unwrap(), PERSONA_MAX_MSGS, PERSONA_MAX_CHARS);
     if samples.len() < 5 {
         set_status(s, "Kişilik için yeterli mesaj yok (en az 5 gönderilmiş mesaj gerekir).");
         return;
@@ -611,7 +702,7 @@ pub fn build_persona(s: &Arc<Shared>) {
         return;
     };
     s.ai.persona_busy.store(true, Ordering::Relaxed);
-    set_status(s, &format!("{} mesajın Gemini'ye gönderildi, profil hazırlanıyor…", samples.len()));
+    set_status(s, &format!("{} mesajın Gemini'ye gönderildi, profil hazırlanıyor (1-2 dakika sürebilir)…", samples.len()));
     let n = samples.len();
     let prompt = persona_prompt(&samples);
     background(s, move || llm.generate(&prompt), move |s, r| {
@@ -749,10 +840,20 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
             Some(l) => l,
             None => Arc::new(Gemini::new(&key, &g.get_model())),
         };
-        let prompt = Prompt { system: String::new(), user: "Sadece 'tamam' yaz.".into(), temperature: 0.0 };
-        background(&s, move || llm.generate(&prompt), |s, r| {
+        let prompt = Prompt::new("", "Sadece 'tamam' yaz.", 0.0);
+        let model = g.get_model().trim().to_string();
+        background(&s, move || llm.generate(&prompt), move |s, r| {
             let text = match r {
-                Ok(_) => "✓ Anahtar çalışıyor. Kaydet'e basmayı unutma.".to_string(),
+                Ok(_) => {
+                    // A working key is kept right away, Kaydet or not.
+                    {
+                        let mut cfg = s.ai.cfg.lock().unwrap();
+                        cfg.api_key = key.trim().to_string();
+                        cfg.model = if model.is_empty() { DEFAULT_MODEL.into() } else { model };
+                    }
+                    s.ai.save();
+                    "✓ Anahtar çalışıyor ve kaydedildi.".to_string()
+                }
                 Err(e) => format!("✕ {e}"),
             };
             s.ui_do(move |app| app.global::<AiState>().set_key_status(text.into()));
@@ -909,13 +1010,15 @@ pub mod tests {
         assert_eq!(g.url(), "https://generativelanguage.googleapis.com/v1beta/models/gemini-x:generateContent");
         assert!(!g.url().contains("KEY"));
         assert_eq!(Gemini::new("k", " ").model, DEFAULT_MODEL);
-        let body = Gemini::body(&Prompt { system: "sys".into(), user: "merhaba".into(), temperature: 0.5 });
+        let body = Gemini::body(&Prompt::new("sys", "merhaba", 0.5));
         assert_eq!(body["contents"][0]["parts"][0]["text"], "merhaba");
         assert_eq!(body["contents"][0]["role"], "user");
         assert_eq!(body["systemInstruction"]["parts"][0]["text"], "sys");
         assert_eq!(body["generationConfig"]["temperature"], 0.5);
+        assert_eq!(body["generationConfig"]["thinkingConfig"]["thinkingLevel"], "low");
         let no_sys = Gemini::body(&Prompt { user: "x".into(), ..Default::default() });
         assert!(no_sys.get("systemInstruction").is_none());
+        assert!(no_sys["generationConfig"].get("thinkingConfig").is_none());
     }
 
     #[test]
@@ -933,46 +1036,119 @@ pub mod tests {
         assert_eq!(Gemini::parse(500, "not json").unwrap_err(), "Gemini hatası (500)");
     }
 
-    /// Talks to a tiny local HTTP server to check the real request: path,
-    /// key header (not in the URL) and JSON body.
-    #[test]
-    fn gemini_http_roundtrip() {
+    /// A tiny local HTTP server that answers one connection per entry of
+    /// `replies` (status, body, delay in ms) and returns what it received.
+    fn serve(replies: Vec<(u16, &'static str, u64)>) -> (String, std::thread::JoinHandle<Vec<(Vec<String>, String)>>) {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut head = Vec::new();
-            let mut len = 0;
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if line == "\r\n" {
-                    break;
+            let mut seen = Vec::new();
+            for (status, reply, delay) in replies {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut head = Vec::new();
+                let mut len = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                    head.push(line);
                 }
-                if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
-                    len = v.trim().parse().unwrap();
-                }
-                head.push(line);
+                let mut body = vec![0; len];
+                reader.read_exact(&mut body).unwrap();
+                seen.push((head, String::from_utf8(body).unwrap()));
+                std::thread::sleep(Duration::from_millis(delay));
+                let mut stream = stream;
+                let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len());
             }
-            let mut body = vec![0; len];
-            reader.read_exact(&mut body).unwrap();
-            let reply = r#"{"candidates":[{"content":{"parts":[{"text":"selam!"}]}}]}"#;
-            let mut stream = stream;
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
-            (head, String::from_utf8(body).unwrap())
+            seen
         });
+        (format!("http://{addr}/v1beta"), server)
+    }
+
+    const OK: &str = r#"{"candidates":[{"content":{"parts":[{"text":"selam!"}]}}]}"#;
+
+    fn local(base: String) -> Gemini {
         let mut g = Gemini::new("SECRET", "gemini-test");
-        g.base = format!("http://{addr}/v1beta");
-        let out = g.generate(&Prompt { system: "s".into(), user: "u".into(), temperature: 0.1 }).unwrap();
+        g.base = base;
+        g
+    }
+
+    /// Checks the real request: path, key header (not in the URL), body.
+    #[test]
+    fn gemini_http_roundtrip() {
+        let (base, server) = serve(vec![(200, OK, 0)]);
+        let out = local(base).generate(&Prompt::new("s", "u", 0.1)).unwrap();
         assert_eq!(out, "selam!");
-        let (head, body) = server.join().unwrap();
+        let seen = server.join().unwrap();
+        let (head, body) = &seen[0];
         assert!(head[0].starts_with("POST /v1beta/models/gemini-test:generateContent HTTP/1.1"), "{}", head[0]);
         assert!(!head[0].contains("SECRET"));
         assert!(head.iter().any(|h| h.to_lowercase() == "x-goog-api-key: secret\r\n"));
-        let v: Value = serde_json::from_str(&body).unwrap();
+        let v: Value = serde_json::from_str(body).unwrap();
         assert_eq!(v["contents"][0]["parts"][0]["text"], "u");
+    }
+
+    #[test]
+    fn gemini_retries_once_after_timeout() {
+        let (base, server) = serve(vec![(200, OK, 1500), (200, OK, 0)]);
+        let p = Prompt { timeout_secs: 1, ..Prompt::new("", "u", 0.1) };
+        assert_eq!(local(base).generate(&p).unwrap(), "selam!");
+        assert_eq!(server.join().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn gemini_gives_clear_message_after_two_timeouts() {
+        let (base, server) = serve(vec![(200, OK, 1500), (200, OK, 1500)]);
+        let p = Prompt { timeout_secs: 1, ..Prompt::new("", "u", 0.1) };
+        let err = local(base).generate(&p).unwrap_err();
+        assert!(err.starts_with("Gemini 1 sn içinde yanıt vermedi"), "{err}");
+        assert!(!err.contains("SECRET"));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn gemini_drops_thinking_when_model_rejects_it() {
+        let bad = r#"{"error":{"code":400,"message":"Thinking level is not supported for this model.","status":"INVALID_ARGUMENT"}}"#;
+        let (base, server) = serve(vec![(400, bad, 0), (200, OK, 0)]);
+        assert_eq!(local(base).generate(&Prompt::new("", "u", 0.1)).unwrap(), "selam!");
+        let seen = server.join().unwrap();
+        let first: Value = serde_json::from_str(&seen[0].1).unwrap();
+        let second: Value = serde_json::from_str(&seen[1].1).unwrap();
+        assert_eq!(first["generationConfig"]["thinkingConfig"]["thinkingLevel"], "low");
+        assert!(second["generationConfig"].get("thinkingConfig").is_none());
+    }
+
+    #[test]
+    fn gemini_retries_busy_server_once() {
+        let (base, server) = serve(vec![(503, "{}", 0), (200, OK, 0)]);
+        assert_eq!(local(base).generate(&Prompt::new("", "u", 0.1)).unwrap(), "selam!");
+        server.join().unwrap();
+        let (base, server) = serve(vec![(503, "{}", 0), (503, "{}", 0)]);
+        assert_eq!(local(base).generate(&Prompt::new("", "u", 0.1)).unwrap_err(), "Gemini hatası (503)");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn persona_call_is_small_and_patient() {
+        let samples: Vec<String> = (0..1000).map(|i| format!("mesaj numarası {i} biraz uzunca bir metin")).collect();
+        let mut d = Data::default();
+        let c = chat("a@s.whatsapp.net", samples.iter().enumerate().map(|(i, t)| m(&i.to_string(), true, t, i as i64)).collect());
+        d.chats.insert(c.id.clone(), c);
+        let picked = own_samples(&d, PERSONA_MAX_MSGS, PERSONA_MAX_CHARS);
+        assert!(picked.len() <= PERSONA_MAX_MSGS);
+        assert!(picked.iter().map(|s| s.chars().count() + 1).sum::<usize>() <= PERSONA_MAX_CHARS);
+        let p = persona_prompt(&picked);
+        assert_eq!(p.timeout_secs, PERSONA_TIMEOUT_SECS);
+        assert_eq!(p.thinking.as_deref(), Some("low"));
+        let r = reply_prompt(&d, &d.chats["a@s.whatsapp.net"], "");
+        assert_eq!(r.timeout_secs, SHORT_TIMEOUT_SECS);
     }
 
     #[test]

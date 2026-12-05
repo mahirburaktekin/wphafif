@@ -596,3 +596,19 @@ fn ai_demo_mode_shows_panel() {
     assert!(!t.ai().get_suggestion().is_empty());
     assert_eq!(t.ai().get_notes().row_count(), 2);
 }
+
+#[test]
+fn ai_working_key_is_saved_by_test_button() {
+    let t = setup("main");
+    t.fake(&["tamam"]);
+    t.click("Asistan ayarları aç");
+    t.refresh();
+    t.ai().set_api_key(" AIza-yeni ".into());
+    t.ai().set_model("gemini-3.5-flash-lite".into());
+    t.click("Dene");
+    let path = t._dir.join("ai.json");
+    t.wait(|| path.exists());
+    let cfg = crate::ai::Config::load(&path);
+    assert_eq!(cfg.api_key, "AIza-yeni");
+    assert_eq!(cfg.model, "gemini-3.5-flash-lite");
+}
