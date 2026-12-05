@@ -217,10 +217,15 @@ struct Models {
     messages: Rc<VecModel<MsgItem>>,
     /// (chat id, message count, last message id) of what is on screen.
     shown: (String, usize, String),
+    /// How many of the open chat's newest messages are on screen. Every
+    /// bubble is a live UI element, so a chat opens with one page and grows
+    /// a page at a time when scrolled to the top.
+    limit: usize,
     /// Unsent text per chat, kept while switching between chats.
     drafts: HashMap<String, SharedString>,
     toast_timer: Option<slint::Timer>,
     typing_timer: Option<slint::Timer>,
+    glow_timer: Option<slint::Timer>,
     thumbs: HashMap<String, Image>,
     stickers: Rc<VecModel<StickerItem>>,
     sticker_ids: Vec<String>,
@@ -402,17 +407,29 @@ fn install_settings(app: &AppWindow, shared: &Arc<Shared>) {
     g.on_test_notification(crate::notify::test_notification);
 }
 
-/// Reads the page of messages before the oldest one on screen, keeping the
-/// view where it was.
+/// Bubbles added to the open chat at a time.
+pub const PAGE: usize = 60;
+
+/// Keys of `Models::thumbs` that are photo files (the others are profile
+/// pictures and stickers).
+fn is_media_key(key: &str) -> bool {
+    key.contains('/') || key.contains('\\')
+}
+
+/// Shows the page of messages before the oldest one on screen, from memory
+/// or else from the database, keeping the view where it was.
 fn load_older(app: &AppWindow, s: &Arc<Shared>) {
     let chat = app.get_current_chat_id().to_string();
     if chat.is_empty() {
         return;
     }
     let offset = app.invoke_bottom_offset();
-    if s.load_older(&chat, 200) == 0 {
+    let in_memory = s.data.lock().unwrap().chats.get(&chat).map_or(0, |c| c.msgs.len());
+    let hidden = MODELS.with_borrow(|m| in_memory.saturating_sub(m.limit));
+    if hidden == 0 && s.load_older(&chat, 200) == 0 {
         return;
     }
+    MODELS.with_borrow_mut(|m| m.limit += PAGE);
     refresh(app, s);
     app.set_show_jump(false);
     app.invoke_keep_bottom_offset(offset);
@@ -485,6 +502,7 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
         let weak = app.as_weak();
         app.on_typed(move |chat| {
             if let Some(app) = weak.upgrade() {
+                glow_while_typing(&app);
                 crate::mentions::on_draft(&app, &s);
             }
             if !chat.is_empty() {
@@ -535,6 +553,23 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
         }
     });
     MODELS.with_borrow_mut(|m| m.typing_timer = Some(timer));
+}
+
+/// How long the edge light keeps running after the last key press.
+const GLOW_MS: u64 = 1500;
+
+/// Lights the input capsule's edge, and puts it out once typing pauses.
+fn glow_while_typing(app: &AppWindow) {
+    app.set_typing_glow(true);
+    let weak = app.as_weak();
+    let timer = slint::Timer::default();
+    timer.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(GLOW_MS), move || {
+        if let Some(app) = weak.upgrade() {
+            app.set_typing_glow(false);
+        }
+    });
+    // Replacing the previous timer cancels it.
+    MODELS.with_borrow_mut(|m| m.glow_timer = Some(timer));
 }
 
 /// Attach menu, sticker picker and poll composer.
@@ -931,15 +966,29 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
             chat.msgs.len(),
             chat.msgs.last().map(|x| x.id.clone()).unwrap_or_default(),
         );
+        if m.shown.0 != key.0 || m.limit == 0 {
+            m.limit = PAGE;
+        }
+        let from = chat.msgs.len().saturating_sub(m.limit);
+        let used = RefCell::new(std::collections::HashSet::new());
         let thumbs = RefCell::new(std::mem::take(&mut m.thumbs));
-        let msgs = message_items(
+        let msgs = message_items_from(
             &data,
             chat,
+            from,
             now,
-            |msg| shown_media(&mut thumbs.borrow_mut(), &media_dir, msg),
+            |msg| {
+                let shown = shown_media(&mut thumbs.borrow_mut(), &media_dir, msg);
+                used.borrow_mut().insert(shown.key.clone());
+                shown
+            },
             |msg| card_picture(&mut thumbs.borrow_mut(), &media_dir, &msg.id),
         );
         m.thumbs = thumbs.into_inner();
+        // Decoded photos stay in memory only while their bubble is shown;
+        // profile pictures, stickers and link cards are small and kept.
+        let used = used.into_inner();
+        m.thumbs.retain(|k, _| !is_media_key(k) || used.contains(k));
         if !same_items(&m.messages, &msgs) {
             m.messages.set_vec(msgs);
         }
@@ -1032,6 +1081,8 @@ pub struct MediaShown {
     pub file_label: String,
     pub file_info: String,
     pub loading: bool,
+    /// The picture's key in the image cache.
+    pub key: String,
 }
 
 /// The picture (720 px preview, else the small thumbnail), its shape and
@@ -1039,20 +1090,20 @@ pub struct MediaShown {
 /// arrives later replaces the thumbnail.
 fn shown_media(cache: &mut HashMap<String, Image>, dir: &std::path::Path, m: &Msg) -> MediaShown {
     let view = crate::media::media_view(dir, m);
+    let key = view.picture.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
     let picture = view.picture.as_ref().and_then(|p| {
-        let key = p.to_string_lossy().to_string();
         if let Some(img) = cache.get(&key) {
             return Some(img.clone());
         }
         let img = Image::load_from_path(p).ok()?;
-        cache.insert(key, img.clone());
+        cache.insert(key.clone(), img.clone());
         Some(img)
     });
     let ratio = match &picture {
         Some(_) if view.ratio > 0.0 => 1.0 / view.ratio,
         _ => 0.0,
     };
-    MediaShown { picture, ratio, file_label: view.file_label, file_info: view.file_info, loading: view.loading }
+    MediaShown { picture, ratio, file_label: view.file_label, file_info: view.file_info, loading: view.loading, key }
 }
 
 /// Picture of a link preview or map, saved as `<id>.card.jpg`.
@@ -1191,18 +1242,32 @@ pub fn subtitle(data: &Data, c: &Chat, presence: Option<&str>, now: i64) -> (Str
     }
 }
 
+#[cfg(test)]
 pub fn message_items(
     data: &Data,
     c: &Chat,
+    now: i64,
+    media: impl FnMut(&Msg) -> MediaShown,
+    card_thumb: impl FnMut(&Msg) -> Option<Image>,
+) -> Vec<MsgItem> {
+    message_items_from(data, c, 0, now, media, card_thumb)
+}
+
+/// The bubbles for `c`'s messages from index `from` on.
+pub fn message_items_from(
+    data: &Data,
+    c: &Chat,
+    from: usize,
     now: i64,
     mut media: impl FnMut(&Msg) -> MediaShown,
     mut card_thumb: impl FnMut(&Msg) -> Option<Image>,
 ) -> Vec<MsgItem> {
     let group = c.is_group();
-    let mut out = Vec::with_capacity(c.msgs.len());
+    let msgs = &c.msgs[from.min(c.msgs.len())..];
+    let mut out = Vec::with_capacity(msgs.len());
     let mut prev_day = None;
     let mut prev_sender: Option<&str> = None;
-    for m in &c.msgs {
+    for m in msgs {
         let dt = local(m.ts);
         let day = dt.map(|d| d.date_naive());
         let day_label = if day != prev_day {

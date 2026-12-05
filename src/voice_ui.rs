@@ -85,6 +85,7 @@ pub fn play_file(s: &Arc<Shared>, _chat: &str, id: &str) -> Result<(), String> {
                 v.set_paused(false);
                 v.set_progress(0.0);
                 v.set_elapsed("0:00".into());
+                start_ticker(&app);
             });
             Ok(())
         }
@@ -142,6 +143,7 @@ fn start_recording(app: &AppWindow) {
             v.set_recording(true);
             v.set_rec_time("0:00".into());
             v.set_rec_bars(ModelRc::new(VecModel::from(vec![0.05f32; LIVE_BARS])));
+            start_ticker(app);
         }
         Err(e) => crate::ui::show_toast(app, &e),
     }
@@ -161,7 +163,32 @@ fn finish_recording(app: &AppWindow, s: &Arc<Shared>, send: bool) {
     s.send(Cmd::SendVoice { chat, pcm });
 }
 
-/// Called every 50 ms: moves the progress bar and the recording meter.
+thread_local! {
+    /// Runs `tick` only while a note plays or records, so an idle window
+    /// isn't woken 20 times a second.
+    static TICKER: slint::Timer = slint::Timer::default();
+}
+
+fn start_ticker(app: &AppWindow) {
+    TICKER.with(|t| {
+        if t.running() {
+            return;
+        }
+        let weak = app.as_weak();
+        t.start(slint::TimerMode::Repeated, Duration::from_millis(50), move || {
+            let active = weak.upgrade().is_some_and(|app| {
+                tick(&app);
+                PLAYER.lock().unwrap().is_some() || RECORDER.lock().unwrap().is_some()
+            });
+            if !active {
+                TICKER.with(|t| t.stop());
+            }
+        });
+    });
+}
+
+/// Called every 50 ms while playing or recording: moves the progress bar
+/// and the recording meter.
 fn tick(app: &AppWindow) {
     let v = app.global::<VoiceState>();
     {
@@ -245,14 +272,6 @@ pub fn install(app: &AppWindow, s: &Arc<Shared>) {
             }
         });
     }
-    let weak = app.as_weak();
-    let timer = slint::Timer::default();
-    timer.start(slint::TimerMode::Repeated, Duration::from_millis(50), move || {
-        if let Some(app) = weak.upgrade() {
-            tick(&app);
-        }
-    });
-    std::mem::forget(timer);
 }
 
 fn finish(s: &Arc<Shared>, chat: &str, id: &str, result: &Result<(), String>) {

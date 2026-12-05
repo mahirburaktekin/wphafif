@@ -110,8 +110,9 @@ pub fn sample(data: &mut Data, now: i64, mode: &str) {
         }
     }
     if mode == "long" {
-        for k in 0..40 {
-            data.add_msg(DM, msg(&format!("long-{k}"), k % 3 == 0, "Ayşe", &format!("Uzun sohbet mesajı {k}"), now - 30 + k));
+        // More than one page, so paging can be tried.
+        for k in 0..300 {
+            data.add_msg(DM, msg(&format!("long-{k}"), k % 3 == 0, "Ayşe", &format!("Uzun sohbet mesajı {k}"), now - 300 + k));
         }
     }
     let c = data.chat_mut(DM);
