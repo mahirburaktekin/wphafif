@@ -1,4 +1,5 @@
 import { Theme } from "theme.slint";
+import { Glass } from "widgets.slint";
 
 // Voice notes: the player inside a message bubble, the mic button and the
 // recording bar of the input row. State lives in the VoiceState global so
@@ -246,72 +247,82 @@ export component TextChip inherits Rectangle {
     accessible-action-default => { root.clicked(); }
 }
 
-// One soft coloured light of the aurora: a radial glow whose centre sits
-// on the card's bottom edge.
+// One soft coloured light of the aurora: a radial glow that drifts
+// sideways, bobs and breathes on its own, and swells with the voice.
 component Glow inherits Rectangle {
     in property <color> tint;
-    in property <length> cx;
-    in property <length> size;
-    in property <length> base;
-    x: cx - size / 2;
-    y: base - size / 2;
+    // Resting place across the card, 0..1, and how far it wanders.
+    in property <float> at;
+    in property <float> wander: 0.1;
+    // Speed and phase of its own motion.
+    in property <float> speed: 1;
+    in property <angle> phase;
+    // Size relative to the card's width.
+    in property <float> scale: 0.6;
+    in property <float> rise;
+    in property <float> t;
+    in property <length> card-width;
+    in property <length> card-height;
+    property <angle> a: root.t * 0.06deg * root.speed + root.phase;
+    property <length> size: max(root.card-width, root.card-height * 1.3) * root.scale * 1.45 * root.rise * (1 + 0.12 * sin(a * 1.7));
+    x: root.card-width * (root.at + root.wander * sin(a)) - size / 2;
+    // Centre a little below the bottom edge, bobbing up and down.
+    y: root.card-height + root.size * (0.02 + 0.06 * cos(a * 1.3)) - size / 2;
     width: size;
     height: size;
-    background: @radial-gradient(circle, tint.with-alpha(0.75) 0%, tint.with-alpha(0.35) 35%, tint.with-alpha(0) 70%);
+    background: @radial-gradient(circle, tint.with-alpha(0.8) 0%, tint.with-alpha(0.42) 28%, tint.with-alpha(0.14) 48%, tint.with-alpha(0) 68%);
 }
 
-// Recording a voice note: a dark glass card with an aurora rising from its
-// bottom edge as you speak, the time in the middle and the two buttons.
+// Recording a voice note: the whole chat window turns to frosted glass and
+// an aurora spreads from its bottom edge, rising towards the time as you
+// speak; the two buttons sit where the input capsule was.
 export component VoiceAurora inherits Rectangle {
     // Smoothed loudness, so the light breathes rather than flickers.
     property <float> loud: VoiceState.level;
-    animate loud { duration: 140ms; easing: ease-out; }
+    animate loud { duration: 160ms; easing: ease-out; }
     property <float> t: animation-tick() / 1ms;
-    // How far the light reaches, from a calm glow to a full bloom.
-    property <float> rise: 0.35 + 0.65 * min(1, loud * 1.6);
-    property <length> unit: min(root.width, 640px);
-
-    border-radius: 30px;
+    // From a calm glow when silent to reaching the time when loud.
+    property <float> rise: 0.55 + 0.45 * min(1, loud * 1.6) + 0.05 * sin(t * 0.09deg);
+    in property <length> radius: Theme.panel-radius;
+    border-radius: radius;
     clip: true;
-    background: @linear-gradient(180deg, #0c1330f5 0%, #0a0f26fa 100%);
-    border-width: 1px;
-    border-color: #ffffff26;
-    drop-shadow-blur: 30px;
-    drop-shadow-color: #00000080;
 
-    // Base of the aurora: the colours side by side along the bottom,
-    // fading upwards into the card.
-    Rectangle {
-        y: root.height - self.height;
-        height: root.height * (0.35 + 0.4 * root.rise);
-        opacity: 0.55 + 0.45 * root.loud;
-        background: @linear-gradient(90deg, #3ddc9700 0%, #3ddc97 14%, #3db8ff 34%, #ff4fb8 52%, #9b6dff 68%, #ff8a3d 86%, #ff8a3d00 100%);
-        Rectangle {
-            background: @linear-gradient(180deg, #0c1330 0%, #0c1330e0 30%, #0c133000 100%);
-        }
+    // Blurred background, like every other glass pane.
+    Glass {
+        radius: root.radius;
+        opaque: true;
+        film: #ffffff0d;
+        lifted: false;
     }
+
+    // The lights, layered from wide and dim to narrow and bright; their
+    // colours mix where they meet.
+    Glow { tint: #2fd39a; at: 0.12; wander: 0.10; speed: 0.9; phase: 0deg; scale: 0.62; rise: root.rise; t: root.t; card-width: root.width; card-height: root.height; }
+    Glow { tint: #ff8a3d; at: 0.88; wander: 0.10; speed: 1.1; phase: 140deg; scale: 0.58; rise: root.rise; t: root.t; card-width: root.width; card-height: root.height; }
+    Glow { tint: #3db8ff; at: 0.32; wander: 0.14; speed: 1.3; phase: 60deg; scale: 0.78; rise: root.rise; t: root.t; card-width: root.width; card-height: root.height; }
+    Glow { tint: #9b6dff; at: 0.68; wander: 0.14; speed: 1.2; phase: 250deg; scale: 0.78; rise: root.rise; t: root.t; card-width: root.width; card-height: root.height; }
+    Glow { tint: #ff4fb8; at: 0.5; wander: 0.18; speed: 0.8; phase: 300deg; scale: 0.95; rise: root.rise; t: root.t; card-width: root.width; card-height: root.height; }
+    Glow { tint: #7cf0ff; at: 0.45; wander: 0.22; speed: 1.7; phase: 20deg; scale: 0.42; rise: root.rise; t: root.t; card-width: root.width; card-height: root.height; }
+    // A bright rim of light where the aurora meets the edge.
     Rectangle {
-        // The lights, layered from wide and dim to narrow and bright.
-        Glow { tint: #3ddc97; cx: root.width * (0.16 + 0.03 * sin(root.t * 0.021deg)); size: root.unit * 0.55 * root.rise; base: root.height + 20px; }
-        Glow { tint: #ff8a3d; cx: root.width * (0.84 + 0.03 * sin(root.t * 0.017deg + 90deg)); size: root.unit * 0.5 * root.rise; base: root.height + 24px; }
-        Glow { tint: #3db8ff; cx: root.width * (0.36 + 0.04 * sin(root.t * 0.025deg + 40deg)); size: root.unit * 0.75 * root.rise; base: root.height + 10px; }
-        Glow { tint: #9b6dff; cx: root.width * (0.64 + 0.04 * sin(root.t * 0.019deg + 200deg)); size: root.unit * 0.75 * root.rise; base: root.height + 12px; }
-        Glow { tint: #ff4fb8; cx: root.width * (0.5 + 0.02 * sin(root.t * 0.03deg)); size: root.unit * 0.95 * root.rise; base: root.height + 30px; }
-        // A bright rim of light where the aurora meets the edge.
-        Rectangle {
-            x: root.width * 0.18;
-            y: root.height - 3px;
-            width: root.width * 0.64;
-            height: 3px;
-            opacity: 0.35 + 0.65 * root.loud;
-            background: @linear-gradient(90deg, #ffffff00 0%, #ffd6f5 35%, #ffffff 50%, #c6f1ff 65%, #ffffff00 100%);
-        }
+        x: root.width * (0.2 + 0.04 * sin(root.t * 0.05deg));
+        y: root.height - 3px;
+        width: root.width * 0.6;
+        height: 3px;
+        opacity: 0.45 + 0.55 * root.loud;
+        background: @linear-gradient(90deg, #ffffff00 0%, #ffd6f5 35%, #ffffff 50%, #c6f1ff 65%, #ffffff00 100%);
+    }
+    // Rim of the glass.
+    Rectangle {
+        border-radius: root.radius;
+        border-width: 1px;
+        border-color: Theme.rim;
     }
 
     VerticalLayout {
         padding: 18px;
-        padding-top: 22px;
         spacing: 8px;
+        Rectangle { vertical-stretch: 2; }
         HorizontalLayout {
             alignment: center;
             spacing: 8px;
@@ -327,34 +338,34 @@ export component VoiceAurora inherits Rectangle {
             }
             Text {
                 text: "Dinleniyor…";
-                color: VoiceTheme.muted;
-                font-size: 13px;
+                color: VoiceTheme.text;
+                font-size: 14px;
             }
         }
         Text {
             text: VoiceState.rec-time;
             color: VoiceTheme.text;
-            font-size: 34px;
+            font-size: 46px;
             font-weight: 300;
             horizontal-alignment: center;
             accessible-role: text;
             accessible-label: "Kayıt süresi";
         }
-        Rectangle { vertical-stretch: 1; }
+        Rectangle { vertical-stretch: 3; }
         HorizontalLayout {
             alignment: end;
             spacing: 10px;
             RoundIcon {
-                size: 44px;
+                size: 48px;
                 icon: "M 4 4 L 12 12 M 12 4 L 4 12";
-                fill: #ffffff1f;
+                fill: #ffffff26;
                 label: "Kaydı sil";
                 clicked => { VoiceState.stop-record(false); }
             }
             RoundIcon {
-                size: 44px;
+                size: 48px;
                 icon: "M 8 14 L 8 2 M 3 7 L 8 2 L 13 7";
-                fill: #ffffff33;
+                fill: #ffffff40;
                 label: "Sesli mesajı gönder";
                 clicked => { VoiceState.stop-record(true); }
             }

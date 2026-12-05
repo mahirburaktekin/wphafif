@@ -794,12 +794,10 @@ export component ChatView inherits VerticalLayout {
             }
         }
 
-        // Recording a voice note: the aurora card rises over the capsule.
+        // Recording a voice note: the aurora takes over the whole window.
         if VoiceState.recording: VoiceAurora {
-            x: 18px;
-            width: parent.width - 36px;
-            height: min(220px, parent.height - 36px);
-            y: parent.height - self.height - 18px;
+            width: parent.width;
+            height: parent.height;
         }
 
         // Shown when new messages arrive while scrolled up.
