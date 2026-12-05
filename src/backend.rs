@@ -34,6 +34,11 @@ pub enum Cmd {
     Typing { chat: String },
     Opened { chat: String },
     OpenMedia { chat: String, id: String },
+    /// `kind`: "document", "media", "audio" or "sticker-file".
+    SendFile { chat: String, path: PathBuf, kind: String },
+    SendSticker { chat: String, id: String },
+    FetchSticker { chat: String, id: String },
+    Poll { chat: String, question: String, options: Vec<String> },
     PairPhone(String),
     Quit,
 }
@@ -265,10 +270,29 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
                 if !jid.to_string().ends_with("@g.us") {
                     client.presence().subscribe(jid).await.map_err(|e| e.to_string())?;
                 }
+                for id in crate::media::missing_stickers(&s, &chat, 30) {
+                    crate::media::fetch_sticker(s.clone(), client.clone(), chat.clone(), id).await;
+                }
                 fetch_avatar(&s, &client, &chat, 6 * 3600).await;
                 Ok(())
             }
             Cmd::OpenMedia { chat, id } => open_media(&s, &client, &chat, &id).await,
+            Cmd::SendFile { chat, path, kind } => {
+                crate::media::send_file(s.clone(), client, chat, path, kind).await;
+                Ok(())
+            }
+            Cmd::SendSticker { chat, id } => {
+                crate::media::send_sticker(s.clone(), client, chat, id).await;
+                Ok(())
+            }
+            Cmd::FetchSticker { chat, id } => {
+                crate::media::fetch_sticker(s.clone(), client, chat, id).await;
+                Ok(())
+            }
+            Cmd::Poll { chat, question, options } => {
+                crate::media::send_poll(s.clone(), client, chat, question, options).await;
+                Ok(())
+            }
             Cmd::PairPhone(_) | Cmd::Quit => Ok(()),
         }
     }
@@ -835,6 +859,9 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
                 }
                 if added && !from_me && live && !open_and_seen {
                     chat.unread += 1;
+                }
+                if added && media == "sticker" && live {
+                    s.send(Cmd::FetchSticker { chat: chat_id.clone(), id: id.clone() });
                 }
                 if added && !from_me && live && open_and_seen {
                     read_now.push((id, sender_id.clone()));

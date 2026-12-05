@@ -131,6 +131,9 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
             sample(&mut data, now, mode);
         }
     }
+    if mode != "empty" {
+        demo_stickers(shared, now);
+    }
     shared.presence.lock().unwrap().insert(DM.into(), "çevrimiçi".into());
     app.set_view("main".into());
     if mode == "empty" {
@@ -164,4 +167,48 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
         ui::msg_action(app, shared, "reply", "a6", "");
         app.set_draft("Yarın görüşürüz".into());
     }
+}
+
+/// Draws a few simple stickers so the picker and sticker messages have
+/// something to show without an account.
+fn demo_stickers(shared: &Arc<Shared>, now: i64) {
+    let dir = shared.media_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let colors = [[245, 196, 80], [120, 190, 240], [240, 130, 150], [150, 220, 170]];
+    let mut ids = Vec::new();
+    for (i, c) in colors.iter().enumerate() {
+        let mut img = image::RgbaImage::new(256, 256);
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            let (dx, dy) = (x as f32 - 128.0, y as f32 - 128.0);
+            let d = (dx * dx + dy * dy).sqrt();
+            let eye = ((dx - 40.0).powi(2) + (dy + 25.0).powi(2)).sqrt() < 14.0
+                || ((dx + 40.0).powi(2) + (dy + 25.0).powi(2)).sqrt() < 14.0;
+            let smile = (d - 62.0).abs() < 7.0 && dy > 15.0;
+            *p = if d > 118.0 {
+                image::Rgba([0, 0, 0, 0])
+            } else if eye || smile {
+                image::Rgba([40, 40, 48, 255])
+            } else if d > 110.0 {
+                image::Rgba([255, 255, 255, 255])
+            } else {
+                image::Rgba([c[0], c[1], c[2], 255])
+            };
+        }
+        let mut png = std::io::Cursor::new(Vec::new());
+        if img.write_to(&mut png, image::ImageFormat::Png).is_err() {
+            return;
+        }
+        let Ok(webp) = crate::media::make_sticker(png.get_ref()) else { return };
+        let id = format!("st{i}");
+        let _ = std::fs::write(dir.join(format!("{id}.webp")), webp);
+        ids.push(id);
+    }
+    let mut data = shared.data.lock().unwrap();
+    for id in ids.iter().rev() {
+        data.remember_sticker(id);
+    }
+    let mut m = msg("st0", false, "Can", "Çıkartma", now - 1100);
+    m.media = "sticker".into();
+    m.has_thumb = true;
+    data.add_msg(GROUP, m);
 }

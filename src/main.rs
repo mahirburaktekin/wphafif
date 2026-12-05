@@ -3,6 +3,7 @@
 
 mod backend;
 mod demo;
+mod media;
 mod platform;
 mod store;
 mod ui;
@@ -52,6 +53,8 @@ fn main() -> Result<(), slint::PlatformError> {
         timer.start(slint::TimerMode::Repeated, Duration::from_millis(700), move || {
             if let Some(app) = weak.upgrade() {
                 let active = app.window().is_visible() && !app.window().is_minimized();
+                // Snap and Win+Up change this without our buttons.
+                app.set_is_maximized(app.window().is_maximized());
                 let was = s.focused.swap(active, std::sync::atomic::Ordering::Relaxed);
                 if active && !was {
                     let chat = app.get_current_chat_id().to_string();

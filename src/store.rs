@@ -234,6 +234,9 @@ pub struct Data {
     /// When each chat's picture was last asked for (unix seconds).
     #[serde(default)]
     pub avatar_checked: HashMap<String, i64>,
+    /// Ids of messages whose sticker is on disk, newest first.
+    #[serde(default)]
+    pub stickers: Vec<String>,
 }
 
 impl Data {
@@ -443,6 +446,13 @@ impl Data {
             .collect();
         out.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.last_ts.cmp(&a.last_ts)).then(a.id.cmp(&b.id)));
         out
+    }
+
+    /// Puts a sticker at the front of the picker (at most 48 kept).
+    pub fn remember_sticker(&mut self, id: &str) {
+        self.stickers.retain(|x| x != id);
+        self.stickers.insert(0, id.to_string());
+        self.stickers.truncate(48);
     }
 
     /// Number of chats with unread messages, like WhatsApp's own badge.
@@ -731,6 +741,18 @@ mod tests {
         d.set_community("sub@g.us", "comm@g.us", false);
         d.add_msg("sub@g.us", msg("1", false, 1));
         assert_eq!(d.chats["sub@g.us"].community.as_deref(), Some("comm@g.us"));
+    }
+
+    #[test]
+    fn recent_stickers_dedupe_and_cap() {
+        let mut d = Data::default();
+        for i in 0..60 {
+            d.remember_sticker(&i.to_string());
+        }
+        d.remember_sticker("30");
+        assert_eq!(d.stickers.len(), 48);
+        assert_eq!(d.stickers[0], "30");
+        assert_eq!(d.stickers.iter().filter(|x| *x == "30").count(), 1);
     }
 
     #[test]

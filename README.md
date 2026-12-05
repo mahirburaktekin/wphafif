@@ -19,13 +19,16 @@ WhatsApp bağlantısı [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust
 - Sohbeti sessize alma, arşivleme, okunmadı işaretleme, silme
 - "yazıyor…", çevrimiçi ve son görülme
 - Fotoğraf/video önizlemesi, tıklayınca indirip açma
+- 📎 menüsü: belge, fotoğraf/video, ses dosyası, anket ve resimden yeni çıkartma gönderme
+- Çıkartmalar: gelen çıkartmalar resim olarak görünür, çıkartma seçiciden tekrar gönderilir
+- Kendi cam başlık çubuğu (sürükleyip taşı, çift tıkla büyüt, kenarlardan boyutlandır)
 - Masaüstü bildirimleri (sessize alınanlar hariç), başlıkta okunmamış sohbet sayısı
 - Sohbetler arasında geçerken taslak korunur, yukarıyı okurken sayfa kaymaz
 
 Mesajlarda ve sohbetlerde sağ tık ya da üzerine gelince çıkan **⌄** butonu bütün işlemleri açar.
 Mesaja çift tıklamak yanıtlar.
 
-Henüz yok: medya gönderme, sesli mesaj kaydı, aramalar.
+Henüz yok: kamera, kişi kartı, etkinlik, aramalar.
 
 ## Çalıştırma (Windows)
 

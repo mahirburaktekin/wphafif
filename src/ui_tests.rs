@@ -339,3 +339,66 @@ fn cache_survives_restart() {
     assert!(back.chats[DM].msgs.iter().any(|m| m.text == "kalıcı"));
     assert_eq!(back.communities.get(demo::COMMUNITY).map(String::as_str), Some("Site Sakinleri"));
 }
+
+#[test]
+fn sticker_picker_lists_and_sends() {
+    let t = setup("main");
+    assert_eq!(t.app.get_stickers().row_count(), 4);
+    t.app.invoke_send_sticker("st1".into());
+    t.refresh();
+    let last = t.app.get_messages().iter().last().unwrap();
+    assert_eq!(last.media, "sticker");
+    assert!(last.has_thumb, "sent sticker shows its picture");
+    assert_eq!(t.app.get_stickers().row_data(0).unwrap().id, "st1", "used sticker moves to the front");
+}
+
+#[test]
+fn received_sticker_shows_picture() {
+    let t = setup("group");
+    let st = t.msg("st0");
+    assert_eq!(st.media, "sticker");
+    assert!(st.has_thumb);
+    assert_eq!(st.thumb.size().width, 512);
+}
+
+#[test]
+fn poll_is_sent_with_options() {
+    let t = setup("main");
+    t.app.invoke_send_poll("Nerede?".into(), "Kadıköy".into(), "Beşiktaş".into(), "".into(), "".into());
+    t.refresh();
+    let last = t.app.get_messages().iter().last().unwrap();
+    assert!(last.text.starts_with("📊 Nerede?"));
+    assert!(last.text.contains("○ Beşiktaş"));
+    // A poll needs a question and two options.
+    let before = t.app.get_messages().row_count();
+    t.app.invoke_send_poll("Tek".into(), "a".into(), "".into(), "".into(), "".into());
+    t.refresh();
+    assert_eq!(t.app.get_messages().row_count(), before);
+}
+
+#[test]
+fn compose_bar_has_tools_and_title_bar_controls() {
+    let t = setup("main");
+    for label in ["Ekle", "Çıkartmalar", "Gönder", "Küçült", "Büyüt", "Kapat"] {
+        assert!(!t.by_label(label).is_empty(), "missing {label}");
+    }
+    // The mic slot stays hidden until voice messages are switched on.
+    assert!(t.by_label("Sesli mesaj").is_empty());
+    t.app.set_show_mic(true);
+    assert!(!t.by_label("Sesli mesaj").is_empty());
+}
+
+#[test]
+fn attach_without_file_does_nothing() {
+    let t = setup("main");
+    let before = t.app.get_messages().row_count();
+    t.app.invoke_attach("document".into());
+    t.refresh();
+    assert_eq!(t.app.get_messages().row_count(), before);
+}
+
+#[test]
+fn hover_menu_button_is_reachable() {
+    let t = setup("main");
+    assert!(!t.by_label("Seçenekler").is_empty());
+}

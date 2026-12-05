@@ -14,7 +14,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::backend::{self, Cmd};
 use crate::store::{self, Chat, Data, Filter, Msg, Quote};
-use crate::{AppWindow, ChatItem, MsgItem};
+use crate::{AppWindow, ChatItem, MsgItem, StickerItem};
 
 /// Own text messages can be edited for this long, like in WhatsApp.
 const EDIT_WINDOW_SECS: i64 = 15 * 60;
@@ -87,7 +87,51 @@ impl Shared {
                 drop(data);
                 self.changed();
             }
-            Cmd::OpenMedia { .. } => self.toast("Medya için bağlantı gerekiyor"),
+            Cmd::OpenMedia { .. } | Cmd::SendFile { .. } => self.toast("Bunun için bağlantı gerekiyor"),
+            Cmd::SendSticker { chat, id } => {
+                let dir = self.media_dir();
+                let new_id = format!("demo-st-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());
+                let from = dir.join(format!("{}.webp", backend::media_stem(&id)));
+                let has_thumb = std::fs::copy(&from, dir.join(format!("{}.webp", backend::media_stem(&new_id)))).is_ok();
+                let mut data = self.data.lock().unwrap();
+                data.add_msg(
+                    &chat,
+                    Msg {
+                        id: new_id,
+                        from_me: true,
+                        sender: "Sen".into(),
+                        text: "Çıkartma".into(),
+                        ts: chrono::Utc::now().timestamp(),
+                        ack: store::ACK_SENT,
+                        seen: true,
+                        media: "sticker".into(),
+                        has_thumb,
+                        ..Default::default()
+                    },
+                );
+                data.remember_sticker(&id);
+                drop(data);
+                self.changed();
+            }
+            Cmd::Poll { chat, question, options } => {
+                let mut data = self.data.lock().unwrap();
+                data.add_msg(
+                    &chat,
+                    Msg {
+                        id: format!("demo-poll-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()),
+                        from_me: true,
+                        sender: "Sen".into(),
+                        text: format!("📊 {question}\n{}", options.iter().map(|o| format!("○ {o}")).collect::<Vec<_>>().join("\n")),
+                        ts: chrono::Utc::now().timestamp(),
+                        ack: store::ACK_SENT,
+                        seen: true,
+                        media: "poll".into(),
+                        ..Default::default()
+                    },
+                );
+                drop(data);
+                self.changed();
+            }
             other => backend::apply_local(self, &other),
         }
     }
@@ -157,6 +201,8 @@ struct Models {
     toast_timer: Option<slint::Timer>,
     typing_timer: Option<slint::Timer>,
     thumbs: HashMap<String, Image>,
+    stickers: Rc<VecModel<StickerItem>>,
+    sticker_ids: Vec<String>,
 }
 
 thread_local! {
@@ -177,6 +223,7 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     MODELS.with_borrow(|m| {
         app.set_chats(ModelRc::from(m.chats.clone()));
         app.set_messages(ModelRc::from(m.messages.clone()));
+        app.set_stickers(ModelRc::from(m.stickers.clone()));
     });
 
     {
@@ -246,6 +293,8 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
         });
     }
     for_each_refresh_trigger(app, shared);
+    install_window_controls(app);
+    install_compose_extras(app, shared);
 
     // "typing…" fades out by itself after a few seconds.
     let s = shared.clone();
@@ -265,6 +314,114 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
         }
     });
     MODELS.with_borrow_mut(|m| m.typing_timer = Some(timer));
+}
+
+/// Attach menu, sticker picker and poll composer.
+fn install_compose_extras(app: &AppWindow, shared: &Arc<Shared>) {
+    let s = shared.clone();
+    let weak = app.as_weak();
+    app.on_attach(move |kind| {
+        let Some(app) = weak.upgrade() else { return };
+        let chat = app.get_current_chat_id().to_string();
+        if chat.is_empty() {
+            return;
+        }
+        if let Some(path) = pick_file(&kind) {
+            s.send(Cmd::SendFile { chat, path, kind: kind.to_string() });
+        }
+    });
+    let s = shared.clone();
+    let weak = app.as_weak();
+    app.on_send_sticker(move |id| {
+        let Some(app) = weak.upgrade() else { return };
+        let chat = app.get_current_chat_id().to_string();
+        if !chat.is_empty() {
+            s.send(Cmd::SendSticker { chat, id: id.to_string() });
+            app.invoke_scroll_to_bottom();
+        }
+    });
+    let s = shared.clone();
+    let weak = app.as_weak();
+    app.on_send_poll(move |q, a, b, c, d| {
+        let Some(app) = weak.upgrade() else { return };
+        let chat = app.get_current_chat_id().to_string();
+        let options: Vec<String> =
+            [a, b, c, d].iter().map(|o| o.trim().to_string()).filter(|o| !o.is_empty()).collect();
+        if chat.is_empty() || q.trim().is_empty() || options.len() < 2 {
+            return;
+        }
+        s.send(Cmd::Poll { chat, question: q.trim().to_string(), options });
+    });
+}
+
+/// Opens the system file dialog for the attach menu entry.
+#[cfg(windows)]
+fn pick_file(kind: &str) -> Option<PathBuf> {
+    let dialog = rfd::FileDialog::new();
+    let dialog = match kind {
+        "media" => dialog.add_filter("Fotoğraf ve video", &["jpg", "jpeg", "png", "gif", "webp", "mp4", "mov", "m4v", "3gp", "webm"]),
+        "audio" => dialog.add_filter("Ses", &["mp3", "ogg", "opus", "m4a", "aac", "wav"]),
+        "sticker-file" => dialog.add_filter("Resim", &["png", "jpg", "jpeg", "webp", "gif"]),
+        _ => dialog,
+    };
+    dialog.pick_file()
+}
+
+#[cfg(not(windows))]
+fn pick_file(_kind: &str) -> Option<PathBuf> {
+    // The cloud and Linux builds have no file dialog; HAFIF_PICK lets tests
+    // and demos choose a file.
+    std::env::var_os("HAFIF_PICK").map(PathBuf::from)
+}
+
+/// Buttons and drag handling of the custom title bar.
+fn install_window_controls(app: &AppWindow) {
+    use slint::winit_030::WinitWindowAccessor;
+    use slint::winit_030::winit::window::ResizeDirection;
+
+    let weak = app.as_weak();
+    app.on_drag_window(move || {
+        if let Some(app) = weak.upgrade() {
+            app.window().with_winit_window(|w| {
+                let _ = w.drag_window();
+            });
+        }
+    });
+    let weak = app.as_weak();
+    app.on_resize_window(move |edge| {
+        let dir = match edge.as_str() {
+            "n" => ResizeDirection::North,
+            "s" => ResizeDirection::South,
+            "e" => ResizeDirection::East,
+            "w" => ResizeDirection::West,
+            "ne" => ResizeDirection::NorthEast,
+            "nw" => ResizeDirection::NorthWest,
+            "se" => ResizeDirection::SouthEast,
+            _ => ResizeDirection::SouthWest,
+        };
+        if let Some(app) = weak.upgrade() {
+            app.window().with_winit_window(|w| {
+                let _ = w.drag_resize_window(dir);
+            });
+        }
+    });
+    let weak = app.as_weak();
+    app.on_toggle_maximize(move || {
+        if let Some(app) = weak.upgrade() {
+            let max = !app.window().is_maximized();
+            app.window().set_maximized(max);
+            app.set_is_maximized(max);
+        }
+    });
+    let weak = app.as_weak();
+    app.on_minimize(move || {
+        if let Some(app) = weak.upgrade() {
+            app.window().set_minimized(true);
+        }
+    });
+    app.on_close_window(|| {
+        let _ = slint::quit_event_loop();
+    });
 }
 
 fn for_each_refresh_trigger(app: &AppWindow, shared: &Arc<Shared>) {
@@ -463,6 +620,21 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
         }
     });
 
+    if MODELS.with_borrow(|m| m.sticker_ids != data.stickers) {
+        let items: Vec<StickerItem> = data
+            .stickers
+            .iter()
+            .filter_map(|id| {
+                let img = MODELS.with_borrow_mut(|m| thumb_for(&mut m.thumbs, &media_dir, id))?;
+                Some(StickerItem { id: id.clone().into(), image: img })
+            })
+            .collect();
+        MODELS.with_borrow_mut(|m| {
+            m.stickers.set_vec(items);
+            m.sticker_ids = data.stickers.clone();
+        });
+    }
+
     match open {
         Some(chat) => {
             let mut item = chat_item(&data, chat, now);
@@ -510,8 +682,12 @@ fn thumb_for(cache: &mut HashMap<String, Image>, dir: &std::path::Path, id: &str
     if let Some(img) = cache.get(id) {
         return Some(img.clone());
     }
-    let path = dir.join(format!("{}.jpg", backend::media_stem(id)));
-    let img = Image::load_from_path(&path).ok()?;
+    let stem = backend::media_stem(id);
+    let img = ["jpg", "webp"]
+        .iter()
+        .map(|ext| dir.join(format!("{stem}.{ext}")))
+        .filter(|p| p.exists())
+        .find_map(|p| Image::load_from_path(&p).ok())?;
     cache.insert(id.to_string(), img.clone());
     Some(img)
 }
@@ -742,7 +918,7 @@ fn last_seen_at(d: DateTime<Local>, now: DateTime<Local>) -> String {
 
 fn tint(id: &str) -> Color {
     const PALETTE: [u32; 8] = [
-        0x6f7eff, 0xe0607e, 0x3fb68b, 0xe39b3b, 0x9a6bf0, 0x38a9c9, 0xd9734e, 0x6c8a9c,
+        0x7d8aa8, 0xa8848f, 0x7fa092, 0xb09a78, 0x9288ad, 0x7c9fb0, 0xa98f80, 0x8a96a0,
     ];
     let mut h = std::collections::hash_map::DefaultHasher::new();
     id.hash(&mut h);
