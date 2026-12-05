@@ -334,8 +334,7 @@ fn cache_survives_restart() {
     let t = setup("main");
     t.app.invoke_send_text(DM.into(), "kalıcı".into());
     t.s.save_if_dirty();
-    let path = t._dir.join("chats.json");
-    let back = store::Data::load(&path);
+    let back = crate::db::Db::open(&t._dir.join("hafif.db")).unwrap().load().unwrap();
     assert!(back.chats[DM].msgs.iter().any(|m| m.text == "kalıcı"));
     assert_eq!(back.communities.get(demo::COMMUNITY).map(String::as_str), Some("Site Sakinleri"));
 }

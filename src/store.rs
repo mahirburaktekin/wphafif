@@ -1,17 +1,17 @@
 //! Local chat cache. WhatsApp only sends history once (right after linking),
-//! so every message we see is kept here and written to disk as JSON.
+//! so every message we see is kept: the recent ones here in memory, all of
+//! them on disk (see [`crate::db`]).
 //!
 //! Everything in this module is plain data plus pure functions, so the
 //! behaviour of receipts, deletes, edits, pins and so on is unit tested
 //! without a network connection.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-/// Messages kept per chat. Older ones are dropped to keep memory and the
-/// cache file small.
+/// Messages kept in memory per chat. Older ones stay only on disk.
 pub const MAX_MESSAGES_PER_CHAT: usize = 400;
 
 /// Delivery state of an own message. Values only ever go up.
@@ -26,6 +26,14 @@ fn ack_sent() -> u8 {
 
 fn yes() -> bool {
     true
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -95,9 +103,31 @@ pub struct Msg {
     pub translation: String,
     #[serde(default)]
     pub translated_from: String,
+    /// Media details WhatsApp sends along: mimetype, document name, size in
+    /// bytes, picture size in pixels.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mime: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file_name: String,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub size: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub width: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub height: u32,
+    /// Downloaded file and screen-sized preview, for caches of older versions
+    /// that kept them somewhere else; new ones are found by message id (see
+    /// `crate::media`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub preview: String,
     /// Work in progress on this message ("Yazıya dökülüyor…"); not saved.
     #[serde(skip)]
     pub busy: String,
+    /// Its file is being downloaded right now; not saved.
+    #[serde(skip)]
+    pub loading: bool,
 }
 
 impl Msg {
@@ -145,8 +175,12 @@ pub struct Typing {
 pub struct Chat {
     pub id: String,
     pub name: Option<String>,
+    /// Recent messages, oldest first. Stored apart from the chat on disk.
+    #[serde(default)]
     pub msgs: Vec<Msg>,
+    #[serde(default)]
     pub unread: u32,
+    #[serde(default)]
     pub last_ts: i64,
     /// Name saved in the phone's address book; wins over the push name.
     #[serde(default)]
@@ -238,6 +272,8 @@ impl Filter {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Data {
+    /// Stored apart on disk; see [`crate::db`].
+    #[serde(default)]
     pub chats: HashMap<String, Chat>,
     /// Push names learned from history sync and incoming messages, by JID.
     #[serde(default)]
@@ -263,6 +299,33 @@ pub struct Data {
     /// Ids of messages whose sticker is on disk, newest first.
     #[serde(default)]
     pub stickers: Vec<String>,
+    /// Phone-number JID for each LID JID seen. WhatsApp addresses a person
+    /// by either, so chats are kept under the phone number.
+    #[serde(default)]
+    pub lid_to_pn: HashMap<String, String>,
+    /// Removals and moves not yet written to disk.
+    #[serde(skip)]
+    pub disk_ops: Vec<DiskOp>,
+    /// Messages pushed out of memory by newer ones, to be written to disk
+    /// in case they never were.
+    #[serde(skip)]
+    pub spill: Vec<(String, Msg)>,
+}
+
+/// A change to the cache on disk that the next save cannot see by comparing
+/// memory with what it wrote before.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DiskOp {
+    DeleteMsg {
+        chat: String,
+        id: String,
+    },
+    DeleteChat(String),
+    /// Every message of `from` now belongs to `to`.
+    MoveChat {
+        from: String,
+        to: String,
+    },
 }
 
 impl Data {
@@ -273,8 +336,10 @@ impl Data {
             .unwrap_or_default()
     }
 
+    /// The JSON cache of older versions; only tests still write one.
+    #[cfg(test)]
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        let tmp: PathBuf = path.with_extension("json.tmp");
+        let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_vec(self)?)?;
         std::fs::rename(tmp, path)
     }
@@ -302,6 +367,83 @@ impl Data {
         }
     }
 
+    /// Records that `lid` is the same person as the phone-number JID `pn`.
+    /// Returns whether this was new.
+    pub fn learn_lid(&mut self, lid: &str, pn: &str) -> bool {
+        if !lid.ends_with("@lid") || !pn.ends_with("@s.whatsapp.net") {
+            return false;
+        }
+        if self.lid_to_pn.get(lid).is_some_and(|p| p == pn) {
+            return false;
+        }
+        self.lid_to_pn.insert(lid.to_string(), pn.to_string());
+        // A saved name known under one form is valid for the other too.
+        if let Some(name) = self.contacts.get(pn).or_else(|| self.contacts.get(lid)).cloned() {
+            self.set_contact(&[lid.to_string(), pn.to_string()], &name);
+        }
+        true
+    }
+
+    /// Phone-number form of `jid` when it is a known LID, else `jid` itself.
+    pub fn resolve<'a>(&'a self, jid: &'a str) -> &'a str {
+        self.lid_to_pn.get(jid).map_or(jid, String::as_str)
+    }
+
+    /// Key of the chat with `jid`: for a person known by both, the phone
+    /// number, so they get one chat however a message is addressed.
+    pub fn chat_id(&self, jid: &str) -> String {
+        self.resolve(jid).to_string()
+    }
+
+    /// Folds each chat kept under a LID whose phone number is now known into
+    /// the chat under that number. Returns the (old, new) ids.
+    pub fn merge_lid_chats(&mut self) -> Vec<(String, String)> {
+        let mut moves: Vec<(String, String)> = self
+            .chats
+            .keys()
+            .filter_map(|id| self.lid_to_pn.get(id).map(|pn| (id.clone(), pn.clone())))
+            .filter(|(lid, pn)| lid != pn)
+            .collect();
+        moves.sort();
+        for (lid, pn) in &moves {
+            let Some(old) = self.chats.remove(lid) else { continue };
+            self.disk_ops.push(DiskOp::MoveChat { from: lid.clone(), to: pn.clone() });
+            for (chat, _) in self.spill.iter_mut().filter(|(c, _)| c == lid) {
+                chat.clone_from(pn);
+            }
+            let chat = self.chat_mut(pn);
+            for m in old.msgs {
+                if !chat.msgs.iter().any(|k| k.id == m.id) {
+                    let pos = chat.msgs.partition_point(|k| k.ts <= m.ts);
+                    chat.msgs.insert(pos, m);
+                }
+            }
+            chat.last_ts = chat.last_ts.max(old.last_ts);
+            chat.unread += old.unread;
+            if chat.name.is_none() {
+                chat.name = old.name;
+            }
+            if chat.contact_name.is_none() {
+                chat.contact_name = old.contact_name;
+            }
+            chat.pinned |= old.pinned;
+            chat.archived &= old.archived;
+            chat.auto_translate |= old.auto_translate;
+            chat.muted_until = chat.muted_until.max(old.muted_until);
+            if chat.typing.is_none() {
+                chat.typing = old.typing;
+            }
+            let extra = chat.msgs.len().saturating_sub(MAX_MESSAGES_PER_CHAT);
+            let dropped: Vec<Msg> = chat.msgs.drain(..extra).collect();
+            self.spill.extend(dropped.into_iter().map(|m| (pn.clone(), m)));
+            if let Some(pic) = self.avatars.remove(lid) {
+                self.avatars.entry(pn.clone()).or_insert(pic);
+            }
+            self.avatar_checked.remove(lid);
+        }
+        moves
+    }
+
     /// Records that `group` belongs to `community` (named `community_name`
     /// when known).
     pub fn set_community(&mut self, group: &str, community: &str, announcement: bool) {
@@ -321,7 +463,11 @@ impl Data {
         if msg.from_me {
             return "Sen";
         }
-        self.contacts.get(&msg.sender_id).map(String::as_str).unwrap_or(&msg.sender)
+        self.contacts
+            .get(&msg.sender_id)
+            .or_else(|| self.contacts.get(self.resolve(&msg.sender_id)))
+            .map(String::as_str)
+            .unwrap_or(&msg.sender)
     }
 
     /// Adds a message unless a message with the same id is already there.
@@ -339,9 +485,48 @@ impl Data {
         }
         if chat.msgs.len() > MAX_MESSAGES_PER_CHAT {
             let extra = chat.msgs.len() - MAX_MESSAGES_PER_CHAT;
-            chat.msgs.drain(..extra);
+            let dropped: Vec<Msg> = chat.msgs.drain(..extra).collect();
+            self.spill.extend(dropped.into_iter().map(|m| (chat_id.to_string(), m)));
         }
         true
+    }
+
+    /// Puts messages read back from disk into the chat in time order,
+    /// skipping any already in memory. Unlike [`Self::add_msg`] nothing is
+    /// trimmed, so the user can scroll back. Returns how many were added.
+    pub fn merge_older(&mut self, chat_id: &str, older: Vec<Msg>) -> usize {
+        let Some(chat) = self.chats.get_mut(chat_id) else { return 0 };
+        let mut added = 0;
+        for m in older.into_iter().rev() {
+            if chat.msgs.iter().any(|k| k.id == m.id) {
+                continue;
+            }
+            // Newest first, each before messages of the same second, so ties
+            // keep the order they were read in.
+            let pos = chat.msgs.partition_point(|k| k.ts < m.ts);
+            chat.msgs.insert(pos, m);
+            added += 1;
+        }
+        added
+    }
+
+    /// Own messages that were still sending when the app closed will never
+    /// get an answer; show them as failed.
+    pub fn fail_interrupted_sends(&mut self) {
+        for m in self.chats.values_mut().flat_map(|c| c.msgs.iter_mut()) {
+            if m.pending() {
+                m.failed = true;
+            }
+        }
+    }
+
+    /// Id of the chat holding message `id`: `chat_id` itself or, like
+    /// [`Self::msg_mut`], any other.
+    fn chat_of(&self, chat_id: &str, id: &str) -> Option<String> {
+        if self.chats.get(chat_id).is_some_and(|c| c.msgs.iter().any(|m| m.id == id)) {
+            return Some(chat_id.to_string());
+        }
+        self.chats.values().find(|c| c.msgs.iter().any(|m| m.id == id)).map(|c| c.id.clone())
     }
 
     /// Finds a message by id, first in `chat_id`, then in every chat (a
@@ -371,9 +556,13 @@ impl Data {
 
     /// Replaces a local placeholder id with the server's id after sending.
     pub fn confirm_sent(&mut self, chat_id: &str, local_id: &str, server_id: &str) {
-        if let Some(m) = self.msg_mut(chat_id, local_id) {
+        let Some(chat) = self.chat_of(chat_id, local_id) else { return };
+        if let Some(m) = self.chats.get_mut(&chat).and_then(|c| c.find_mut(local_id)) {
             m.id = server_id.to_string();
             m.ack = m.ack.max(ACK_SENT);
+        }
+        if local_id != server_id {
+            self.disk_ops.push(DiskOp::DeleteMsg { chat, id: local_id.to_string() });
         }
     }
 
@@ -444,7 +633,9 @@ impl Data {
         let Some(chat) = self.chats.get_mut(chat_id) else { return false };
         let before = chat.msgs.len();
         chat.msgs.retain(|m| m.id != id);
-        before != chat.msgs.len()
+        let removed = before != chat.msgs.len();
+        self.disk_ops.push(DiskOp::DeleteMsg { chat: chat_id.to_string(), id: id.to_string() });
+        removed
     }
 
     pub fn edit(&mut self, chat_id: &str, id: &str, text: &str) -> bool {
@@ -495,6 +686,8 @@ impl Data {
     }
 
     pub fn delete_chat(&mut self, chat_id: &str) -> bool {
+        self.disk_ops.push(DiskOp::DeleteChat(chat_id.to_string()));
+        self.spill.retain(|(c, _)| c != chat_id);
         self.chats.remove(chat_id).is_some()
     }
 
@@ -941,6 +1134,93 @@ mod tests {
         assert_eq!(d.untranslated(DM, 10), ["0", "3"]);
         assert_eq!(d.untranslated(DM, 1), ["3"]);
         assert!(d.untranslated("none", 5).is_empty());
+    }
+
+    #[test]
+    fn lid_chat_merges_into_phone_number_chat() {
+        let mut d = Data::default();
+        let lid = "777@lid";
+        let mut a = msg("a", false, 1);
+        a.sender_id = lid.into();
+        d.add_msg(lid, a);
+        d.add_msg(lid, msg("b", false, 2));
+        {
+            let c = d.chat_mut(lid);
+            c.unread = 2;
+            c.name = Some("Ayşe push".into());
+            c.pinned = true;
+            c.muted_until = 50;
+        }
+        d.add_msg(DM, msg("b", false, 2));
+        d.add_msg(DM, msg("c", true, 3));
+        d.chat_mut(DM).unread = 1;
+        d.contacts.insert(DM.into(), "Ayşe".into());
+        assert!(d.merge_lid_chats().is_empty(), "nothing known yet");
+        assert_eq!(d.chat_id(lid), lid);
+
+        assert!(d.learn_lid(lid, DM));
+        assert!(!d.learn_lid(lid, DM), "already known");
+        assert!(!d.learn_lid(DM, lid), "wrong way round");
+        assert_eq!(d.chat_id(lid), DM);
+        assert_eq!(d.chat_id(GROUP), GROUP);
+        assert_eq!(d.contacts[lid], "Ayşe", "saved name learned for the LID too");
+        assert_eq!(d.merge_lid_chats(), vec![(lid.to_string(), DM.to_string())]);
+        assert!(!d.chats.contains_key(lid));
+        let c = &d.chats[DM];
+        let ids: Vec<_> = c.msgs.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert_eq!(c.unread, 3);
+        assert!(c.pinned && c.muted_until == 50);
+        assert_eq!(c.display_name(), "Ayşe");
+        assert_eq!(d.sender_name(&c.msgs[0]), "Ayşe");
+        assert_eq!(d.disk_ops, vec![DiskOp::MoveChat { from: lid.into(), to: DM.into() }]);
+        assert!(d.merge_lid_chats().is_empty());
+    }
+
+    #[test]
+    fn sender_names_follow_the_lid_mapping() {
+        let mut d = Data::default();
+        let mut m = msg("a", false, 1);
+        m.sender_id = "55@lid".into();
+        d.contacts.insert(DM.into(), "Ali Veli".into());
+        assert_eq!(d.sender_name(&m), "Ali");
+        d.lid_to_pn.insert("55@lid".into(), DM.into());
+        assert_eq!(d.sender_name(&m), "Ali Veli");
+    }
+
+    #[test]
+    fn removals_are_queued_for_disk() {
+        let mut d = Data::default();
+        let mut m = msg("local-1", true, 1);
+        m.ack = ACK_PENDING;
+        d.add_msg(DM, m);
+        d.add_msg(DM, msg("x", false, 2));
+        d.confirm_sent("777@lid", "local-1", "3EB0");
+        d.delete_for_me(DM, "x");
+        d.delete_chat(GROUP);
+        assert_eq!(
+            d.disk_ops,
+            vec![
+                DiskOp::DeleteMsg { chat: DM.into(), id: "local-1".into() },
+                DiskOp::DeleteMsg { chat: DM.into(), id: "x".into() },
+                DiskOp::DeleteChat(GROUP.into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn trimmed_messages_are_kept_for_disk() {
+        let mut d = Data::default();
+        for i in 0..(MAX_MESSAGES_PER_CHAT + 3) {
+            d.add_msg(DM, msg(&i.to_string(), false, i as i64));
+        }
+        let spilled: Vec<_> = d.spill.iter().map(|(c, m)| (c.as_str(), m.id.as_str())).collect();
+        assert_eq!(spilled, [(DM, "0"), (DM, "1"), (DM, "2")]);
+        // Read back from disk later, they go in front again.
+        let back: Vec<Msg> = d.spill.drain(..).map(|(_, m)| m).collect();
+        assert_eq!(d.merge_older(DM, back), 3);
+        assert_eq!(d.chats[DM].msgs.len(), MAX_MESSAGES_PER_CHAT + 3);
+        assert_eq!(d.chats[DM].msgs[0].id, "0");
     }
 
     #[test]

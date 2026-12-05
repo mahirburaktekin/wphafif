@@ -36,21 +36,28 @@ pub struct Shared {
     tx: Mutex<Option<UnboundedSender<Cmd>>>,
     ui: slint::Weak<AppWindow>,
     cache_path: PathBuf,
+    /// The chat cache on disk; `None` when it could not be opened.
+    pub(crate) db: Mutex<Option<crate::db::Db>>,
 }
 
 impl Shared {
+    /// `cache_path` names the JSON cache of older versions; the database
+    /// and media live in the same folder.
     pub fn new(ui: slint::Weak<AppWindow>, cache_path: PathBuf) -> Arc<Self> {
+        let (db, mut data) = crate::db::open(cache_path.parent().unwrap_or(std::path::Path::new(".")));
+        let merged = !data.merge_lid_chats().is_empty();
         Arc::new(Self {
-            data: Mutex::new(Data::load(&cache_path)),
+            data: Mutex::new(data),
             current: Mutex::new(String::new()),
             presence: Mutex::new(HashMap::new()),
             focused: AtomicBool::new(true),
-            dirty: AtomicBool::new(false),
+            dirty: AtomicBool::new(merged),
             ai: crate::ai::Ai::load(cache_path.parent().unwrap_or(std::path::Path::new("."))),
             refresh_pending: AtomicBool::new(false),
             tx: Mutex::new(None),
             ui,
             cache_path,
+            db: Mutex::new(db),
         })
     }
 
@@ -170,10 +177,7 @@ impl Shared {
         if !self.dirty.swap(false, Ordering::AcqRel) {
             return;
         }
-        let data = self.data.lock().unwrap();
-        if let Err(e) = data.save(&self.cache_path) {
-            log::warn!("cache save failed: {e}");
-        }
+        self.write_cache();
     }
 
     pub fn ui_do(&self, f: impl FnOnce(AppWindow) + Send + 'static) {
@@ -381,9 +385,15 @@ fn install_compose_extras(app: &AppWindow, shared: &Arc<Shared>) {
     });
 }
 
-/// Opens the system file dialog for the attach menu entry.
-#[cfg(windows)]
+/// Opens the system file dialog for the attach menu entry. HAFIF_PICK
+/// chooses the file instead, for tests and demos; tests never open a dialog.
 fn pick_file(kind: &str) -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("HAFIF_PICK") {
+        return Some(PathBuf::from(path));
+    }
+    if cfg!(test) {
+        return None;
+    }
     let dialog = rfd::FileDialog::new();
     let dialog = match kind {
         "media" => dialog.add_filter("Fotoğraf ve video", &["jpg", "jpeg", "png", "gif", "webp", "mp4", "mov", "m4v", "3gp", "webm"]),
@@ -392,13 +402,6 @@ fn pick_file(kind: &str) -> Option<PathBuf> {
         _ => dialog,
     };
     dialog.pick_file()
-}
-
-#[cfg(not(windows))]
-fn pick_file(_kind: &str) -> Option<PathBuf> {
-    // The cloud and Linux builds have no file dialog; HAFIF_PICK lets tests
-    // and demos choose a file.
-    std::env::var_os("HAFIF_PICK").map(PathBuf::from)
 }
 
 /// Buttons and drag handling of the custom title bar.
@@ -1037,20 +1040,6 @@ pub fn show_toast(app: &AppWindow, text: &str) {
     });
     // Replacing the previous timer cancels it, so quick repeats stay visible.
     MODELS.with_borrow_mut(|m| m.toast_timer = Some(timer));
-}
-
-/// Shows a desktop notification without blocking the caller.
-pub fn notify(title: String, body: String) {
-    std::thread::spawn(move || {
-        let body: String = body.chars().take(140).collect();
-        let mut n = notify_rust::Notification::new();
-        n.appname("Hafif").summary(&title).body(&body);
-        #[cfg(windows)]
-        n.app_id(crate::platform::APP_ID);
-        if let Err(e) = n.show() {
-            log::warn!("notification failed: {e}");
-        }
-    });
 }
 
 #[cfg(test)]

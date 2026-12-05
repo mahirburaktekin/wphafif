@@ -651,7 +651,7 @@ pub fn auto_reply(s: &Arc<Shared>, chat_id: &str, now: i64) -> Result<(), String
     if mode == Mode::Suggest {
         s.ai.suggestions.lock().unwrap().insert(chat_id.to_string(), text.clone());
         let name = s.data.lock().unwrap().chats.get(chat_id).map(|c| c.display_name()).unwrap_or_default();
-        crate::ui::notify(format!("✨ Yanıt önerisi · {name}"), text);
+        crate::notify::message(chat_id, format!("✨ Yanıt önerisi · {name}"), &text);
         s.changed();
         return Ok(());
     }

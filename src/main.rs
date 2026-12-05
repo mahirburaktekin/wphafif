@@ -3,9 +3,12 @@
 
 mod ai;
 mod backend;
+mod db;
 mod demo;
 mod media;
+mod notify;
 mod platform;
+mod settings;
 mod store;
 mod ui;
 mod voice;
@@ -13,6 +16,7 @@ mod audio_io;
 mod transcribe;
 mod translate;
 mod voice_ui;
+mod window;
 #[cfg(test)]
 mod ui_tests;
 
@@ -30,12 +34,36 @@ fn main() -> Result<(), slint::PlatformError> {
         .join("Hafif");
     std::fs::create_dir_all(&dir).expect("Veri klasörü oluşturulamadı");
     platform::register(&dir);
+    notify::init();
+    settings::init(dir.join("settings.json"));
 
     let app = AppWindow::new()?;
     app.set_connection_status("Bağlanıyor…".into());
 
     let shared = ui::Shared::new(app.as_weak(), dir.join("chats.json"));
     ui::install(&app, &shared);
+    notify::install(&app, &shared);
+    {
+        // Files dropped on the window are sent to the open chat.
+        let s = shared.clone();
+        let weak = app.as_weak();
+        window::watch(
+            &app,
+            |_hovering| {
+                // Hook for a "drop to send" overlay.
+            },
+            move |path| {
+                let Some(app) = weak.upgrade() else { return };
+                let chat = app.get_current_chat_id().to_string();
+                let Ok(meta) = std::fs::metadata(&path) else { return };
+                if chat.is_empty() || !meta.is_file() {
+                    return;
+                }
+                let kind = window::drop_kind(&path, meta.len()).to_string();
+                s.send(backend::Cmd::SendFile { chat, path, kind });
+            },
+        );
+    }
     ui::refresh(&app, &shared);
 
     // HAFIF_DEMO=login|main shows the UI with sample data and no network,

@@ -279,7 +279,9 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
             }
             Cmd::Opened { chat } => {
                 let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
-                if !jid.to_string().ends_with("@g.us") {
+                if jid.to_string().ends_with("@g.us") {
+                    learn_members(&s, &client, &jid).await;
+                } else {
                     client.presence().subscribe(jid).await.map_err(|e| e.to_string())?;
                 }
                 for id in crate::media::missing_stickers(&s, &chat, 30) {
@@ -489,6 +491,19 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
         }
         Event::ContactUpdate(c) => {
             let a = &c.action;
+            let jid = c.jid.to_non_ad_string();
+            let (lid, pn) = if c.jid.is_lid() {
+                (Some(jid.clone()), a.pn_jid.clone())
+            } else {
+                (a.lid_jid.clone(), Some(jid.clone()))
+            };
+            let learned = match (lid, pn) {
+                (Some(lid), Some(pn)) => s.data.lock().unwrap().learn_lid(&lid, &pn),
+                _ => false,
+            };
+            if learned {
+                s.merge_lid_chats();
+            }
             let name = a
                 .full_name
                 .as_deref()
@@ -504,23 +519,30 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
             }
         }
         Event::PinUpdate(p) => {
-            s.data.lock().unwrap().chat_mut(&p.jid.to_non_ad_string()).pinned =
-                p.action.pinned.unwrap_or(false);
+            let mut data = s.data.lock().unwrap();
+            let id = data.chat_id(&p.jid.to_non_ad_string());
+            data.chat_mut(&id).pinned = p.action.pinned.unwrap_or(false);
+            drop(data);
             s.changed();
         }
         Event::MuteUpdate(m) => {
             let until = mute_until(m.action.muted.unwrap_or(false), m.action.mute_end_timestamp);
-            s.data.lock().unwrap().chat_mut(&m.jid.to_non_ad_string()).muted_until = until;
+            let mut data = s.data.lock().unwrap();
+            let id = data.chat_id(&m.jid.to_non_ad_string());
+            data.chat_mut(&id).muted_until = until;
+            drop(data);
             s.changed();
         }
         Event::ArchiveUpdate(a) => {
-            s.data.lock().unwrap().chat_mut(&a.jid.to_non_ad_string()).archived =
-                a.action.archived.unwrap_or(false);
+            let mut data = s.data.lock().unwrap();
+            let id = data.chat_id(&a.jid.to_non_ad_string());
+            data.chat_mut(&id).archived = a.action.archived.unwrap_or(false);
+            drop(data);
             s.changed();
         }
         Event::MarkChatAsReadUpdate(r) => {
-            let id = r.jid.to_non_ad_string();
             let mut data = s.data.lock().unwrap();
+            let id = data.chat_id(&r.jid.to_non_ad_string());
             if r.action.read.unwrap_or(true) {
                 // Read on the phone: no receipt needed from us any more.
                 data.mark_read(&id);
@@ -532,11 +554,17 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
             s.changed();
         }
         Event::DeleteChatUpdate(d) => {
-            s.data.lock().unwrap().delete_chat(&d.jid.to_non_ad_string());
+            let mut data = s.data.lock().unwrap();
+            let id = data.chat_id(&d.jid.to_non_ad_string());
+            data.delete_chat(&id);
+            drop(data);
             s.changed();
         }
         Event::DeleteMessageForMeUpdate(d) => {
-            s.data.lock().unwrap().delete_for_me(&d.chat_jid.to_non_ad_string(), &d.message_id);
+            let mut data = s.data.lock().unwrap();
+            let id = data.chat_id(&d.chat_jid.to_non_ad_string());
+            data.delete_for_me(&id, &d.message_id);
+            drop(data);
             s.changed();
         }
         Event::Receipt(r) => {
@@ -545,20 +573,26 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
                 ReceiptType::Read | ReceiptType::Played => store::ACK_READ,
                 ReceiptType::ReadSelf | ReceiptType::PlayedSelf => {
                     // We read these on another device.
-                    s.data.lock().unwrap().mark_read(&chat_key(&r.source));
+                    let mut data = s.data.lock().unwrap();
+                    let id = data.chat_id(&chat_key(&r.source));
+                    data.mark_read(&id);
+                    drop(data);
                     s.changed();
                     return;
                 }
                 _ => return,
             };
             let ids: Vec<String> = r.message_ids.iter().map(|i| i.to_string()).collect();
-            if s.data.lock().unwrap().apply_receipt(&chat_key(&r.source), &ids, ack) {
+            let mut data = s.data.lock().unwrap();
+            let id = data.chat_id(&chat_key(&r.source));
+            if data.apply_receipt(&id, &ids, ack) {
+                drop(data);
                 s.changed();
             }
         }
         Event::ChatPresence(p) => {
-            let chat = chat_key(&p.source);
             let mut data = s.data.lock().unwrap();
+            let chat = data.chat_id(&chat_key(&p.source));
             let who = data.names.get(&p.source.sender.to_non_ad_string()).cloned().unwrap_or_default();
             let who = data.contacts.get(&p.source.sender.to_non_ad_string()).cloned().unwrap_or(who);
             let c = data.chat_mut(&chat);
@@ -579,7 +613,8 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
                     None => String::new(),
                 },
             };
-            s.presence.lock().unwrap().insert(p.from.to_non_ad_string(), text);
+            let from = s.data.lock().unwrap().chat_id(&p.from.to_non_ad_string());
+            s.presence.lock().unwrap().insert(from, text);
             s.changed();
         }
         Event::Disconnected(_) => {
@@ -746,8 +781,40 @@ pub fn hidden_chat(id: &str) -> bool {
     id.ends_with("@broadcast") || id.ends_with("@newsletter") || id.is_empty()
 }
 
+/// Records the phone numbers WhatsApp sends along with LID addresses: of
+/// the chat partner and of a group message's sender. Returns whether any
+/// was new.
+pub fn learn_source(data: &mut store::Data, src: &MessageSource) -> bool {
+    let mut learned = false;
+    if !src.is_group && src.chat.is_lid() {
+        let alt = if src.is_from_me { src.recipient_alt.as_ref() } else { src.sender_alt.as_ref() };
+        if let Some(alt) = alt.filter(|j| j.is_pn()) {
+            learned |= data.learn_lid(&src.chat.to_non_ad_string(), &alt.to_non_ad_string());
+        }
+    }
+    if src.sender.is_lid()
+        && let Some(alt) = src.sender_alt.as_ref().filter(|j| j.is_pn())
+    {
+        learned |= data.learn_lid(&src.sender.to_non_ad_string(), &alt.to_non_ad_string());
+    }
+    learned
+}
+
+/// Name for someone known only by JID: their number, or for a LID whose
+/// number is unknown a short tag that does not look like a phone number.
+pub fn fallback_name(data: &store::Data, jid: &str) -> String {
+    let resolved = data.resolve(jid);
+    let user = resolved.split(['@', ':']).next().unwrap_or("");
+    if resolved.ends_with("@lid") {
+        format!("Kişi #{}", &user[user.len().saturating_sub(4)..])
+    } else {
+        format!("+{user}")
+    }
+}
+
 /// Prefers the phone-number form of a 1:1 chat, so the same person does not
-/// show up twice (once by phone number, once by LID).
+/// show up twice (once by phone number, once by LID). Callers map the result
+/// through [`store::Data::chat_id`] for LIDs whose number was learned before.
 pub fn chat_key(src: &MessageSource) -> String {
     if !src.is_group && src.chat.is_lid() {
         let alt = if src.is_from_me { src.recipient_alt.as_ref() } else { src.sender_alt.as_ref() };
@@ -898,12 +965,17 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
     let mut read_now = Vec::new();
     let mut answer = Vec::new();
     let mut translate_now = Vec::new();
+    let mut learned = false;
     for m in batch.iter() {
         let info = &m.info;
         if info.is_status_stanza {
             continue;
         }
-        let chat_id = chat_key(&info.source);
+        let chat_id = {
+            let mut data = s.data.lock().unwrap();
+            learned |= learn_source(&mut data, &info.source);
+            data.chat_id(&chat_key(&info.source))
+        };
         if hidden_chat(&chat_id) {
             continue;
         }
@@ -942,15 +1014,13 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
                 } else if !push.is_empty() {
                     push.clone()
                 } else {
-                    data.names
-                        .get(&sender_id)
-                        .cloned()
-                        .unwrap_or_else(|| format!("+{}", info.source.sender.user))
+                    data.names.get(&sender_id).cloned().unwrap_or_else(|| fallback_name(&data, &sender_id))
                 };
                 let quote = quote.map(|(id, participant, qtext)| {
                     let qsender = data
                         .contacts
                         .get(&participant)
+                        .or_else(|| data.contacts.get(data.resolve(&participant)))
                         .or_else(|| data.names.get(&participant))
                         .cloned()
                         .unwrap_or_else(|| "Mesaj".into());
@@ -1004,10 +1074,13 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
                     } else {
                         chat.display_name()
                     };
-                    notify.push((title, text));
+                    notify.push((chat_id.clone(), title, text));
                 }
             }
         }
+    }
+    if learned {
+        s.merge_lid_chats();
     }
     s.changed();
     if !read_now.is_empty() {
@@ -1016,8 +1089,8 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
     for (chat, id) in translate_now {
         s.send(Cmd::Translate { chat, id });
     }
-    for (title, body) in notify {
-        crate::ui::notify(title, body);
+    for (chat, title, text) in notify {
+        crate::notify::message(&chat, title, &text);
     }
     for chat in answer {
         crate::ai::on_incoming(s, &chat);
@@ -1037,18 +1110,26 @@ pub fn history_ack(status: Option<i32>) -> u8 {
 fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync) {
     {
         let mut data = s.data.lock().unwrap();
+        for m in &hs.phone_number_to_lid_mappings {
+            if let (Some(pn), Some(lid)) = (m.pn_jid.as_ref(), m.lid_jid.as_ref()) {
+                data.learn_lid(lid, pn);
+            }
+        }
         for p in &hs.pushnames {
             if let (Some(id), Some(name)) = (p.id.as_ref(), p.pushname.as_ref()) {
                 data.names.insert(id.clone(), name.clone());
             }
         }
         for conv in &hs.conversations {
-            let mut id = conv.id.clone();
+            let id = conv.id.clone();
             if id.ends_with("@lid")
                 && let Some(pn) = conv.pn_jid.as_ref().filter(|p| !p.is_empty())
             {
-                id = pn.clone();
+                data.learn_lid(&id, pn);
+            } else if let Some(lid) = conv.lid_jid.as_ref().filter(|l| !l.is_empty()) {
+                data.learn_lid(lid, &id);
             }
+            let id = data.chat_id(&id);
             if hidden_chat(&id) {
                 continue;
             }
@@ -1080,9 +1161,7 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync) {
                                 .clone()
                                 .filter(|n| !n.is_empty())
                                 .or_else(|| data.names.get(&participant).cloned())
-                                .unwrap_or_else(|| {
-                                    format!("+{}", participant.split(['@', ':']).next().unwrap_or(""))
-                                })
+                                .unwrap_or_else(|| fallback_name(&data, &participant))
                         };
                         let ts = wmi.message_timestamp.unwrap_or(0) as i64;
                         // Without an id the message could not be told apart from
@@ -1150,6 +1229,7 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync) {
             }
         }
     }
+    s.merge_lid_chats();
     s.changed();
 }
 
@@ -1248,6 +1328,41 @@ async fn fetch_avatar(s: &Arc<Shared>, client: &Arc<Client>, chat: &str, max_age
     }
     s.data.lock().unwrap().avatar_checked.insert(chat.to_string(), now);
     s.changed();
+}
+
+/// Members' phone numbers, so senders known only by LID get a name. Asked
+/// once per group and run.
+async fn learn_members(s: &Arc<Shared>, client: &Client, group: &Jid) {
+    static ASKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    {
+        let mut asked = ASKED.lock().unwrap();
+        let id = group.to_non_ad_string();
+        if asked.contains(&id) {
+            return;
+        }
+        asked.push(id);
+    }
+    let meta = match client.groups().fetch_metadata(group).await {
+        Ok(m) => m,
+        Err(e) => {
+            log::debug!("group members of {group} unavailable: {e}");
+            return;
+        }
+    };
+    let mut learned = false;
+    {
+        let mut data = s.data.lock().unwrap();
+        for p in &meta.participants {
+            let lid = p.lid.as_ref().or(Some(&p.jid).filter(|j| j.is_lid()));
+            let pn = p.phone_number.as_ref().or(Some(&p.jid).filter(|j| j.is_pn()));
+            if let (Some(lid), Some(pn)) = (lid, pn) {
+                learned |= data.learn_lid(&lid.to_non_ad_string(), &pn.to_non_ad_string());
+            }
+        }
+    }
+    if learned {
+        s.merge_lid_chats();
+    }
 }
 
 async fn load_groups(s: Arc<Shared>, client: Arc<Client>) {
@@ -1473,6 +1588,36 @@ mod tests {
         src.is_group = true;
         src.chat = "1203@g.us".parse().unwrap();
         assert_eq!(chat_key(&src), "1203@g.us");
+    }
+
+    #[test]
+    fn learns_phone_numbers_sent_with_lids() {
+        let mut d = store::Data::default();
+        let mut src = MessageSource {
+            chat: "111@lid".parse().unwrap(),
+            sender: "111@lid".parse().unwrap(),
+            ..Default::default()
+        };
+        assert!(!learn_source(&mut d, &src));
+        src.sender_alt = Some("905551@s.whatsapp.net".parse().unwrap());
+        assert!(learn_source(&mut d, &src));
+        assert_eq!(d.chat_id("111@lid"), "905551@s.whatsapp.net");
+        // Later messages without the number still find the chat.
+        src.sender_alt = None;
+        assert_eq!(d.chat_id(&chat_key(&src)), "905551@s.whatsapp.net");
+        // Group senders.
+        let g = MessageSource {
+            is_group: true,
+            chat: "1203@g.us".parse().unwrap(),
+            sender: "222@lid".parse().unwrap(),
+            sender_alt: Some("905552@s.whatsapp.net".parse().unwrap()),
+            ..Default::default()
+        };
+        assert!(learn_source(&mut d, &g));
+        assert_eq!(d.resolve("222@lid"), "905552@s.whatsapp.net");
+        assert_eq!(d.chat_id(&chat_key(&g)), "1203@g.us");
+        assert_eq!(fallback_name(&d, "222@lid"), "+905552");
+        assert_eq!(fallback_name(&d, "98761234@lid"), "Kişi #1234");
     }
 
     #[test]
