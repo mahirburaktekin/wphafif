@@ -1,6 +1,6 @@
 //! Sample data for `HAFIF_DEMO`, so the UI can be checked without an account.
 //! Modes: login, main, group, community, long, extras, empty, ai, ai-settings,
-//! voice, voice-live, forward, account.
+//! voice, voice-live, forward, account, schedule.
 
 use std::sync::Arc;
 
@@ -300,6 +300,16 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
         shared.data.lock().unwrap().set_blocked("905556667788@s.whatsapp.net", true);
         app.window().set_size(slint::LogicalSize::new(1280., 1500.));
         ui::refresh(app, shared);
+    }
+    if mode == "schedule" {
+        // One plan under the chat, and the dialog open for another.
+        let at = chrono::Local::now() + chrono::Duration::days(1);
+        if let Some(db) = shared.db.lock().unwrap().as_ref() {
+            let _ = db.schedule_add(DM, "Doğum günün kutlu olsun! 🎂", at.timestamp());
+        }
+        ui::refresh(app, shared);
+        app.set_draft("Toplantıyı unutma, 10'da".into());
+        app.global::<crate::ScheduleState>().invoke_open_new();
     }
     if mode == "forward" {
         ui::msg_action(app, shared, "forward", "a3", "");

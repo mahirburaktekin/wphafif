@@ -8,6 +8,7 @@ import { Avatar, Glass, GlassField, JumpButton, PrimaryButton, SendButton, Toast
 import { AttachRow, Icons, MenuDivider, MenuPanel, MenuRow, MenuTitle, MoreButton, PinIcon, ReactionBar, Ticks, ToolButton } from "controls.slint";
 import { VoiceState, VoicePlayer, VoiceAurora, NoteText, TextChip } from "voice.slint";
 import { AiHeaderBadge } from "ai.slint";
+import { ScheduleState, ScheduledBubble, ClockIcon } from "schedule.slint";
 
 // Small "gizli" pill in the chat's title bar while stealth mode hides
 // receipts or typing there.
@@ -1081,6 +1082,10 @@ export component ChatView inherits VerticalLayout {
                         action(a, extra) => { root.msg-action(a, m.id, extra); }
                     }
                 }
+                for p in ScheduleState.items: ScheduledBubble {
+                    item: p;
+                    max-bubble-width: scroller.visible-width * 0.66;
+                }
             }
         }
 
@@ -1221,10 +1226,23 @@ export component ChatView inherits VerticalLayout {
                         clicked => { root.mic-pressed(); }
                     }
                 }
+                if root.draft != "" && !root.editing: VerticalLayout {
+                    alignment: center;
+                    ToolButton {
+                        icon: "M 8 1.5 A 6.5 6.5 0 1 0 8 14.5 A 6.5 6.5 0 1 0 8 1.5 Z M 8 4.5 L 8 8 L 10.5 9.5";
+                        label: "Planla";
+                        clicked => { ScheduleState.open-new(); }
+                    }
+                }
                 SendButton {
                     enabled: root.draft != "";
                     editing: root.editing;
                     clicked => { root.submit(); }
+                    secondary => {
+                        if !root.editing {
+                            ScheduleState.open-new();
+                        }
+                    }
                 }
             }
             attach-menu := PopupWindow {

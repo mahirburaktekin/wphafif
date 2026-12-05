@@ -175,6 +175,8 @@ export component SendButton inherits Rectangle {
     // Editing a message: a check mark instead of the arrow.
     in property <bool> editing;
     callback clicked;
+    // Right click: "Planla".
+    callback secondary;
     width: 40px;
     height: 40px;
     border-radius: 20px;
@@ -195,6 +197,11 @@ export component SendButton inherits Rectangle {
         enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+        pointer-event(ev) => {
+            if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up {
+                root.secondary();
+            }
+        }
     }
     accessible-role: button;
     accessible-label: "Gönder";

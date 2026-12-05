@@ -503,6 +503,7 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     crate::voice_ui::install(app, shared);
     crate::forward::install(app, shared);
     crate::account::install(app, shared);
+    crate::schedule::install(app, shared);
 
     // "typing…" fades out by itself after a few seconds.
     let s = shared.clone();
@@ -995,6 +996,7 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
     crate::account::sync_ui(app, &data);
     drop(presence);
     drop(data);
+    crate::schedule::sync_ui(app, s);
     crate::ai::sync_ui(app, s);
 
     if scroll {

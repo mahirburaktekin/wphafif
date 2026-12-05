@@ -1,0 +1,271 @@
+// Messages planned for later: the planning dialog, the faded bubbles of
+// planned messages under a chat, and the question about plans missed while
+// the app was closed. Rust fills ScheduleState (see src/schedule.rs).
+
+import { Theme } from "theme.slint";
+import { Glass, GlassField, PrimaryButton } from "widgets.slint";
+import { MenuDivider, MenuPanel, MenuRow, MoreButton } from "controls.slint";
+
+export struct SchedItem {
+    id: int,
+    text: string,
+    // "bugün 21:30", "yarın 09:00"
+    when: string,
+    // Chat name, in the list of missed plans.
+    chat: string,
+}
+
+export global ScheduleState {
+    // Planned messages of the open chat, soonest first.
+    in property <[SchedItem]> items;
+    // Dialog
+    in-out property <bool> open;
+    in property <bool> editing;
+    in-out property <string> text;
+    in-out property <string> date;
+    in-out property <string> time;
+    in property <string> error;
+    callback open-new();
+    // "hour", "evening" or "morning"
+    callback preset(string);
+    callback save();
+    // "edit", "now" or "cancel" on a planned message.
+    callback action(string, int);
+    // Plans whose time passed while the app was closed.
+    in property <[SchedItem]> missed;
+    in-out property <bool> missed-open;
+    callback send-missed();
+    callback drop-missed();
+}
+
+// A clock face.
+export component ClockIcon inherits Path {
+    in property <color> tint: Theme.muted;
+    width: 12px;
+    height: 12px;
+    viewbox-width: 12;
+    viewbox-height: 12;
+    stroke: tint;
+    stroke-width: 1.3px;
+    commands: "M 6 0.8 A 5.2 5.2 0 1 0 6 11.2 A 5.2 5.2 0 1 0 6 0.8 Z M 6 3 L 6 6 L 8.2 7.3";
+}
+
+// A planned message: like an own bubble, but faded and dashed, with the
+// time it goes out.
+export component ScheduledBubble inherits HorizontalLayout {
+    in property <SchedItem> item;
+    in property <length> max-bubble-width;
+    padding-left: 22px;
+    padding-right: 22px;
+    alignment: end;
+    Rectangle {
+        max-width: root.max-bubble-width;
+        border-radius: Theme.radius;
+        background: Theme.accent.with-alpha(0.16);
+        border-width: 1px;
+        border-color: Theme.accent.with-alpha(0.55);
+        accessible-role: text;
+        accessible-label: "Planlı: " + item.text;
+        touch := TouchArea {
+            pointer-event(ev) => {
+                if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up {
+                    menu.show();
+                }
+            }
+            double-clicked => { ScheduleState.action("edit", item.id); }
+        }
+        MoreButton {
+            x: parent.width - self.width - 4px;
+            y: 4px;
+            z: 5;
+            shown: touch.has-hover;
+            clicked => { menu.show(); }
+        }
+        menu := PopupWindow {
+            x: parent.width - 220px;
+            y: 30px;
+            width: 210px;
+            MenuPanel {
+                MenuRow {
+                    label: "Şimdi gönder";
+                    clicked => { ScheduleState.action("now", item.id); }
+                }
+                MenuRow {
+                    label: "Düzenle";
+                    clicked => { ScheduleState.action("edit", item.id); }
+                }
+                MenuDivider { }
+                MenuRow {
+                    label: "Planı iptal et";
+                    danger: true;
+                    clicked => { ScheduleState.action("cancel", item.id); }
+                }
+            }
+        }
+        VerticalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-top: 8px;
+            padding-bottom: 7px;
+            spacing: 4px;
+            Text {
+                text: item.text;
+                color: Theme.text.with-alpha(0.8);
+                font-size: 14px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 5px;
+                VerticalLayout { alignment: center; ClockIcon { tint: Theme.muted; width: 10px; height: 10px; } }
+                Text { text: "Planlandı · " + item.when; color: Theme.muted; font-size: 10px; vertical-alignment: center; }
+            }
+        }
+    }
+}
+
+component Chip inherits Rectangle {
+    in property <string> label;
+    callback clicked;
+    height: 30px;
+    width: t.preferred-width + 24px;
+    border-radius: 15px;
+    background: ta.has-hover ? #ffffff2e : #ffffff17;
+    border-width: 1px;
+    border-color: #ffffff26;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    t := Text { text: root.label; color: Theme.text; font-size: 12px; }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ScheduleDialog inherits Rectangle {
+    background: #00000080;
+    TouchArea { clicked => { ScheduleState.open = false; } }
+    Glass {
+        width: min(440px, parent.width - 40px);
+        height: box.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        radius: 26px;
+        film: Theme.glass-strong;
+        opaque: true;
+        TouchArea { }
+        box := VerticalLayout {
+            padding: 20px;
+            spacing: 10px;
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout { alignment: center; ClockIcon { tint: Theme.text; width: 16px; height: 16px; } }
+                Text {
+                    text: ScheduleState.editing ? "Planı düzenle" : "Mesajı planla";
+                    color: Theme.text;
+                    font-size: 17px;
+                    font-weight: 600;
+                }
+            }
+            GlassField {
+                placeholder: "Mesaj";
+                text <=> ScheduleState.text;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Chip { label: "1 saat sonra"; clicked => { ScheduleState.preset("hour"); } }
+                Chip { label: "Bu akşam 20:00"; clicked => { ScheduleState.preset("evening"); } }
+                Chip { label: "Yarın 09:00"; clicked => { ScheduleState.preset("morning"); } }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                GlassField {
+                    horizontal-stretch: 3;
+                    placeholder: "Tarih (GG.AA.YYYY)";
+                    text <=> ScheduleState.date;
+                }
+                GlassField {
+                    horizontal-stretch: 2;
+                    placeholder: "Saat (SS:DD)";
+                    text <=> ScheduleState.time;
+                    accepted => { ScheduleState.save(); }
+                }
+            }
+            Text {
+                text: ScheduleState.error != "" ? ScheduleState.error
+                    : "Hafif açık ve bağlıyken gider. O saatte kapalıysa açtığında sana sorulur.";
+                color: ScheduleState.error != "" ? Theme.danger : Theme.faint;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                MenuRow {
+                    width: 90px;
+                    label: "Vazgeç";
+                    clicked => { ScheduleState.open = false; }
+                }
+                PrimaryButton {
+                    width: 130px;
+                    label: ScheduleState.editing ? "Kaydet" : "Planla";
+                    enabled: ScheduleState.text != "";
+                    clicked => { ScheduleState.save(); }
+                }
+            }
+        }
+    }
+}
+
+// Shown on start when plans came due while the app was closed: nothing
+// goes out without the user saying so.
+export component MissedDialog inherits Rectangle {
+    background: #00000080;
+    TouchArea { }
+    Glass {
+        width: min(460px, parent.width - 40px);
+        height: box.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        radius: 26px;
+        film: Theme.glass-strong;
+        opaque: true;
+        box := VerticalLayout {
+            padding: 20px;
+            spacing: 10px;
+            Text { text: "Kaçırılan planlı mesajlar"; color: Theme.text; font-size: 17px; font-weight: 600; }
+            Text {
+                text: "Hafif kapalıyken bunların zamanı geldi. Gönderilmedi; ne yapılsın?";
+                color: Theme.muted;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            for m in ScheduleState.missed: Rectangle {
+                border-radius: 14px;
+                background: #ffffff10;
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 2px;
+                    Text { text: m.chat + " · " + m.when; color: Theme.muted; font-size: 11px; }
+                    Text { text: m.text; color: Theme.text; font-size: 13px; overflow: elide; }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                MenuRow {
+                    width: 110px;
+                    label: "Hepsini sil";
+                    danger: true;
+                    clicked => { ScheduleState.drop-missed(); }
+                }
+                PrimaryButton {
+                    width: 140px;
+                    label: "Şimdi gönder";
+                    clicked => { ScheduleState.send-missed(); }
+                }
+            }
+        }
+    }
+}

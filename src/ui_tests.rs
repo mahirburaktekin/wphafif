@@ -915,3 +915,92 @@ fn logout_with_wipe_returns_to_login_without_chats() {
     t.refresh();
     assert_eq!(t.app.get_chats().row_count(), 0);
 }
+
+fn planned(t: &Ui) -> Vec<crate::db::Scheduled> {
+    t.s.db.lock().unwrap().as_ref().unwrap().scheduled(None).unwrap()
+}
+
+#[test]
+fn plan_a_message_edit_it_and_let_it_go() {
+    let t = setup("main");
+    let g = t.app.global::<crate::ScheduleState>();
+    t.app.set_draft("Doğum günün kutlu olsun!".into());
+    g.invoke_open_new();
+    assert!(g.get_open());
+    assert_eq!(g.get_text(), "Doğum günün kutlu olsun!");
+    // A time in the past is refused.
+    g.set_date("01.01.2020".into());
+    g.set_time("10:00".into());
+    g.invoke_save();
+    assert!(g.get_open());
+    assert_eq!(g.get_error(), "Gelecekte bir zaman seç");
+    g.invoke_preset("morning".into());
+    g.invoke_save();
+    assert!(!g.get_open());
+    assert_eq!(t.app.get_draft(), "");
+    assert_eq!(crate::schedule::planned_count(), 1);
+    let p = &planned(&t)[0];
+    assert_eq!((p.chat.as_str(), p.text.as_str()), (DM, "Doğum günün kutlu olsun!"));
+    assert_eq!(g.get_items().row_data(0).unwrap().when.split(' ').next(), Some("yarın"));
+
+    // Edit the text; then nothing goes out before its time.
+    g.invoke_action("edit".into(), p.id as i32);
+    assert!(g.get_editing());
+    g.set_text("İyi ki doğdun!".into());
+    g.invoke_save();
+    assert_eq!(planned(&t)[0].text, "İyi ki doğdun!");
+    let before = t.s.data.lock().unwrap().chats[DM].msgs.len();
+    crate::schedule::tick_now(&t.app, &t.s);
+    assert_eq!(t.s.data.lock().unwrap().chats[DM].msgs.len(), before);
+
+    // Once due, it is sent and leaves the plan.
+    let id = planned(&t)[0].id;
+    t.s.db.lock().unwrap().as_ref().unwrap().schedule_update(id, "İyi ki doğdun!", 1).unwrap();
+    crate::schedule::tick_now(&t.app, &t.s);
+    assert_eq!(t.s.data.lock().unwrap().chats[DM].msgs.last().unwrap().text, "İyi ki doğdun!");
+    assert!(planned(&t).is_empty());
+    t.refresh();
+    assert_eq!(crate::schedule::planned_count(), 0);
+}
+
+#[test]
+fn cancel_a_planned_message() {
+    let t = setup("main");
+    let g = t.app.global::<crate::ScheduleState>();
+    let id = t.s.db.lock().unwrap().as_ref().unwrap().schedule_add(DM, "belki", i64::MAX / 2).unwrap();
+    t.refresh();
+    assert_eq!(crate::schedule::planned_count(), 1);
+    g.invoke_action("cancel".into(), id as i32);
+    assert!(planned(&t).is_empty());
+    assert_eq!(crate::schedule::planned_count(), 0);
+}
+
+#[test]
+fn missed_plans_wait_for_the_user() {
+    let t = setup("main");
+    let g = t.app.global::<crate::ScheduleState>();
+    let db = || t.s.db.lock();
+    db().unwrap().as_ref().unwrap().schedule_add(DM, "kaçtı 1", 10).unwrap();
+    db().unwrap().as_ref().unwrap().schedule_add(GROUP, "kaçtı 2", 20).unwrap();
+    // As on start: they are found, but the timer leaves them alone.
+    crate::schedule::check_missed_now(&t.app, &t.s);
+    assert!(g.get_missed_open());
+    assert_eq!(g.get_missed().row_count(), 2);
+    assert_eq!(g.get_missed().row_data(1).unwrap().chat, "Halı saha");
+    let before = t.s.data.lock().unwrap().chats[DM].msgs.len();
+    crate::schedule::tick_now(&t.app, &t.s);
+    assert_eq!(t.s.data.lock().unwrap().chats[DM].msgs.len(), before);
+    assert_eq!(planned(&t).len(), 2);
+    // Sending them is the user's choice.
+    g.invoke_send_missed();
+    assert!(!g.get_missed_open());
+    assert!(planned(&t).is_empty());
+    assert_eq!(t.s.data.lock().unwrap().chats[DM].msgs.last().unwrap().text, "kaçtı 1");
+
+    // Dropping them sends nothing.
+    db().unwrap().as_ref().unwrap().schedule_add(DM, "kaçtı 3", 30).unwrap();
+    crate::schedule::check_missed_now(&t.app, &t.s);
+    g.invoke_drop_missed();
+    assert!(planned(&t).is_empty());
+    assert_ne!(t.s.data.lock().unwrap().chats[DM].msgs.last().unwrap().text, "kaçtı 3");
+}
