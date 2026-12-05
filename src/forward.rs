@@ -126,7 +126,9 @@ pub async fn send(s: Arc<Shared>, client: Arc<Client>, from: String, ids: Vec<St
     let msgs = originals(&s, &from, &ids);
     let mut skipped = 0;
     for chat in &to {
-        let Ok(jid) = chat.parse::<Jid>() else { continue };
+        if chat.parse::<Jid>().is_err() {
+            continue;
+        }
         for m in &msgs {
             let Some(message) = outgoing(m, stored(&s, &m.id).as_ref(), next_score(m)) else {
                 skipped += 1;
@@ -137,11 +139,9 @@ pub async fn send(s: Arc<Shared>, client: Arc<Client>, from: String, ids: Vec<St
             let now = chrono::Utc::now().timestamp();
             s.data.lock().unwrap().add_msg(chat, local_copy(m, &local, now, store::ACK_PENDING));
             s.changed();
-            let result = client
-                .send_message(jid.clone(), message.clone())
+            let result = crate::backend::send_to_chat(&s, &client, chat, message.clone())
                 .await
-                .map(|r| r.message_id.to_string())
-                .map_err(|e| e.to_string());
+                .map(|r| r.message_id.to_string());
             if let Ok(id) = &result {
                 let ogg = s.media_dir().join(format!("{}.ogg", media_stem(&local)));
                 if ogg.exists() {

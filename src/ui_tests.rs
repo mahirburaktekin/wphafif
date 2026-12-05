@@ -424,6 +424,29 @@ fn cards_show_link_place_and_contact() {
 }
 
 #[test]
+fn view_once_and_disappearing_messages() {
+    let t = setup("vanish");
+    let once = t.msg("v-once");
+    assert_eq!((once.media.as_str(), once.text.as_str(), once.has_thumb), ("view-once", "Tek seferlik fotoğraf", false));
+    assert!(t.app.get_messages().iter().all(|m| m.id != "v-gone"), "expired message is gone");
+    assert_eq!(t.app.get_current_chat().ephemeral, "7 gün");
+    assert!(!t.by_label("Süreli mesajlar: 7 gün").is_empty());
+    // Turning the timer off from the chat menu.
+    ui::chat_action(&t.app, &t.s, "ephemeral-0", DM);
+    t.refresh();
+    assert_eq!(t.app.get_current_chat().ephemeral, "");
+    ui::chat_action(&t.app, &t.s, "ephemeral-86400", DM);
+    t.refresh();
+    assert_eq!(t.app.get_current_chat().ephemeral, "24 saat");
+    // What we send now disappears after a day.
+    let now = chrono::Utc::now().timestamp();
+    let mut data = t.s.data.lock().unwrap();
+    data.add_msg(DM, store::Msg { id: "local-x".into(), from_me: true, ts: now, ack: store::ACK_PENDING, ..Default::default() });
+    let last = data.chats[DM].msgs.last().unwrap();
+    assert_eq!(last.expires, now + 86_400);
+}
+
+#[test]
 fn compose_bar_has_tools_and_title_bar_controls() {
     let t = setup("main");
     for label in ["Ekle", "Çıkartmalar", "Gönder", "Küçült", "Büyüt", "Kapat"] {

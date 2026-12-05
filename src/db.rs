@@ -414,6 +414,15 @@ impl Db {
         tx.commit()
     }
 
+    /// Deletes disappearing messages whose time is up, also those no longer
+    /// in memory. Returns how many went.
+    pub fn purge_expired(&mut self, now: i64) -> rusqlite::Result<usize> {
+        self.conn.execute(
+            "DELETE FROM messages WHERE json_extract(json, '$.expires') > 0 AND json_extract(json, '$.expires') <= ?1",
+            [now],
+        )
+    }
+
     /// Plans and writes `data` in one go (tests and the JSON import).
     pub fn save(&mut self, data: &mut Data) -> rusqlite::Result<()> {
         let plan = self.plan(data).map_err(sql_err)?;
@@ -571,6 +580,17 @@ impl crate::ui::Shared {
         }
     }
 
+    /// Drops disappearing messages whose time is up, in memory and on disk.
+    pub fn expire_messages(&self, now: i64) -> bool {
+        let changed = self.data.lock().unwrap().expire(now);
+        if let Some(db) = self.db.lock().unwrap().as_mut()
+            && let Err(e) = db.purge_expired(now)
+        {
+            log::warn!("removing expired messages failed: {e}");
+        }
+        changed
+    }
+
     /// Reads up to `limit` messages of `chat` older than `before_ts` (unix
     /// seconds) from disk and puts them into memory, so the chat shows them.
     /// Returns them, oldest first; empty when there is nothing older.
@@ -711,6 +731,19 @@ mod tests {
         assert_eq!(db.count("c").unwrap(), 0);
         let loaded = reopen(&mut db);
         assert!(loaded.chats.is_empty() && loaded.names.is_empty() && loaded.blocked.is_empty());
+    }
+
+    #[test]
+    fn expired_messages_are_purged_from_disk() {
+        let mut db = Db::memory().unwrap();
+        let mut d = Data::default();
+        d.add_msg("c", Msg { expires: 100, ..msg("soon", 1) });
+        d.add_msg("c", Msg { expires: 900, ..msg("later", 2) });
+        d.add_msg("c", msg("keep", 3));
+        db.save(&mut d).unwrap();
+        assert_eq!(db.purge_expired(500).unwrap(), 1);
+        let ids: Vec<String> = db.recent("c", i64::MAX, 10).unwrap().into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["later", "keep"]);
     }
 
     #[test]

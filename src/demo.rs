@@ -65,6 +65,19 @@ pub fn sample(data: &mut Data, now: i64, mode: &str) {
     for x in m {
         data.add_msg(DM, x);
     }
+    if mode == "vanish" {
+        let mut once = msg("v-once", false, "Ayşe", "📷 Tek seferlik fotoğraf", now - 50);
+        once.media = "view-once".into();
+        let mut mine = msg("v-mine", true, "", "🎥 Tek seferlik video", now - 40);
+        mine.media = "view-once".into();
+        let soon = Msg { expires: now + 3600, ..msg("v-soon", false, "Ayşe", "Bu mesaj 7 gün sonra kaybolacak", now - 30) };
+        let gone = Msg { expires: now - 5, ..msg("v-gone", false, "Ayşe", "Süresi dolmuş mesaj", now - 20) };
+        for x in [once, mine, soon, gone] {
+            data.add_msg(DM, x);
+        }
+        data.chat_mut(DM).ephemeral = 604_800;
+        data.expire(now);
+    }
     if mode == "cards" {
         let mut link = msg("k1", false, "Ayşe", "Şuna bak: https://github.com/mahirburaktekin/wphafif çok hafif bir istemci, bir de www.example.org var", now - 50);
         link.card = Some(Box::new(store::Card {
