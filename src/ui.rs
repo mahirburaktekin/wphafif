@@ -247,7 +247,63 @@ fn clear_compose(app: &AppWindow) {
     app.set_editing_id("".into());
 }
 
+/// Binds the settings page to the saved settings.
+fn install_settings(app: &AppWindow) {
+    use crate::Settings as Look;
+    let st = crate::settings::get();
+    let g = app.global::<Look>();
+    g.set_glass(st.glass);
+    g.set_blur(st.blur);
+    g.set_dim(st.dim);
+    g.set_accent(st.accent_color());
+    g.set_show_background(st.show_background);
+    g.set_notifications(st.notifications);
+    g.set_notify_preview(st.notify_preview);
+    let weak = app.as_weak();
+    g.on_changed(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let g = app.global::<Look>();
+        let c = g.get_accent();
+        crate::settings::update(|s| {
+            s.glass = g.get_glass();
+            s.blur = g.get_blur();
+            s.dim = g.get_dim();
+            s.accent = format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue());
+            s.show_background = g.get_show_background();
+            s.notifications = g.get_notifications();
+            s.notify_preview = g.get_notify_preview();
+        });
+    });
+    g.on_test_notification(crate::notify::test_notification);
+}
+
+/// Reads the page of messages before the oldest one on screen, keeping the
+/// view where it was.
+fn load_older(app: &AppWindow, s: &Arc<Shared>) {
+    let chat = app.get_current_chat_id().to_string();
+    if chat.is_empty() {
+        return;
+    }
+    let offset = app.invoke_bottom_offset();
+    if s.load_older(&chat, 200) == 0 {
+        return;
+    }
+    refresh(app, s);
+    app.set_show_jump(false);
+    app.invoke_keep_bottom_offset(offset);
+}
+
 pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
+    install_settings(app);
+    {
+        let s = shared.clone();
+        let weak = app.as_weak();
+        app.on_load_older(move || {
+            if let Some(app) = weak.upgrade() {
+                load_older(&app, &s);
+            }
+        });
+    }
     MODELS.with_borrow(|m| {
         app.set_chats(ModelRc::from(m.chats.clone()));
         app.set_pinned(ModelRc::from(m.pinned.clone()));
@@ -668,7 +724,7 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
             chat.msgs.len(),
             chat.msgs.last().map(|x| x.id.clone()).unwrap_or_default(),
         );
-        let msgs = message_items(&data, chat, now, |id| thumb_for(&mut m.thumbs, &media_dir, id));
+        let msgs = message_items(&data, chat, now, |msg| shown_media(&mut m.thumbs, &media_dir, msg));
         if !same_items(&m.messages, &msgs) {
             m.messages.set_vec(msgs);
         }
@@ -748,6 +804,38 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
             }
         });
     }
+}
+
+/// What a bubble shows for a message's media.
+#[derive(Clone, Default)]
+pub struct MediaShown {
+    pub picture: Option<Image>,
+    /// Height divided by width, 0 when unknown.
+    pub ratio: f32,
+    pub file_label: String,
+    pub file_info: String,
+    pub loading: bool,
+}
+
+/// The picture (720 px preview, else the small thumbnail), its shape and
+/// the file's name and size. Pictures are cached by path, so a preview that
+/// arrives later replaces the thumbnail.
+fn shown_media(cache: &mut HashMap<String, Image>, dir: &std::path::Path, m: &Msg) -> MediaShown {
+    let view = crate::media::media_view(dir, m);
+    let picture = view.picture.as_ref().and_then(|p| {
+        let key = p.to_string_lossy().to_string();
+        if let Some(img) = cache.get(&key) {
+            return Some(img.clone());
+        }
+        let img = Image::load_from_path(p).ok()?;
+        cache.insert(key, img.clone());
+        Some(img)
+    });
+    let ratio = match &picture {
+        Some(_) if view.ratio > 0.0 => 1.0 / view.ratio,
+        _ => 0.0,
+    };
+    MediaShown { picture, ratio, file_label: view.file_label, file_info: view.file_info, loading: view.loading }
 }
 
 fn thumb_for(cache: &mut HashMap<String, Image>, dir: &std::path::Path, id: &str) -> Option<Image> {
@@ -870,7 +958,7 @@ pub fn message_items(
     data: &Data,
     c: &Chat,
     now: i64,
-    mut thumb: impl FnMut(&str) -> Option<Image>,
+    mut media: impl FnMut(&Msg) -> MediaShown,
 ) -> Vec<MsgItem> {
     let group = c.is_group();
     let mut out = Vec::with_capacity(c.msgs.len());
@@ -889,9 +977,11 @@ pub fn message_items(
         let sender = data.sender_name(m);
         let show_sender = group && !m.from_me && prev_sender != Some(sender);
         prev_sender = Some(sender);
-        let image = if m.has_thumb && !m.deleted { thumb(&m.id) } else { None };
+        let shown = if m.deleted || m.media.is_empty() { MediaShown::default() } else { media(m) };
+        let image = shown.picture.clone();
         let quote = m.quote.as_ref().filter(|_| !m.deleted);
-        let (file_label, text) = media_text(&m.media, &m.text);
+        let (label, text) = media_text(&m.media, &m.text);
+        let file_label = if shown.file_label.is_empty() { label.to_string() } else { shown.file_label.clone() };
         out.push(MsgItem {
             id: m.id.clone().into(),
             text: text.into(),
@@ -910,14 +1000,11 @@ pub fn message_items(
             quote_text: quote.map(|q| q.text.clone()).unwrap_or_default().into(),
             media: m.media.clone().into(),
             has_thumb: image.is_some(),
-            ratio: image.as_ref().map_or(0.0, |i| {
-                let size = i.size();
-                size.height as f32 / size.width.max(1) as f32
-            }),
+            ratio: shown.ratio,
             thumb: image.unwrap_or_default(),
             file_label: file_label.into(),
-            file_info: SharedString::default(),
-            loading: false,
+            file_info: shown.file_info.clone().into(),
+            loading: shown.loading,
             can_edit: can_edit(m, now),
             voice: m.voice && !m.deleted,
             duration: crate::voice::clock(m.seconds).into(),
@@ -1174,7 +1261,7 @@ mod tests {
             };
             d.add_msg(g, m);
         }
-        let items = message_items(&d, &d.chats[g], base, |_| None);
+        let items = message_items(&d, &d.chats[g], base, |_| MediaShown::default());
         assert_eq!(items.len(), 3);
         assert!(items[0].show_sender && !items[1].show_sender && items[2].show_sender);
         assert!(!items[0].day_label.is_empty() && items[1].day_label.is_empty() && items[2].day_label.is_empty());
@@ -1186,11 +1273,11 @@ mod tests {
         let mut m = own("a", store::ACK_SENT, 0);
         m.quote = Some(Quote { id: "q".into(), sender: "Ali".into(), text: "eski".into() });
         d.add_msg("x@s.whatsapp.net", m);
-        let items = message_items(&d, &d.chats["x@s.whatsapp.net"], 0, |_| None);
+        let items = message_items(&d, &d.chats["x@s.whatsapp.net"], 0, |_| MediaShown::default());
         assert!(items[0].has_quote);
         assert_eq!(items[0].quote_text, "eski");
         d.revoke("x@s.whatsapp.net", "a");
-        let items = message_items(&d, &d.chats["x@s.whatsapp.net"], 0, |_| None);
+        let items = message_items(&d, &d.chats["x@s.whatsapp.net"], 0, |_| MediaShown::default());
         assert!(!items[0].has_quote && items[0].deleted);
     }
 

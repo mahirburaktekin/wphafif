@@ -49,8 +49,13 @@ fn main() -> Result<(), slint::PlatformError> {
         let weak = app.as_weak();
         window::watch(
             &app,
-            |_hovering| {
-                // Hook for a "drop to send" overlay.
+            {
+                let weak = app.as_weak();
+                move |hovering| {
+                    if let Some(app) = weak.upgrade() {
+                        app.set_drop_hover(hovering);
+                    }
+                }
             },
             move |path| {
                 let Some(app) = weak.upgrade() else { return };
