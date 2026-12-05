@@ -1152,3 +1152,100 @@ fn statuses_view_reply_post_and_delete() {
     g.invoke_delete_story(mine.id);
     assert_eq!(g.get_mine_count(), 1);
 }
+
+fn press(t: &Ui, key: impl Into<slint::SharedString>) {
+    let text = key.into();
+    t.app.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.clone() });
+    t.app.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
+}
+
+fn press_with(t: &Ui, modifier: slint::platform::Key, key: slint::platform::Key) {
+    let m: slint::SharedString = modifier.into();
+    t.app.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: m.clone() });
+    press(t, key);
+    t.app.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text: m });
+}
+
+#[test]
+fn shift_enter_adds_a_line_enter_sends() {
+    use slint::platform::Key;
+    let t = setup("main");
+    t.app.invoke_focus_input();
+    press(&t, "a");
+    press_with(&t, Key::Shift, Key::Return);
+    press(&t, "b");
+    assert_eq!(t.app.get_draft(), "a\nb");
+    press(&t, Key::Return);
+    t.refresh();
+    assert_eq!(t.texts().last().unwrap(), "a\nb");
+    assert_eq!(t.app.get_draft(), "");
+}
+
+#[test]
+fn arrows_pick_a_message_to_reply_to() {
+    use slint::platform::Key;
+    let t = setup("main");
+    t.app.invoke_focus_input();
+    let ids: Vec<String> = t.app.get_messages().iter().filter(|m| !m.deleted).map(|m| m.id.to_string()).collect();
+    let n = ids.len();
+    assert!(n >= 3);
+    // Up with an empty box picks the newest, again the one before it.
+    press(&t, Key::UpArrow);
+    assert_eq!(t.by_label("Seçili mesaj").len(), 1);
+    press(&t, Key::UpArrow);
+    press(&t, Key::DownArrow);
+    press(&t, Key::UpArrow);
+    press(&t, Key::Return);
+    let want = t.msg(&ids[n - 2]);
+    assert_eq!(t.app.get_reply_id(), want.id);
+    assert!(t.by_label("Seçili mesaj").is_empty());
+    assert_eq!(t.app.get_draft(), "");
+
+    // Esc lets go; Down past the newest too.
+    press_with(&t, Key::Shift, Key::UpArrow);
+    assert_eq!(t.by_label("Seçili mesaj").len(), 1);
+    press(&t, Key::Escape);
+    assert!(t.by_label("Seçili mesaj").is_empty());
+    press_with(&t, Key::Control, Key::UpArrow);
+    press(&t, Key::DownArrow);
+    assert!(t.by_label("Seçili mesaj").is_empty());
+
+    // While typing, plain arrows stay in the text; Shift+Up still picks.
+    press(&t, "x");
+    press(&t, Key::UpArrow);
+    assert!(t.by_label("Seçili mesaj").is_empty());
+    press_with(&t, Key::Shift, Key::UpArrow);
+    assert_eq!(t.by_label("Seçili mesaj").len(), 1);
+    // Typing lets go of it and goes into the box.
+    press(&t, "y");
+    assert!(t.by_label("Seçili mesaj").is_empty());
+    let d = t.app.get_draft();
+    assert!(d == "xy" || d == "yx", "{d}");
+}
+
+#[test]
+fn e_edits_a_picked_own_message() {
+    use slint::platform::Key;
+    let t = setup("main");
+    t.app.invoke_send_text(DM.into(), "yanlış yazdım".into());
+    t.refresh();
+    let id = t.app.get_messages().iter().last().unwrap().id.to_string();
+    t.app.invoke_focus_input();
+    press(&t, Key::UpArrow);
+    press(&t, "e");
+    assert_eq!(t.app.get_editing_id(), id.as_str());
+    assert_eq!(t.app.get_draft(), "yanlış yazdım");
+}
+
+#[test]
+fn msg_step_walks_messages() {
+    let t = setup("main");
+    let msgs = t.app.get_messages();
+    let ids: Vec<String> = msgs.iter().filter(|m| !m.deleted).map(|m| m.id.to_string()).collect();
+    let n = ids.len();
+    assert_eq!(ui::msg_step(&msgs, "", -1), ids[n - 1]);
+    assert_eq!(ui::msg_step(&msgs, "", 1), "");
+    assert_eq!(ui::msg_step(&msgs, &ids[n - 1], 1), "");
+    assert_eq!(ui::msg_step(&msgs, &ids[n - 1], -1), ids[n - 2]);
+    assert_eq!(ui::msg_step(&msgs, &ids[0], -1), ids[0]);
+}

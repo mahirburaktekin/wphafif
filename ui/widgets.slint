@@ -302,3 +302,64 @@ export component Splash inherits Rectangle {
         }
     }
 }
+
+// The message box: grows with its text up to `max-lines` lines, then
+// scrolls. Enter and Shift+Enter are decided by whoever holds it (see
+// ChatView); a plain TextInput key press of Return adds a new line.
+export component ComposeField inherits Rectangle {
+    in property <string> placeholder;
+    in-out property <string> text;
+    in property <int> max-lines: 6;
+    callback edited(string);
+    out property <bool> has-focus: input.has-focus;
+    property <length> line: 19px;
+    // Height the text wants, between one line and `max-lines` lines.
+    out property <length> wanted-height: clamp(input.preferred-height, root.line, root.line * root.max-lines);
+    height: wanted-height;
+    accessible-role: text-input;
+    accessible-value <=> text;
+    accessible-placeholder-text: placeholder;
+    accessible-action-set-value(v) => { text = v; edited(v); }
+
+    public function focus-text() {
+        input.focus();
+    }
+
+    if root.text == "": Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.placeholder;
+        color: Theme.faint;
+        font-size: 14px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    flick := Flickable {
+        width: parent.width;
+        height: parent.height;
+        content-width: self.width;
+        content-height: max(self.height, input.preferred-height);
+        input := TextInput {
+            width: flick.width;
+            height: flick.content-height;
+            text <=> root.text;
+            color: Theme.text;
+            font-size: 14px;
+            vertical-alignment: center;
+            single-line: false;
+            wrap: word-wrap;
+            selection-background-color: Theme.accent.with-alpha(0.5);
+            selection-foreground-color: white;
+            accessible-role: none;
+            edited => { root.edited(self.text); }
+            // Keep the caret in view once the text scrolls.
+            cursor-position-changed(p) => {
+                if p.y + flick.content-y < 0 {
+                    flick.content-y = -p.y;
+                } else if p.y + root.line + flick.content-y > flick.height {
+                    flick.content-y = flick.height - p.y - root.line;
+                }
+            }
+        }
+    }
+}
