@@ -1,0 +1,72 @@
+// Data passed from Rust to the UI.
+
+export enum View { connecting, login, main }
+
+export enum MsgStatus { sent, pending, failed }
+
+// What a message carries besides text.
+export enum MediaKind { none, image, video, gif, audio, voice, document, sticker }
+
+// remote: on WhatsApp's servers; ready: on disk.
+export enum MediaState { remote, loading, ready, failed }
+
+// chat: an ordinary chat; community: a header that folds open;
+// member: a group listed under its open community.
+export enum RowKind { chat, community, member }
+
+// Which chats the list shows; picked in the side rail.
+export enum ListFilter { all, unread, groups, archived }
+
+// Changes to a chat that are sent to WhatsApp. `mute` is for good;
+// `mute-8h` and `mute-week` end by themselves.
+export enum ChatAction {
+    archive, unarchive, pin, unpin,
+    mute, mute-8h, mute-week, unmute,
+    mark-read, mark-unread,
+}
+
+export struct ChatItem {
+    id: string,
+    name: string,
+    preview: string,
+    time: string,
+    unread: int,
+    initial: string,
+    tint: color,
+    avatar: image,
+    has-avatar: bool,
+    kind: RowKind,
+    expanded: bool,
+    muted: bool,
+    pinned: bool,
+    archived: bool,
+    // Phone number of a 1:1 chat, else empty.
+    phone: string,
+}
+
+export struct MsgItem {
+    id: string,
+    text: string,
+    time: string,
+    mine: bool,
+    sender: string,
+    show-sender: bool,
+    day-label: string,
+    // Full date and time, for the message menu.
+    stamp: string,
+    // Only used for own messages.
+    status: MsgStatus,
+    media: MediaKind,
+    media-state: MediaState,
+    // Photo, video frame or sticker to show; a blurred one until downloaded.
+    picture: image,
+    has-picture: bool,
+    // Height divided by width, for the picture's frame.
+    ratio: float,
+    // Documents: the file name. Audio: "Sesli mesaj".
+    file-label: string,
+    // "PDF · 1,2 MB", or a duration like "0:42".
+    file-info: string,
+    // A sticker that plays a sound.
+    sound: bool,
+}

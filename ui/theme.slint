@@ -1,0 +1,65 @@
+// Colours and sizes. The look is "liquid glass": panels float over a photo
+// and show a blurred, lightened copy of it through tinted glass.
+
+// Appearance the user can change in the settings panel. Rust loads and
+// saves these; `changed` fires after every edit.
+export global Settings {
+    // How much the glass film lightens what is behind a panel, 0..1.
+    in-out property <float> glass: 0.45;
+    // How blurred the background behind panels is, 0 (sharp) ..1.
+    in-out property <float> blur: 0.45;
+    // Darkening of the background photo, 0..1.
+    in-out property <float> dim: 0.15;
+    in-out property <color> accent: #6e9bff;
+    in-out property <bool> show-background: true;
+    in-out property <bool> notifications: true;
+    in-out property <bool> notify-preview: true;
+    callback changed();
+    callback test-notification();
+}
+
+export global Theme {
+    // Text on glass.
+    out property <color> text: #ffffff;
+    out property <color> muted: #ffffffa8;
+    out property <color> faint: #ffffff6b;
+
+    out property <color> accent: Settings.accent;
+    out property <color> online: #4fd19b;
+    out property <color> warn: #f0b35a;
+    out property <color> danger: #ff8a92;
+
+    // Glass panels: a light film over the blurred backdrop, and a rim that
+    // catches light at the top and bottom edges.
+    property <float> g: Settings.glass;
+    out property <brush> glass: @linear-gradient(165deg, Colors.white.with-alpha(0.34 * g) 0%, Colors.white.with-alpha(0.14 * g) 55%, Colors.white.with-alpha(0.22 * g) 100%);
+    out property <brush> glass-strong: @linear-gradient(165deg, Colors.white.with-alpha(0.10 + 0.36 * g) 0%, Colors.white.with-alpha(0.06 + 0.2 * g) 60%, Colors.white.with-alpha(0.08 + 0.26 * g) 100%);
+    // Dark film under the light one, so text stays readable when the
+    // background shows through sharply.
+    out property <color> glass-shade: Colors.black.with-alpha(0.12 * (1 - Settings.blur));
+    out property <brush> rim: @linear-gradient(180deg, #ffffff73 0%, #ffffff17 40%, #ffffff0f 70%, #ffffff40 100%);
+    out property <color> shadow: #00000070;
+
+    // Rows and fields on a panel.
+    out property <color> hover: #ffffff14;
+    out property <color> selected: #ffffff2e;
+    out property <color> line: #ffffff1f;
+    out property <color> field: #0000002e;
+
+    out property <brush> bubble-in: #ffffff24;
+    out property <brush> bubble-out: @linear-gradient(135deg, Settings.accent.with-alpha(0.85) 0%, Settings.accent.darker(25%).with-alpha(0.8) 100%);
+    // Time and status marks inside own bubbles.
+    out property <color> bubble-out-meta: #ffffffb8;
+
+    out property <length> radius: 18px;
+    out property <length> panel-radius: 30px;
+    out property <length> bar-height: 68px;
+    out property <length> gap: 16px;
+}
+
+// Window size, so every glass panel can line its blurred copy of the
+// background up with the real one behind it. Set by the window.
+export global Backdrop {
+    in-out property <length> width: 1180px;
+    in-out property <length> height: 760px;
+}

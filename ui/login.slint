@@ -1,0 +1,110 @@
+import { Theme } from "theme.slint";
+import { Glass, GlassField, PrimaryButton } from "widgets.slint";
+
+component Step inherits Text {
+    color: Theme.text;
+    font-size: 14px;
+}
+
+export component LoginView inherits Rectangle {
+    in property <image> qr;
+    in property <bool> has-qr;
+    in property <string> pair-code;
+    in property <string> status;
+    in-out property <string> phone;
+    callback request-pair-code(string);
+
+    HorizontalLayout {
+        alignment: center;
+        VerticalLayout {
+            alignment: center;
+            Glass {
+                width: 780px;
+                height: 520px;
+
+                HorizontalLayout {
+                    padding: 36px;
+                    spacing: 40px;
+
+                    VerticalLayout {
+                        spacing: 14px;
+                        alignment: start;
+                        HorizontalLayout {
+                            spacing: 12px;
+                            alignment: start;
+                            Image { width: 44px; height: 44px; source: @image-url("assets/logo-mark.svg"); }
+                            Text { text: "Hafif"; font-size: 34px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                        }
+                        Text {
+                            text: "Telefonunu bu bilgisayara bağla.";
+                            font-size: 15px;
+                            color: Theme.muted;
+                        }
+                        Rectangle { height: 8px; }
+                        Step { text: "1. Telefonunda WhatsApp'ı aç"; }
+                        Step { text: "2. Ayarlar > Bağlı cihazlar > Cihaz bağla"; }
+                        Step { text: "3. QR kodu okut ya da numarayla bağlan"; }
+                        Rectangle { height: 16px; }
+                        Text { text: "Numarayla bağlan"; color: Theme.muted; font-size: 13px; }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            GlassField {
+                                placeholder: "905xxxxxxxxx";
+                                text <=> root.phone;
+                                accepted(t) => { root.request-pair-code(t); }
+                            }
+                            PrimaryButton {
+                                width: 110px;
+                                label: "Kod al";
+                                enabled: root.phone != "";
+                                clicked => { root.request-pair-code(root.phone); }
+                            }
+                        }
+                        if root.pair-code != "": Rectangle {
+                            height: 64px;
+                            border-radius: 16px;
+                            background: #ffffff1f;
+                            border-width: 1px;
+                            border-color: #ffffff2e;
+                            Text {
+                                text: root.pair-code;
+                                font-size: 30px;
+                                font-weight: 700;
+                                letter-spacing: 6px;
+                                color: Theme.text;
+                            }
+                        }
+                        Text {
+                            text: root.status;
+                            color: Theme.muted;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 280px;
+                            height: 280px;
+                            border-radius: 22px;
+                            background: white;
+                            drop-shadow-blur: 24px;
+                            drop-shadow-color: #00000066;
+                            if root.has-qr: Image {
+                                width: 250px;
+                                height: 250px;
+                                source: root.qr;
+                                image-rendering: pixelated;
+                            }
+                            if !root.has-qr: Text {
+                                text: "QR hazırlanıyor…";
+                                color: #555;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

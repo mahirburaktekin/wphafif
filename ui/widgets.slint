@@ -1,0 +1,283 @@
+// Small building blocks shared by the views.
+
+import { Theme, Backdrop, Settings } from "theme.slint";
+
+// A pane of frosted glass. Slint has no backdrop blur, so the pane shows a
+// pre-blurred copy of the window background, positioned to match what is
+// behind it, under a light gradient film and a bright rim.
+export component Glass inherits Rectangle {
+    in property <length> radius: Theme.panel-radius;
+    in property <brush> film: Theme.glass;
+    in property <bool> frosted: true;
+    in property <bool> lifted: true;
+    // Hides what scrolls behind it: the blurred photo at full strength over
+    // a dark base, instead of a see-through film.
+    in property <bool> opaque;
+    border-radius: radius;
+    drop-shadow-blur: lifted ? 36px : 0px;
+    drop-shadow-offset-y: lifted ? 14px : 0px;
+    drop-shadow-color: lifted ? Theme.shadow : transparent;
+    // Nearly clear: the sharp background shows through as blur goes down.
+    background: frosted ? #0d1a3d08 : transparent;
+
+    Rectangle {
+        border-radius: root.radius;
+        clip: true;
+        if root.opaque: Rectangle { background: #0b1433; }
+        if root.frosted: Rectangle { background: Theme.glass-shade; }
+        if root.frosted && Settings.show-background: Image {
+            opacity: root.opaque ? 0.85 : Settings.blur;
+            x: -root.absolute-position.x;
+            y: -root.absolute-position.y;
+            width: Backdrop.width;
+            height: Backdrop.height;
+            source: @image-url("assets/background-blur.jpg");
+            image-fit: cover;
+        }
+        Rectangle { background: root.film; }
+    }
+    Rectangle {
+        border-radius: root.radius;
+        border-width: 1px;
+        border-color: Theme.rim;
+    }
+    @children
+}
+
+// Profile picture, or the first letter on a colour when there is none.
+// Communities get a rounded square, like in WhatsApp.
+export component Avatar inherits Rectangle {
+    in property <string> initial;
+    in property <color> tint;
+    in property <image> picture;
+    in property <bool> has-picture;
+    in property <bool> square;
+    in property <length> size: 44px;
+    width: size;
+    height: size;
+    border-radius: square ? size * 0.26 : size / 2;
+    background: @linear-gradient(160deg, tint.brighter(25%) 0%, tint.darker(10%) 100%);
+    clip: true;
+    if !root.has-picture: Text {
+        text: initial;
+        color: white;
+        font-size: size * 0.42;
+        font-weight: 600;
+    }
+    if root.has-picture: Image {
+        width: root.size;
+        height: root.size;
+        source: root.picture;
+        image-fit: cover;
+    }
+    Rectangle {
+        border-radius: root.border-radius;
+        border-width: 1px;
+        border-color: #ffffff38;
+    }
+}
+
+// Text box in a glass pill, with a placeholder and an optional search icon.
+// `bare` drops the pill, for use inside another glass shape.
+export component GlassField inherits Rectangle {
+    in property <string> placeholder;
+    in-out property <string> text;
+    in property <bool> search-icon;
+    in property <bool> bare;
+    callback accepted(string);
+    callback edited(string);
+    height: 40px;
+    border-radius: self.height / 2;
+    background: bare ? transparent : Theme.field;
+    border-width: bare ? 0px : 1px;
+    border-color: input.has-focus ? #ffffff66 : #ffffff1f;
+    animate border-color { duration: 150ms; }
+
+    public function focus-text() {
+        input.focus();
+    }
+
+    HorizontalLayout {
+        padding-left: root.bare ? 4px : 14px;
+        padding-right: 14px;
+        spacing: 8px;
+        if root.search-icon: VerticalLayout {
+            alignment: center;
+            Path {
+                width: 15px;
+                height: 15px;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                commands: "M 7 2 A 5 5 0 1 0 7 12 A 5 5 0 1 0 7 2 M 10.6 10.6 L 14.5 14.5";
+                stroke: Theme.faint;
+                stroke-width: 1.6px;
+            }
+        }
+        Rectangle {
+            if root.text == "": Text {
+                width: parent.width;
+                height: parent.height;
+                text: root.placeholder;
+                color: Theme.faint;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            input := TextInput {
+                width: parent.width;
+                height: parent.height;
+                text <=> root.text;
+                color: Theme.text;
+                font-size: 14px;
+                vertical-alignment: center;
+                single-line: true;
+                selection-background-color: Theme.accent.with-alpha(0.5);
+                selection-foreground-color: white;
+                accepted => { root.accepted(self.text); }
+                edited => { root.edited(self.text); }
+            }
+        }
+    }
+}
+
+export component PrimaryButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 40px;
+    border-radius: 20px;
+    background: !enabled ? #ffffff1a : ta.pressed ? Theme.accent.darker(15%) : ta.has-hover ? Theme.accent.brighter(10%) : Theme.accent;
+    drop-shadow-blur: enabled ? 16px : 0px;
+    drop-shadow-color: Theme.accent.with-alpha(0.4);
+    animate background { duration: 120ms; }
+    Text {
+        text: label;
+        color: root.enabled ? white : Theme.faint;
+        font-weight: 600;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SendButton inherits Rectangle {
+    in property <bool> enabled;
+    callback clicked;
+    width: 40px;
+    height: 40px;
+    border-radius: 20px;
+    background: !enabled ? #ffffff1a : ta.pressed ? Theme.accent.darker(15%) : ta.has-hover ? Theme.accent.brighter(10%) : Theme.accent;
+    drop-shadow-blur: enabled ? 18px : 0px;
+    drop-shadow-color: Theme.accent.with-alpha(0.5);
+    animate background { duration: 120ms; }
+    Path {
+        width: 16px;
+        height: 16px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: "M 8 14 L 8 2 M 3 7 L 8 2 L 13 7";
+        stroke: root.enabled ? white : Theme.faint;
+        stroke-width: 2px;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Round glass button with a down arrow and a dot: "jump to newest".
+export component JumpButton inherits Glass {
+    callback clicked;
+    width: 44px;
+    height: 44px;
+    radius: 22px;
+    film: ta.has-hover ? Theme.glass-strong : Theme.glass;
+    Path {
+        width: 14px;
+        height: 14px;
+        viewbox-width: 14;
+        viewbox-height: 14;
+        commands: "M 7 2 L 7 12 M 2.5 7.5 L 7 12 L 11.5 7.5";
+        stroke: Theme.text;
+        stroke-width: 1.8px;
+    }
+    Rectangle {
+        x: parent.width - 11px;
+        y: 1px;
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        background: Theme.accent;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Short message in a glass pill, like "Kopyalandı".
+export component Toast inherits Glass {
+    in property <string> text;
+    width: label.preferred-width + 32px;
+    height: 36px;
+    radius: 18px;
+    film: Theme.glass-strong;
+    label := Text {
+        text: root.text;
+        color: Theme.text;
+        font-size: 13px;
+    }
+}
+
+// Crossed-out bell, shown next to muted chats.
+export component MutedIcon inherits Path {
+    width: 13px;
+    height: 13px;
+    viewbox-width: 16;
+    viewbox-height: 16;
+    commands: "M 4 11 L 4 7 C 4 4.8 5.8 3 8 3 C 10.2 3 12 4.8 12 7 L 12 11 L 13.5 12.5 L 2.5 12.5 Z M 6.5 14 L 9.5 14 M 2 2 L 14 14";
+    stroke-width: 1.4px;
+}
+
+// Small arrow that turns when a community opens.
+export component Chevron inherits Path {
+    in property <bool> open;
+    width: 12px;
+    height: 12px;
+    viewbox-width: 12;
+    viewbox-height: 12;
+    commands: open ? "M 2 4 L 6 8 L 10 4" : "M 4 2 L 8 6 L 4 10";
+    stroke-width: 1.6px;
+}
+
+// Title and a line under it on a glass card in the middle of the window.
+export component Splash inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <length> title-size: 34px;
+    in property <int> title-weight: 700;
+    // The app's mark above the title.
+    in property <bool> logo;
+    HorizontalLayout {
+        alignment: center;
+        VerticalLayout {
+            alignment: center;
+            Glass {
+                width: max(360px, texts.preferred-width + 80px);
+                height: texts.preferred-height + 64px;
+                texts := VerticalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    if root.logo: HorizontalLayout {
+                        alignment: center;
+                        Image { width: 64px; height: 64px; source: @image-url("assets/logo-mark.svg"); }
+                    }
+                    Text { text: root.title; font-size: root.title-size; font-weight: root.title-weight; color: Theme.text; horizontal-alignment: center; }
+                    Text { text: root.subtitle; color: Theme.muted; horizontal-alignment: center; }
+                }
+            }
+        }
+    }
+}

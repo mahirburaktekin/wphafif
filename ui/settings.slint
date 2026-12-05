@@ -1,0 +1,208 @@
+// Appearance settings, shown over the main view.
+
+import { Slider, Switch } from "std-widgets.slint";
+import { Theme, Settings } from "theme.slint";
+import { Glass } from "widgets.slint";
+
+component SliderRow inherits VerticalLayout {
+    in property <string> label;
+    in property <string> hint;
+    in-out property <float> value;
+    in property <float> maximum: 1;
+    spacing: 4px;
+    HorizontalLayout {
+        Text { text: root.label; color: Theme.text; font-size: 14px; horizontal-stretch: 1; }
+        Text { text: round(root.value / root.maximum * 100) + "%"; color: Theme.muted; font-size: 13px; }
+    }
+    Slider {
+        minimum: 0;
+        maximum: root.maximum;
+        value <=> root.value;
+        changed => { Settings.changed(); }
+    }
+    Text { text: root.hint; color: Theme.faint; font-size: 11px; wrap: word-wrap; }
+}
+
+component Swatch inherits Rectangle {
+    in property <color> swatch;
+    callback clicked;
+    property <bool> chosen: Settings.accent == root.swatch;
+    width: 34px;
+    height: 34px;
+    border-radius: 17px;
+    background: swatch;
+    border-width: chosen ? 3px : 1px;
+    border-color: chosen ? white : #ffffff40;
+    drop-shadow-blur: chosen ? 12px : 0px;
+    drop-shadow-color: swatch.with-alpha(0.6);
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            Settings.accent = root.swatch;
+            Settings.changed();
+        }
+    }
+}
+
+export component SettingsPanel inherits Rectangle {
+    callback close();
+
+    // Dark veil; clicking it closes the panel.
+    Rectangle {
+        background: #00000040;
+        TouchArea { clicked => { root.close(); } }
+    }
+
+    HorizontalLayout {
+        alignment: center;
+        VerticalLayout {
+            alignment: center;
+            Glass {
+                width: 460px;
+                height: content.preferred-height;
+                // Nearly opaque, so the chat behind does not show through.
+                film: @linear-gradient(165deg, #2a3c74f2 0%, #131d44f2 100%);
+                // Swallows clicks so they do not reach the veil.
+                TouchArea { }
+                content := VerticalLayout {
+                    padding: 26px;
+                    spacing: 14px;
+                    HorizontalLayout {
+                        Text { text: "Ayarlar"; color: Theme.text; font-size: 24px; font-weight: 700; horizontal-stretch: 1; }
+                        Rectangle {
+                            width: 34px;
+                            height: 34px;
+                            border-radius: 17px;
+                            background: x-ta.has-hover ? #ffffff2e : #ffffff17;
+                            Path {
+                                width: 12px;
+                                height: 12px;
+                                viewbox-width: 12;
+                                viewbox-height: 12;
+                                commands: "M 1 1 L 11 11 M 11 1 L 1 11";
+                                stroke: Theme.text;
+                                stroke-width: 1.8px;
+                            }
+                            x-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.close(); }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        Text {
+                            text: "Arka plan resmi";
+                            color: Theme.text;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        Switch {
+                            checked <=> Settings.show-background;
+                            toggled => { Settings.changed(); }
+                        }
+                    }
+
+                    SliderRow {
+                        label: "Bulanıklık";
+                        hint: "Düşükte panellerin arkasındaki resim net görünür.";
+                        value <=> Settings.blur;
+                    }
+                    SliderRow {
+                        label: "Cam yoğunluğu";
+                        hint: "Panellerin ne kadar parlak ve buzlu olduğu.";
+                        value <=> Settings.glass;
+                    }
+                    SliderRow {
+                        label: "Arka plan karartma";
+                        hint: "Resmi koyulaştırır, yazılar daha rahat okunur.";
+                        value <=> Settings.dim;
+                    }
+
+                    VerticalLayout {
+                        spacing: 10px;
+                        Text { text: "Vurgu rengi"; color: Theme.text; font-size: 14px; }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            alignment: start;
+                            Swatch { swatch: #6e9bff; }
+                            Swatch { swatch: #a78bfa; }
+                            Swatch { swatch: #f28bb6; }
+                            Swatch { swatch: #f0a35a; }
+                            Swatch { swatch: #4fd19b; }
+                            Swatch { swatch: #5ccfe6; }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.line; }
+                    Text { text: "Bildirimler"; color: Theme.text; font-size: 18px; font-weight: 700; }
+                    HorizontalLayout {
+                        Text {
+                            text: "Yeni mesajlarda bildirim göster";
+                            color: Theme.text;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        Switch {
+                            checked <=> Settings.notifications;
+                            toggled => { Settings.changed(); }
+                        }
+                    }
+                    HorizontalLayout {
+                        Text {
+                            text: "Mesajın içeriğini göster";
+                            color: Settings.notifications ? Theme.text : Theme.faint;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        Switch {
+                            enabled: Settings.notifications;
+                            checked <=> Settings.notify-preview;
+                            toggled => { Settings.changed(); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Rectangle {
+                            width: test.preferred-width + 28px;
+                            height: 34px;
+                            border-radius: 17px;
+                            background: t-ta.has-hover ? #ffffff2e : #ffffff17;
+                            border-width: 1px;
+                            border-color: #ffffff26;
+                            test := Text { text: "Deneme bildirimi"; color: Theme.text; font-size: 13px; }
+                            t-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { Settings.test-notification(); }
+                            }
+                        }
+                        Rectangle {
+                            width: reset.preferred-width + 28px;
+                            height: 34px;
+                            border-radius: 17px;
+                            background: r-ta.has-hover ? #ffffff2e : #ffffff17;
+                            border-width: 1px;
+                            border-color: #ffffff26;
+                            reset := Text { text: "Varsayılana dön"; color: Theme.text; font-size: 13px; }
+                            r-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    Settings.glass = 0.45;
+                                    Settings.blur = 0.45;
+                                    Settings.dim = 0.15;
+                                    Settings.accent = #6e9bff;
+                                    Settings.show-background = true;
+                                    Settings.changed();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

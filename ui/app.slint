@@ -1,513 +1,57 @@
-import { LineEdit, ScrollView, ListView } from "std-widgets.slint";
+// Main window. The views live in their own files:
+//   theme.slint      colours and sizes
+//   types.slint      data passed in from Rust
+//   widgets.slint    glass panes and small shared pieces
+//   nav.slint        rail on the left that filters the list
+//   settings.slint   appearance settings
+//   titlebar.slint   our own title bar and resize edges
+//   login.slint      QR / pair code screen
+//   chat-list.slint  chats panel on the right
+//   chat-view.slint  open chat with messages and the input capsule
+//
+// Layout: [rail] [open chat] [chats], floating over a photo.
 
-export struct ChatItem {
-    id: string,
-    name: string,
-    preview: string,
-    time: string,
-    unread: int,
-    initial: string,
-    tint: color,
-}
+import { Theme, Backdrop, Settings } from "theme.slint";
+import { ChatAction, ChatItem, ListFilter, MsgItem, View } from "types.slint";
+import { Glass, Splash } from "widgets.slint";
+import { NavRail } from "nav.slint";
+import { LoginView } from "login.slint";
+import { ChatsPanel } from "chat-list.slint";
+import { ChatView } from "chat-view.slint";
+import { SettingsPanel } from "settings.slint";
+import { TitleBar, ResizeEdges } from "titlebar.slint";
 
-export struct MsgItem {
-    text: string,
-    time: string,
-    mine: bool,
-    sender: string,
-    show-sender: bool,
-    day-label: string,
-    // "" (sent), "pending" or "failed"; only used for own messages
-    status: string,
-}
-
-global Theme {
-    out property <color> bg: #0e1116;
-    out property <color> sidebar: #141821;
-    out property <color> panel: #10141b;
-    out property <color> hover: #1b212c;
-    out property <color> selected: #222a38;
-    out property <color> line: #232a36;
-    out property <color> text: #e8ecf3;
-    out property <color> muted: #8a94a6;
-    out property <color> accent: #5b8cff;
-    out property <color> online: #3fb68b;
-    out property <color> warn: #e39b3b;
-    out property <color> danger: #ef6b73;
-    out property <color> bubble-in: #1c2230;
-    out property <color> bubble-out: #2a4378;
-    out property <length> radius: 14px;
-}
-
-component Avatar inherits Rectangle {
-    in property <string> initial;
-    in property <color> tint;
-    in property <length> size: 44px;
-    width: size;
-    height: size;
-    border-radius: size / 2;
-    background: tint;
-    Text {
-        text: initial;
-        color: white;
-        font-size: size * 0.42;
-        font-weight: 600;
-    }
-}
-
-component PrimaryButton inherits Rectangle {
-    in property <string> label;
-    in property <bool> enabled: true;
-    callback clicked;
-    height: 40px;
-    border-radius: 10px;
-    background: !enabled ? Theme.line : ta.pressed ? Theme.accent.darker(20%) : ta.has-hover ? Theme.accent.brighter(10%) : Theme.accent;
-    animate background { duration: 120ms; }
-    Text {
-        text: label;
-        color: white;
-        font-weight: 600;
-    }
-    ta := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-component LoginView inherits Rectangle {
-    in property <image> qr;
-    in property <bool> has-qr;
-    in property <string> pair-code;
-    in property <string> status;
-    in-out property <string> phone;
-    callback request-pair-code(string);
-    background: Theme.bg;
-
-    HorizontalLayout {
-        alignment: center;
-        VerticalLayout {
-            alignment: center;
-            Rectangle {
-                width: 760px;
-                height: 520px;
-                background: Theme.sidebar;
-                border-radius: 20px;
-                drop-shadow-blur: 30px;
-                drop-shadow-color: #00000080;
-
-                HorizontalLayout {
-                    padding: 36px;
-                    spacing: 40px;
-
-                    VerticalLayout {
-                        spacing: 14px;
-                        alignment: start;
-                        Text { text: "Hafif"; font-size: 34px; font-weight: 700; color: Theme.text; }
-                        Text {
-                            text: "Telefonunu bu bilgisayara bağla.";
-                            font-size: 15px;
-                            color: Theme.muted;
-                        }
-                        Rectangle { height: 8px; }
-                        Text { text: "1. Telefonunda WhatsApp'ı aç"; color: Theme.text; font-size: 14px; }
-                        Text { text: "2. Ayarlar > Bağlı cihazlar > Cihaz bağla"; color: Theme.text; font-size: 14px; }
-                        Text { text: "3. QR kodu okut ya da numarayla bağlan"; color: Theme.text; font-size: 14px; }
-                        Rectangle { height: 16px; }
-                        Text { text: "Numarayla bağlan"; color: Theme.muted; font-size: 13px; }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            phone-edit := LineEdit {
-                                placeholder-text: "905xxxxxxxxx";
-                                text <=> root.phone;
-                                accepted => { root.request-pair-code(self.text); }
-                            }
-                            PrimaryButton {
-                                width: 110px;
-                                label: "Kod al";
-                                enabled: root.phone != "";
-                                clicked => { root.request-pair-code(root.phone); }
-                            }
-                        }
-                        if root.pair-code != "": Rectangle {
-                            height: 64px;
-                            border-radius: 12px;
-                            background: Theme.selected;
-                            Text {
-                                text: root.pair-code;
-                                font-size: 30px;
-                                font-weight: 700;
-                                letter-spacing: 6px;
-                                color: Theme.text;
-                            }
-                        }
-                        Text {
-                            text: root.status;
-                            color: Theme.muted;
-                            font-size: 12px;
-                            wrap: word-wrap;
-                        }
-                    }
-
-                    VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            width: 280px;
-                            height: 280px;
-                            border-radius: 16px;
-                            background: white;
-                            if root.has-qr: Image {
-                                width: 250px;
-                                height: 250px;
-                                source: root.qr;
-                                image-rendering: pixelated;
-                            }
-                            if !root.has-qr: Text {
-                                text: "QR hazırlanıyor…";
-                                color: #555;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-component ChatRow inherits Rectangle {
-    in property <ChatItem> chat;
-    in property <bool> active;
-    callback clicked;
-    height: 72px;
-    background: active ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
-    animate background { duration: 100ms; }
-
-    HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 14px;
-        spacing: 12px;
-        VerticalLayout {
-            alignment: center;
-            Avatar { initial: chat.initial; tint: chat.tint; }
-        }
-        VerticalLayout {
-            alignment: center;
-            spacing: 4px;
-            HorizontalLayout {
-                spacing: 8px;
-                Text {
-                    text: chat.name;
-                    color: Theme.text;
-                    font-size: 15px;
-                    font-weight: 600;
-                    overflow: elide;
-                    horizontal-stretch: 1;
-                }
-                Text {
-                    text: chat.time;
-                    color: chat.unread > 0 ? Theme.accent : Theme.muted;
-                    font-size: 12px;
-                }
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                Text {
-                    text: chat.preview;
-                    color: Theme.muted;
-                    font-size: 13px;
-                    overflow: elide;
-                    horizontal-stretch: 1;
-                }
-                if chat.unread > 0: Rectangle {
-                    width: max(20px, badge.preferred-width + 12px);
-                    height: 20px;
-                    border-radius: 10px;
-                    background: Theme.accent;
-                    badge := Text {
-                        text: chat.unread;
-                        color: white;
-                        font-size: 11px;
-                        font-weight: 700;
-                    }
-                }
-            }
-        }
-    }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-component Bubble inherits HorizontalLayout {
-    in property <MsgItem> msg;
-    in property <length> max-bubble-width;
-    callback copy(string);
-    alignment: msg.mine ? LayoutAlignment.end : LayoutAlignment.start;
-    padding-left: 18px;
-    padding-right: 18px;
-
-    Rectangle {
-        max-width: root.max-bubble-width;
-        background: (msg.mine ? Theme.bubble-out : Theme.bubble-in).brighter(touch.has-hover ? 6% : 0%);
-        border-radius: Theme.radius;
-        touch := TouchArea {
-            double-clicked => { root.copy(msg.text); }
-        }
-        VerticalLayout {
-            padding-left: 12px;
-            padding-right: 12px;
-            padding-top: 7px;
-            padding-bottom: 6px;
-            spacing: 2px;
-            if msg.show-sender: Text {
-                text: msg.sender;
-                color: Theme.accent.brighter(30%);
-                font-size: 12px;
-                font-weight: 600;
-            }
-            Text {
-                text: msg.text;
-                color: Theme.text;
-                font-size: 14px;
-                wrap: word-wrap;
-            }
-            HorizontalLayout {
-                alignment: end;
-                spacing: 4px;
-                if msg.status == "failed": Text {
-                    text: "Gönderilemedi";
-                    color: Theme.danger;
-                    font-size: 10px;
-                    vertical-alignment: center;
-                }
-                Text {
-                    text: msg.time;
-                    color: msg.mine ? #b9c8ea : Theme.muted;
-                    font-size: 10px;
-                    vertical-alignment: center;
-                }
-                // Sent: a check mark. Sending: a hollow dot.
-                if msg.mine && msg.status == "": Path {
-                    width: 11px;
-                    height: 8px;
-                    viewbox-width: 11;
-                    viewbox-height: 8;
-                    commands: "M 1 4 L 4 7 L 10 1";
-                    stroke: #b9c8ea;
-                    stroke-width: 1.4px;
-                }
-                if msg.mine && msg.status == "pending": VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: 7px;
-                        height: 7px;
-                        border-radius: 3.5px;
-                        border-width: 1.2px;
-                        border-color: #b9c8ea;
-                    }
-                }
-            }
-        }
-    }
-}
-
-component SendButton inherits Rectangle {
-    in property <bool> enabled;
-    callback clicked;
-    width: 40px;
-    height: 40px;
-    border-radius: 20px;
-    background: !enabled ? Theme.line : ta.pressed ? Theme.accent.darker(20%) : ta.has-hover ? Theme.accent.brighter(10%) : Theme.accent;
-    animate background { duration: 120ms; }
-    Path {
-        width: 16px;
-        height: 16px;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        commands: "M 8 14 L 8 2 M 3 7 L 8 2 L 13 7";
-        stroke: root.enabled ? white : Theme.muted;
-        stroke-width: 2px;
-    }
-    ta := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-component ChatView inherits Rectangle {
-    in property <string> title;
-    in property <string> subtitle;
-    in property <ChatItem> chat;
-    in property <[MsgItem]> messages;
-    in-out property <string> draft;
-    in-out property <bool> show-jump;
-    in property <string> toast;
-    callback send(string);
-    callback copy(string);
-    background: Theme.panel;
-
-    out property <bool> at-bottom: scroller.content-y <= scroller.visible-height - scroller.content-height + 48px;
-    changed at-bottom => {
-        if self.at-bottom {
-            self.show-jump = false;
-        }
-    }
-
-    public function scroll-to-bottom() {
-        scroller.content-y = min(0px, scroller.visible-height - scroller.content-height);
-        root.show-jump = false;
-    }
-
-    public function focus-input() {
-        input.focus();
-    }
-
-    VerticalLayout {
-        Rectangle {
-            height: 64px;
-            background: Theme.sidebar;
-            HorizontalLayout {
-                padding-left: 18px;
-                spacing: 12px;
-                VerticalLayout {
-                    alignment: center;
-                    Avatar { initial: chat.initial; tint: chat.tint; size: 38px; }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    Text { text: root.title; color: Theme.text; font-size: 16px; font-weight: 600; }
-                    Text { text: root.subtitle; color: Theme.muted; font-size: 12px; }
-                }
-            }
-            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
-        }
-
-        scroller := ScrollView {
-            vertical-stretch: 1;
-            VerticalLayout {
-                alignment: end;
-                min-height: scroller.visible-height;
-                padding-top: 12px;
-                padding-bottom: 12px;
-                spacing: 4px;
-                for m in root.messages: VerticalLayout {
-                    spacing: 4px;
-                    if m.day-label != "": HorizontalLayout {
-                        alignment: center;
-                        padding-top: 10px;
-                        padding-bottom: 6px;
-                        Rectangle {
-                            background: Theme.hover;
-                            border-radius: 8px;
-                            HorizontalLayout {
-                                padding: 5px;
-                                padding-left: 12px;
-                                padding-right: 12px;
-                                Text { text: m.day-label; color: Theme.muted; font-size: 11px; }
-                            }
-                        }
-                    }
-                    Bubble {
-                        msg: m;
-                        max-bubble-width: scroller.visible-width * 0.68;
-                        copy(t) => { root.copy(t); }
-                    }
-                }
-            }
-        }
-
-        Rectangle {
-            height: 64px;
-            background: Theme.sidebar;
-            HorizontalLayout {
-                padding: 12px;
-                spacing: 10px;
-                input := LineEdit {
-                    placeholder-text: "Mesaj yaz";
-                    text <=> root.draft;
-                    accepted => {
-                        if root.draft != "" {
-                            root.send(root.draft);
-                            root.draft = "";
-                        }
-                    }
-                }
-                SendButton {
-                    enabled: root.draft != "";
-                    clicked => {
-                        root.send(root.draft);
-                        root.draft = "";
-                        input.focus();
-                    }
-                }
-            }
-        }
-    }
-
-    // "Jump to newest" button, shown when new messages arrive while scrolled up.
-    if root.show-jump: Rectangle {
-        x: parent.width - self.width - 24px;
-        y: parent.height - 64px - self.height - 16px;
-        width: 40px;
-        height: 40px;
-        border-radius: 20px;
-        background: jump.has-hover ? Theme.selected : Theme.hover;
-        drop-shadow-blur: 12px;
-        drop-shadow-color: #00000060;
-        Path {
-            width: 14px;
-            height: 14px;
-            viewbox-width: 14;
-            viewbox-height: 14;
-            commands: "M 7 2 L 7 12 M 2.5 7.5 L 7 12 L 11.5 7.5";
-            stroke: Theme.text;
-            stroke-width: 1.8px;
-        }
-        Rectangle {
-            x: parent.width - 10px;
-            y: 0px;
-            width: 10px;
-            height: 10px;
-            border-radius: 5px;
-            background: Theme.accent;
-        }
-        jump := TouchArea {
-            mouse-cursor: pointer;
-            clicked => { root.scroll-to-bottom(); }
-        }
-    }
-
-    if root.toast != "": Rectangle {
-        x: (parent.width - self.width) / 2;
-        y: 64px + 14px;
-        width: toast-text.preferred-width + 28px;
-        height: 32px;
-        border-radius: 16px;
-        background: Theme.selected;
-        drop-shadow-blur: 12px;
-        drop-shadow-color: #00000060;
-        toast-text := Text {
-            text: root.toast;
-            color: Theme.text;
-            font-size: 12px;
-        }
-    }
-}
+export { Settings } from "theme.slint";
+export { ChatAction, ChatItem, ListFilter, MediaKind, MediaState, MsgItem, MsgStatus, RowKind, View } from "types.slint";
 
 export component AppWindow inherits Window {
     in property <int> total-unread;
     title: total-unread > 0 ? "Hafif (" + total-unread + ")" : "Hafif";
-    preferred-width: 1180px;
-    preferred-height: 760px;
-    min-width: 760px;
-    min-height: 480px;
-    background: Theme.bg;
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 980px;
+    min-height: 560px;
+    background: #050b1f;
     default-font-size: 14px;
+    // The system title bar does not match the glass look; ours replaces it.
+    no-frame: true;
+    icon: @image-url("assets/icon-256.png");
 
-    // "connecting" | "login" | "main"
-    in property <string> view: "connecting";
+    in property <bool> is-maximized;
+    callback start-drag();
+    callback start-resize(string);
+    callback minimize();
+    callback toggle-maximize();
+    callback close-window();
+
+    init => {
+        Backdrop.width = self.width;
+        Backdrop.height = self.height;
+    }
+    changed width => { Backdrop.width = self.width; }
+    changed height => { Backdrop.height = self.height; }
+
+    in property <View> view: View.connecting;
     in property <string> connection-status;
     in property <bool> online;
 
@@ -520,18 +64,35 @@ export component AppWindow inherits Window {
 
     // main
     in property <[ChatItem]> chats;
+    in property <[ChatItem]> pinned;
+    in-out property <ListFilter> list-filter;
+    in property <int> unread-chats;
+    in property <int> archived-chats;
     in-out property <string> current-chat-id;
     in property <ChatItem> current-chat;
     in property <string> current-subtitle;
+    in property <bool> current-read-only;
+    in property <bool> current-pinned;
+    in property <bool> current-muted;
+    in property <bool> current-archived;
     in property <[MsgItem]> messages;
     in-out property <string> search;
     callback open-chat(string);
+    callback toggle-community(string);
     callback search-changed(string);
+    callback filter-changed();
     callback send-text(string, string);
+    callback retry-send(string, string);
+    callback load-older();
+    callback open-media(string, string);
+    callback attach();
+    in property <bool> drop-hover;
     callback copy-text(string);
+    callback chat-action(string, ChatAction);
     in-out property <string> draft;
     in-out property <bool> show-jump;
     in property <string> toast;
+    in-out property <bool> show-settings;
 
     public function scroll-to-bottom() {
         chat-view.scroll-to-bottom();
@@ -541,21 +102,40 @@ export component AppWindow inherits Window {
         chat-view.focus-input();
     }
 
+    public pure function bottom-offset() -> length {
+        chat-view.bottom-offset()
+    }
+
+    public function keep-bottom-offset(offset: length) {
+        chat-view.keep-bottom-offset(offset);
+    }
+
     public pure function at-bottom() -> bool {
         chat-view.at-bottom
     }
 
-    if root.view == "connecting": Rectangle {
-        background: Theme.bg;
-        VerticalLayout {
-            alignment: center;
-            spacing: 10px;
-            Text { text: "Hafif"; font-size: 34px; font-weight: 700; color: Theme.text; horizontal-alignment: center; }
-            Text { text: root.connection-status; color: Theme.muted; horizontal-alignment: center; }
-        }
+    // The photo behind everything, darkened towards the bottom so text on
+    // the glass stays readable.
+    if !Settings.show-background: Rectangle {
+        background: @radial-gradient(circle, #1c2d63 0%, #0a1230 60%, #050914 100%);
+    }
+    if Settings.show-background: Image {
+        width: root.width;
+        height: root.height;
+        source: @image-url("assets/background.jpg");
+        image-fit: cover;
+    }
+    Rectangle {
+        background: @linear-gradient(180deg, Colors.black.with-alpha(0.6 * Settings.dim) 0%, Colors.black.with-alpha(0.15 + 0.6 * Settings.dim) 100%);
     }
 
-    if root.view == "login": LoginView {
+    if root.view == View.connecting: Splash {
+        logo: true;
+        title: "Hafif";
+        subtitle: root.connection-status;
+    }
+
+    if root.view == View.login: LoginView {
         qr: root.qr;
         has-qr: root.has-qr;
         pair-code: root.pair-code;
@@ -564,97 +144,92 @@ export component AppWindow inherits Window {
     }
 
     HorizontalLayout {
-        visible: root.view == "main";
+        visible: root.view == View.main;
+        padding: 24px;
+        padding-top: 52px;
+        spacing: 20px;
 
-        Rectangle {
-            width: 340px;
-            background: Theme.sidebar;
-            VerticalLayout {
-                HorizontalLayout {
-                    height: 64px;
-                    padding-left: 18px;
-                    padding-right: 18px;
-                    alignment: space-between;
-                    Text { text: "Sohbetler"; color: Theme.text; font-size: 20px; font-weight: 700; vertical-alignment: center; }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        alignment: end;
-                        if !root.online: Text {
-                            text: root.connection-status;
-                            color: Theme.muted;
-                            font-size: 11px;
-                            vertical-alignment: center;
-                            overflow: elide;
-                            max-width: 180px;
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                width: 8px;
-                                height: 8px;
-                                border-radius: 4px;
-                                background: root.online ? Theme.online : Theme.warn;
-                            }
-                        }
-                    }
-                }
-                HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    padding-bottom: 8px;
-                    LineEdit {
-                        placeholder-text: "Ara";
-                        text <=> root.search;
-                        edited(t) => { root.search-changed(t); }
-                    }
-                }
-                Rectangle {
-                    vertical-stretch: 1;
-                    ListView {
-                        for c in root.chats: ChatRow {
-                            chat: c;
-                            active: c.id == root.current-chat-id;
-                            clicked => {
-                                root.current-chat-id = c.id;
-                                root.open-chat(c.id);
-                            }
-                        }
-                    }
-                    if root.chats.length == 0: Text {
-                        y: 40px;
-                        height: 20px;
-                        text: root.search != "" ? "Sonuç yok" : "Sohbetler yükleniyor…";
-                        color: Theme.muted;
-                        horizontal-alignment: center;
-                    }
-                }
+        // Above the chat window, so the rail's hover labels are not hidden
+        // behind it.
+        VerticalLayout {
+            alignment: center;
+            z: 10;
+            NavRail {
+                filter <=> root.list-filter;
+                unread-chats: root.unread-chats;
+                archived-chats: root.archived-chats;
+                filter-changed => { root.filter-changed(); }
+                open-settings => { root.show-settings = true; }
             }
-            Rectangle { x: parent.width - 1px; width: 1px; background: Theme.line; }
         }
 
         Rectangle {
             horizontal-stretch: 1;
             chat-view := ChatView {
-                title: root.current-chat.name;
-                subtitle: root.current-subtitle;
+                visible: root.current-chat-id != "";
                 chat: root.current-chat;
+                subtitle: root.current-subtitle;
                 messages: root.messages;
                 draft <=> root.draft;
                 show-jump <=> root.show-jump;
                 toast: root.toast;
+                read-only: root.current-read-only;
+                pinned: root.current-pinned;
+                muted: root.current-muted;
+                archived: root.current-archived;
                 send(t) => { root.send-text(root.current-chat-id, t); }
+                retry(id) => { root.retry-send(root.current-chat-id, id); }
+                load-older => { root.load-older(); }
+                open-media(id) => { root.open-media(root.current-chat-id, id); }
+                attach => { root.attach(); }
+                drop-hover: root.drop-hover;
                 copy(t) => { root.copy-text(t); }
+                action(a) => { root.chat-action(root.current-chat-id, a); }
             }
-            if root.current-chat-id == "": Rectangle {
-                background: Theme.panel;
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 8px;
-                    Text { text: "Bir sohbet seç"; color: Theme.text; font-size: 20px; horizontal-alignment: center; }
-                    Text { text: "Mesajların uçtan uca şifreli."; color: Theme.muted; horizontal-alignment: center; }
-                }
-                TouchArea { }
+            if root.current-chat-id == "": Splash {
+                title: "Bir sohbet seç";
+                title-size: 22px;
+                title-weight: 600;
+                subtitle: "Mesajların uçtan uca şifreli.";
             }
         }
+
+        ChatsPanel {
+            width: 360px;
+            chats: root.chats;
+            pinned: root.pinned;
+            current-chat-id: root.current-chat-id;
+            filter: root.list-filter;
+            online: root.online;
+            connection-status: root.connection-status;
+            search <=> root.search;
+            search-changed(t) => { root.search-changed(t); }
+            toggle-community(id) => { root.toggle-community(id); }
+            chat-action(id, a) => { root.chat-action(id, a); }
+            copy-text(t) => { root.copy-text(t); }
+            open-chat(id) => {
+                root.current-chat-id = id;
+                root.open-chat(id);
+            }
+        }
+    }
+
+    TitleBar {
+        y: 0;
+        width: root.width;
+        unread: root.total-unread;
+        maximized: root.is-maximized;
+        start-drag => { root.start-drag(); }
+        minimize => { root.minimize(); }
+        toggle-maximize => { root.toggle-maximize(); }
+        close => { root.close-window(); }
+    }
+
+    if root.show-settings: SettingsPanel {
+        close => { root.show-settings = false; }
+    }
+
+    if !root.is-maximized: ResizeEdges {
+        resize(side) => { root.start-resize(side); }
     }
 }

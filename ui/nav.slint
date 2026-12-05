@@ -1,0 +1,108 @@
+// Vertical glass rail on the left: picks which chats the list shows.
+
+import { Theme } from "theme.slint";
+import { ListFilter } from "types.slint";
+import { Glass } from "widgets.slint";
+
+component RailButton inherits Rectangle {
+    in property <string> icon;
+    in property <bool> active;
+    in property <int> count;
+    in property <string> label;
+    callback clicked;
+    width: 48px;
+    height: 48px;
+    border-radius: 24px;
+    background: active ? #ffffff38 : ta.has-hover ? Theme.hover : transparent;
+    animate background { duration: 150ms; }
+    Path {
+        width: 22px;
+        height: 22px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.icon;
+        stroke: root.active ? Theme.text : Theme.muted;
+        stroke-width: 1.7px;
+    }
+    if root.count > 0: Rectangle {
+        x: parent.width - 18px;
+        y: 4px;
+        width: max(16px, n.preferred-width + 8px);
+        height: 16px;
+        border-radius: 8px;
+        background: Theme.accent;
+        n := Text {
+            text: root.count > 99 ? "99+" : root.count;
+            color: white;
+            font-size: 9px;
+            font-weight: 700;
+        }
+    }
+    // Name of the filter, shown next to the rail while hovering.
+    if ta.has-hover: Rectangle {
+        x: parent.width + 14px;
+        y: (parent.height - self.height) / 2;
+        width: tip.preferred-width + 20px;
+        height: 28px;
+        border-radius: 14px;
+        background: #0d1630e6;
+        border-width: 1px;
+        border-color: #ffffff26;
+        tip := Text {
+            text: root.label;
+            color: Theme.text;
+            font-size: 12px;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component NavRail inherits Glass {
+    in-out property <ListFilter> filter;
+    in property <int> unread-chats;
+    in property <int> archived-chats;
+    callback filter-changed();
+    callback open-settings();
+    width: 72px;
+    height: layout.preferred-height;
+    radius: 36px;
+
+    layout := VerticalLayout {
+        padding: 12px;
+        spacing: 10px;
+        RailButton {
+            label: "Tüm sohbetler";
+            icon: "M 4 11 L 12 4 L 20 11 L 20 20 L 14.5 20 L 14.5 14 L 9.5 14 L 9.5 20 L 4 20 Z";
+            active: root.filter == ListFilter.all;
+            clicked => { root.filter = ListFilter.all; root.filter-changed(); }
+        }
+        RailButton {
+            label: "Okunmamış";
+            icon: "M 3.5 6.5 L 20.5 6.5 L 20.5 18.5 L 3.5 18.5 Z M 3.5 7 L 12 13 L 20.5 7";
+            count: root.unread-chats;
+            active: root.filter == ListFilter.unread;
+            clicked => { root.filter = ListFilter.unread; root.filter-changed(); }
+        }
+        RailButton {
+            label: "Gruplar";
+            icon: "M 9 11 A 3.2 3.2 0 1 0 9 4.6 A 3.2 3.2 0 1 0 9 11 M 3 19.5 C 3 15.5 5.5 13.5 9 13.5 C 12.5 13.5 15 15.5 15 19.5 M 16 10.5 A 2.6 2.6 0 1 0 16 5.3 M 17.5 13.8 C 19.6 14.4 21 16.3 21 19";
+            active: root.filter == ListFilter.groups;
+            clicked => { root.filter = ListFilter.groups; root.filter-changed(); }
+        }
+        RailButton {
+            label: root.archived-chats > 0 ? "Arşiv (" + root.archived-chats + ")" : "Arşiv";
+            icon: "M 3.5 5 L 20.5 5 L 20.5 9 L 3.5 9 Z M 5 9 L 5 19.5 L 19 19.5 L 19 9 M 10 12.5 L 14 12.5";
+            active: root.filter == ListFilter.archived;
+            clicked => { root.filter = ListFilter.archived; root.filter-changed(); }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        RailButton {
+            label: "Ayarlar";
+            icon: "M 12 8.8 A 3.2 3.2 0 1 0 12 15.2 A 3.2 3.2 0 1 0 12 8.8 M 12 2.8 L 12 5.2 M 12 18.8 L 12 21.2 M 2.8 12 L 5.2 12 M 18.8 12 L 21.2 12 M 5.5 5.5 L 7.2 7.2 M 16.8 16.8 L 18.5 18.5 M 5.5 18.5 L 7.2 16.8 M 16.8 7.2 L 18.5 5.5";
+            clicked => { root.open-settings(); }
+        }
+    }
+}

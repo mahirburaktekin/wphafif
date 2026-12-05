@@ -1,0 +1,147 @@
+// Our own title bar (the system one is turned off): drag area, the app name
+// with the unread count, and glass window buttons. Also invisible strips on
+// the window edges for resizing.
+
+import { Theme } from "theme.slint";
+
+component WindowButton inherits Rectangle {
+    in property <string> icon;
+    in property <bool> danger;
+    callback clicked;
+    width: 30px;
+    height: 30px;
+    border-radius: 15px;
+    background: ta.pressed ? (danger ? #ff5f6dcc : #ffffff40) : ta.has-hover ? (danger ? #ff5f6db3 : #ffffff2b) : transparent;
+    animate background { duration: 120ms; }
+    Path {
+        width: 12px;
+        height: 12px;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        commands: root.icon;
+        stroke: ta.has-hover ? white : Theme.muted;
+        stroke-width: 1.4px;
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+export component TitleBar inherits Rectangle {
+    in property <int> unread;
+    in property <bool> maximized;
+    callback start-drag();
+    callback minimize();
+    callback toggle-maximize();
+    callback close();
+    height: 44px;
+
+    // Dragging anywhere on the bar moves the window; a double click
+    // maximizes it, as on every desktop.
+    TouchArea {
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                root.start-drag();
+            }
+        }
+        double-clicked => { root.toggle-maximize(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 26px;
+        padding-right: 14px;
+        padding-top: 8px;
+        spacing: 10px;
+
+        // App name pill.
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            VerticalLayout {
+                alignment: center;
+                Image {
+                    width: 20px;
+                    height: 20px;
+                    source: @image-url("assets/logo-mark.svg");
+                }
+            }
+            Text {
+                text: "Hafif";
+                color: Theme.text;
+                font-size: 14px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            if root.unread > 0: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: n.preferred-width + 14px;
+                    height: 20px;
+                    border-radius: 10px;
+                    background: #ffffff1f;
+                    border-width: 1px;
+                    border-color: #ffffff26;
+                    n := Text {
+                        text: root.unread + " okunmamış";
+                        color: Theme.muted;
+                        font-size: 11px;
+                    }
+                }
+            }
+        }
+
+        Rectangle { horizontal-stretch: 1; }
+
+        // Window buttons on a glass pill.
+        Rectangle {
+            width: buttons.preferred-width;
+            height: 36px;
+            border-radius: 18px;
+            background: #ffffff14;
+            border-width: 1px;
+            border-color: #ffffff26;
+            buttons := HorizontalLayout {
+                padding: 3px;
+                spacing: 2px;
+                WindowButton {
+                    icon: "M 2 6 L 10 6";
+                    clicked => { root.minimize(); }
+                }
+                WindowButton {
+                    icon: root.maximized ? "M 3.5 1.5 L 10.5 1.5 L 10.5 8.5 M 1.5 3.5 L 8.5 3.5 L 8.5 10.5 L 1.5 10.5 Z" : "M 2 2 L 10 2 L 10 10 L 2 10 Z";
+                    clicked => { root.toggle-maximize(); }
+                }
+                WindowButton {
+                    danger: true;
+                    icon: "M 2.5 2.5 L 9.5 9.5 M 9.5 2.5 L 2.5 9.5";
+                    clicked => { root.close(); }
+                }
+            }
+        }
+    }
+}
+
+component Edge inherits TouchArea {
+    in property <string> side;
+    callback resize(string);
+    pointer-event(e) => {
+        if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+            root.resize(root.side);
+        }
+    }
+}
+
+// Invisible strips along the edges and corners that resize the window.
+export component ResizeEdges inherits Rectangle {
+    callback resize(string);
+    property <length> t: 6px;
+    property <length> c: 14px;
+    Edge { side: "n"; x: c; y: 0; width: parent.width - 2 * c; height: t; mouse-cursor: ns-resize; resize(s) => { root.resize(s); } }
+    Edge { side: "s"; x: c; y: parent.height - t; width: parent.width - 2 * c; height: t; mouse-cursor: ns-resize; resize(s) => { root.resize(s); } }
+    Edge { side: "w"; x: 0; y: c; width: t; height: parent.height - 2 * c; mouse-cursor: ew-resize; resize(s) => { root.resize(s); } }
+    Edge { side: "e"; x: parent.width - t; y: c; width: t; height: parent.height - 2 * c; mouse-cursor: ew-resize; resize(s) => { root.resize(s); } }
+    Edge { side: "nw"; x: 0; y: 0; width: c; height: c; mouse-cursor: nwse-resize; resize(s) => { root.resize(s); } }
+    Edge { side: "ne"; x: parent.width - c; y: 0; width: c; height: c; mouse-cursor: nesw-resize; resize(s) => { root.resize(s); } }
+    Edge { side: "sw"; x: 0; y: parent.height - c; width: c; height: c; mouse-cursor: nesw-resize; resize(s) => { root.resize(s); } }
+    Edge { side: "se"; x: parent.width - c; y: parent.height - c; width: c; height: c; mouse-cursor: nwse-resize; resize(s) => { root.resize(s); } }
+}
