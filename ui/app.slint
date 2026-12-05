@@ -1,4 +1,6 @@
 import { LineEdit, ScrollView, ListView } from "std-widgets.slint";
+import { AiState, AiNote, AiPanel, AiSettings, AiHeaderBadge } from "ai.slint";
+export { AiState, AiNote }
 
 export struct ChatItem {
     id: string,
@@ -1140,6 +1142,7 @@ component ChatView inherits Rectangle {
                         overflow: elide;
                     }
                 }
+                AiHeaderBadge { }
             }
             Rectangle {
                 x: 16px;
@@ -1689,6 +1692,16 @@ export component AppWindow inherits Window {
                         spacing: 6px;
                         alignment: end;
                         horizontal-stretch: 1;
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                glyph: "✨";
+                                clicked => { AiState.settings-open = true; }
+                                accessible-role: button;
+                                accessible-label: "Asistan ayarları aç";
+                                accessible-action-default => { AiState.settings-open = true; }
+                            }
+                        }
                         if !root.online: Text {
                             text: root.connection-status;
                             color: Theme.muted;
@@ -1819,7 +1832,13 @@ export component AppWindow inherits Window {
                 TouchArea { }
             }
         }
+
+        if AiState.panel-open && root.current-chat-id != "": AiPanel {
+            width: 340px;
+        }
     }
+
+    if AiState.settings-open: AiSettings { }
 
     TitleBar {
         x: 0;

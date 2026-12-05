@@ -1,0 +1,478 @@
+// Gemini features: settings (API key, persona), the assistant panel next to
+// a chat and the auto-reply indicator in the chat header.
+//
+// Kept in its own file so the main window only needs a few lines to host
+// it. The colours mirror the grey `Theme` in app.slint (which this file cannot
+// import without a cycle).
+
+import { LineEdit, TextEdit, ScrollView } from "std-widgets.slint";
+
+export struct AiNote {
+    // "you" | "ai" | "error"
+    role: string,
+    text: string,
+}
+
+export global AiState {
+    // ---- settings dialog
+    in-out property <bool> settings-open;
+    in-out property <string> api-key;
+    in-out property <string> model: "gemini-3.8-flash";
+    in-out property <string> persona;
+    in property <string> persona-status;
+    in property <bool> persona-busy;
+    in property <string> key-status;
+    // Seconds between two auto-replies in one chat, and replies per day.
+    in-out property <int> min-gap: 120;
+    in-out property <int> daily-cap: 30;
+    callback save-settings();
+    callback test-key();
+    callback build-persona();
+
+    // ---- assistant panel, always about the open chat
+    in-out property <bool> panel-open;
+    in property <bool> configured;
+    in property <bool> is-group;
+    // "off" | "suggest" | "auto"
+    in property <string> mode: "off";
+    in property <[AiNote]> notes;
+    in property <bool> busy;
+    in property <string> suggestion;
+    in property <string> sent-today;
+    in-out property <string> question;
+    callback ask(string);
+    callback quick(string);
+    callback set-mode(string);
+    callback use-text(string);
+    callback send-suggestion();
+    callback dismiss-suggestion();
+    callback clear-notes();
+}
+
+global Look {
+    out property <color> text: #eceef2;
+    out property <color> muted: #a2a7b1;
+    out property <color> faint: #ffffff80;
+    out property <color> edge: #ffffff26;
+    out property <color> edge-soft: #ffffff12;
+    out property <color> hover: #ffffff10;
+    out property <color> selected: #ffffff1e;
+    out property <color> online: #8fd6b4;
+    out property <color> warn: #e6c28c;
+    out property <color> danger: #f0959c;
+    out property <brush> accent-fill: @linear-gradient(160deg, #a9bcd8 0%, #8597b3 100%);
+    out property <brush> glass: @linear-gradient(165deg, #ffffff17 0%, #ffffff08 100%);
+    out property <brush> ai-fill: @linear-gradient(160deg, #a9bcd840 0%, #8597b330 100%);
+    out property <brush> dialog: @linear-gradient(165deg, #3a3d45f5 0%, #26282df5 100%);
+}
+
+component Pane inherits Rectangle {
+    in property <length> radius: 24px;
+    in property <brush> fill: Look.glass;
+    border-radius: radius;
+    background: fill;
+    border-width: 1px;
+    border-color: Look.edge;
+    Rectangle {
+        x: root.radius;
+        y: 1px;
+        width: parent.width - 2 * root.radius;
+        height: 1px;
+        background: @linear-gradient(90deg, #ffffff00 0%, #ffffffa0 50%, #ffffff00 100%);
+    }
+    @children
+}
+
+component Pill inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 30px;
+    min-width: t.preferred-width + 22px;
+    border-radius: 15px;
+    background: !enabled ? #ffffff08 : primary ? Look.accent-fill : active ? Look.selected : ta.has-hover ? Look.hover : #ffffff0a;
+    border-width: 1px;
+    border-color: active || primary ? #ffffff40 : Look.edge-soft;
+    opacity: enabled ? (ta.pressed ? 0.8 : 1) : 0.5;
+    animate background { duration: 120ms; }
+    t := Text {
+        text: root.label;
+        color: root.primary || root.active ? #ffffff : Look.muted;
+        font-size: 12px;
+        font-weight: root.primary || root.active ? 600 : 400;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+}
+
+component Field inherits Rectangle {
+    in property <string> label;
+    border-radius: 14px;
+    background: #ffffff0d;
+    border-width: 1px;
+    border-color: Look.edge-soft;
+    @children
+}
+
+component Heading inherits Text {
+    color: Look.muted;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.6px;
+}
+
+// Shown in the chat header: opens the panel and says whether the chat
+// answers on its own.
+export component AiHeaderBadge inherits HorizontalLayout {
+    spacing: 6px;
+    alignment: end;
+    if AiState.mode != "off": VerticalLayout {
+        alignment: center;
+        Rectangle {
+            height: 26px;
+            width: badge.preferred-width + 30px;
+            border-radius: 13px;
+            background: AiState.mode == "auto" ? #8fd6b426 : #e6c28c26;
+            border-width: 1px;
+            border-color: AiState.mode == "auto" ? #8fd6b480 : #e6c28c80;
+            Rectangle {
+                x: 10px;
+                width: 7px;
+                height: 7px;
+                border-radius: 3.5px;
+                background: AiState.mode == "auto" ? Look.online : Look.warn;
+                drop-shadow-blur: 6px;
+                drop-shadow-color: self.background;
+            }
+            badge := Text {
+                x: 22px;
+                text: AiState.suggestion != "" ? "Öneri hazır" : AiState.mode == "auto" ? "Oto-yanıt açık" : "Öneri modu";
+                color: Look.text;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { AiState.panel-open = true; }
+            }
+            accessible-role: button;
+            accessible-label: "Oto-yanıt durumu";
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 34px;
+            height: 34px;
+            border-radius: 17px;
+            background: AiState.panel-open ? Look.ai-fill : ta.has-hover ? Look.hover : transparent;
+            border-width: AiState.panel-open ? 1px : 0px;
+            border-color: Look.edge;
+            Text { text: "✨"; font-size: 16px; }
+            ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { AiState.panel-open = !AiState.panel-open; }
+            }
+            accessible-role: button;
+            accessible-label: "Asistan";
+            accessible-action-default => { AiState.panel-open = !AiState.panel-open; }
+        }
+    }
+}
+
+component NoteBubble inherits HorizontalLayout {
+    in property <AiNote> note;
+    in property <length> max-w;
+    alignment: note.role == "you" ? end : start;
+    Rectangle {
+        width: min(t.preferred-width + 24px, root.max-w);
+        border-radius: 14px;
+        background: note.role == "you" ? Look.accent-fill : note.role == "error" ? #f0959c26 : #ffffff14;
+        border-width: 1px;
+        border-color: note.role == "error" ? #f0959c60 : Look.edge-soft;
+        VerticalLayout {
+            padding: 10px;
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 6px;
+            t := Text {
+                text: note.text;
+                wrap: word-wrap;
+                color: Look.text;
+                font-size: 13px;
+            }
+            if note.role == "ai": HorizontalLayout {
+                alignment: end;
+                Pill {
+                    height: 24px;
+                    label: "Mesaja koy";
+                    clicked => { AiState.use-text(root.note.text); }
+                }
+            }
+        }
+    }
+}
+
+export component AiPanel inherits Pane {
+    fill: Look.glass;
+    clip: true;
+    accessible-role: groupbox;
+    accessible-label: "Asistan paneli";
+
+    function submit() {
+        if AiState.question != "" && !AiState.busy {
+            AiState.ask(AiState.question);
+            AiState.question = "";
+        }
+    }
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 12px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: "✨ Asistan"; color: Look.text; font-size: 17px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+            Pill { label: "Ayarlar"; clicked => { AiState.settings-open = true; } }
+            Pill { label: "✕"; clicked => { AiState.panel-open = false; } }
+        }
+
+        if !AiState.configured: Field {
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Text {
+                    text: "Gemini API anahtarını ekle, sonra mesajlarından kişiliğini oluştur.";
+                    wrap: word-wrap;
+                    color: Look.text;
+                    font-size: 13px;
+                }
+                Pill { primary: true; label: "Anahtarı ekle"; clicked => { AiState.settings-open = true; } }
+            }
+        }
+
+        // Auto-reply mode for this chat.
+        VerticalLayout {
+            spacing: 6px;
+            Heading { text: "BU SOHBETTE OTO-YANIT"; }
+            HorizontalLayout {
+                spacing: 6px;
+                Pill { label: "Kapalı"; active: AiState.mode == "off"; horizontal-stretch: 1; clicked => { AiState.set-mode("off"); } }
+                Pill { label: "Öner, ben onaylayayım"; active: AiState.mode == "suggest"; horizontal-stretch: 1; enabled: AiState.configured; clicked => { AiState.set-mode("suggest"); } }
+                Pill { label: "Otomatik"; active: AiState.mode == "auto"; horizontal-stretch: 1; enabled: AiState.configured && !AiState.is-group; clicked => { AiState.set-mode("auto"); } }
+            }
+            Text {
+                text: AiState.mode == "auto" ? "Gelen mesajlara senin tarzında kendisi yanıt verir. " + AiState.sent-today
+                    : AiState.mode == "suggest" ? "Yanıt önerir, gönder dersen gider."
+                    : AiState.is-group ? "Gruplarda yalnızca öneri modu var."
+                    : "Hızlı otomatik yanıtlar ban riskini artırır; bekleme süreleri ayarlardan.";
+                wrap: word-wrap;
+                color: AiState.mode == "auto" ? Look.online : Look.faint;
+                font-size: 11px;
+            }
+        }
+
+        if AiState.suggestion != "": Rectangle {
+            border-radius: 16px;
+            background: #e6c28c1a;
+            border-width: 1px;
+            border-color: #e6c28c66;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Heading { text: "ÖNERİLEN YANIT"; color: Look.warn; }
+                Text { text: AiState.suggestion; wrap: word-wrap; color: Look.text; font-size: 13px; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: end;
+                    Pill { label: "Yoksay"; clicked => { AiState.dismiss-suggestion(); } }
+                    Pill { label: "Önce düzenle"; clicked => { AiState.use-text(AiState.suggestion); AiState.dismiss-suggestion(); } }
+                    Pill { label: "Yanıtı gönder"; primary: true; clicked => { AiState.send-suggestion(); } }
+                }
+            }
+        }
+
+        VerticalLayout {
+            spacing: 6px;
+            Heading { text: "SOHBET HAKKINDA SOR"; }
+            HorizontalLayout {
+                spacing: 6px;
+                Pill { label: "Özetle"; enabled: AiState.configured && !AiState.busy; clicked => { AiState.quick("summary"); } }
+                Pill { label: "Yanıt taslağı"; enabled: AiState.configured && !AiState.busy; clicked => { AiState.quick("draft"); } }
+                Pill { label: "Ne demek istiyor?"; enabled: AiState.configured && !AiState.busy; clicked => { AiState.quick("meaning"); } }
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            sv := ScrollView {
+                content-height: notes-col.preferred-height;
+                notes-col := VerticalLayout {
+                    width: sv.visible-width;
+                    spacing: 8px;
+                    alignment: start;
+                    for n in AiState.notes: NoteBubble { note: n; max-w: sv.visible-width - 20px; }
+                    if AiState.busy: Text { text: "Gemini düşünüyor…"; color: Look.muted; font-size: 12px; }
+                }
+            }
+            if AiState.notes.length == 0 && !AiState.busy: Text {
+                text: "Sohbeti özetlet, senin tarzında taslak yazdır ya da istediğini sor.";
+                wrap: word-wrap;
+                color: Look.faint;
+                font-size: 12px;
+                horizontal-alignment: center;
+                width: parent.width - 20px;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            Field {
+                height: 40px;
+                horizontal-stretch: 1;
+                LineEdit {
+                    x: 4px;
+                    width: parent.width - 8px;
+                    placeholder-text: "Asistana sor";
+                    enabled: AiState.configured;
+                    text <=> AiState.question;
+                    accepted => { root.submit(); }
+                }
+            }
+            if AiState.notes.length > 0: Pill { height: 40px; label: "Temizle"; clicked => { AiState.clear-notes(); } }
+        }
+    }
+}
+
+export component AiSettings inherits Rectangle {
+    background: #0b0c0fcc;
+    TouchArea { clicked => { AiState.settings-open = false; } }
+
+    Pane {
+        width: min(parent.width - 60px, 620px);
+        height: min(parent.height - 60px, 700px);
+        fill: Look.dialog;
+        drop-shadow-blur: 40px;
+        drop-shadow-color: #00000080;
+        accessible-role: groupbox;
+        accessible-label: "Asistan ayarları";
+        TouchArea { }
+
+        VerticalLayout {
+            padding: 22px;
+            spacing: 14px;
+
+            HorizontalLayout {
+                Text { text: "✨ Gemini asistanı"; color: Look.text; font-size: 20px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
+                Pill { label: "✕"; clicked => { AiState.settings-open = false; } }
+            }
+
+            VerticalLayout {
+                spacing: 6px;
+                Heading { text: "API ANAHTARI"; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Field {
+                        height: 40px;
+                        horizontal-stretch: 1;
+                        LineEdit {
+                            x: 4px;
+                            width: parent.width - 8px;
+                            input-type: password;
+                            placeholder-text: "Gemini API anahtarı";
+                            text <=> AiState.api-key;
+                        }
+                    }
+                    Field {
+                        height: 40px;
+                        width: 170px;
+                        LineEdit {
+                            x: 4px;
+                            width: parent.width - 8px;
+                            placeholder-text: "Model";
+                            text <=> AiState.model;
+                        }
+                    }
+                    Pill { height: 40px; label: "Dene"; clicked => { AiState.test-key(); } }
+                }
+                Text {
+                    text: AiState.key-status != "" ? AiState.key-status : "aistudio.google.com/apikey adresinden ücretsiz alınır. Yalnızca bu bilgisayarda saklanır.";
+                    color: AiState.key-status != "" ? Look.text : Look.faint;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+
+            VerticalLayout {
+                spacing: 6px;
+                vertical-stretch: 1;
+                HorizontalLayout {
+                    Heading { text: "KİŞİLİĞİN"; vertical-alignment: center; horizontal-stretch: 1; }
+                    Pill {
+                        label: AiState.persona-busy ? "Taranıyor…" : AiState.persona == "" ? "Mesajlarımı tara ve oluştur" : "Yeniden oluştur";
+                        primary: true;
+                        enabled: !AiState.persona-busy && AiState.api-key != "";
+                        clicked => { AiState.build-persona(); }
+                    }
+                }
+                Field {
+                    vertical-stretch: 1;
+                    min-height: 160px;
+                    TextEdit {
+                        x: 2px;
+                        y: 2px;
+                        width: parent.width - 4px;
+                        height: parent.height - 4px;
+                        wrap: word-wrap;
+                        placeholder-text: "Gönderdiğin mesajlardan çıkarılan yazım tarzın burada görünür. İstediğin gibi düzenleyebilirsin.";
+                        text <=> AiState.persona;
+                    }
+                }
+                Text {
+                    text: AiState.persona-status;
+                    color: Look.faint;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+
+            VerticalLayout {
+                spacing: 6px;
+                Heading { text: "OTO-YANIT SINIRLARI"; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text { text: "Aynı sohbette en az"; color: Look.muted; font-size: 12px; vertical-alignment: center; }
+                    for g in [{ v: 60, l: "1 dk" }, { v: 120, l: "2 dk" }, { v: 600, l: "10 dk" }, { v: 1800, l: "30 dk" }]: Pill {
+                        label: g.l;
+                        active: AiState.min-gap == g.v;
+                        clicked => { AiState.min-gap = g.v; }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text { text: "Günde en çok"; color: Look.muted; font-size: 12px; vertical-alignment: center; }
+                    for c in [10, 30, 60, 100]: Pill {
+                        label: c + " yanıt";
+                        active: AiState.daily-cap == c;
+                        clicked => { AiState.daily-cap = c; }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                Pill { label: "Vazgeç"; clicked => { AiState.settings-open = false; } }
+                Pill { label: "Kaydet"; primary: true; clicked => { AiState.save-settings(); } }
+            }
+        }
+    }
+}

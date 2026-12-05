@@ -774,6 +774,7 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
     let now = chrono::Utc::now().timestamp();
     let mut notify = Vec::new();
     let mut read_now = Vec::new();
+    let mut answer = Vec::new();
     for m in batch.iter() {
         let info = &m.info;
         if info.is_status_stanza {
@@ -863,6 +864,9 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
                 if added && media == "sticker" && live {
                     s.send(Cmd::FetchSticker { chat: chat_id.clone(), id: id.clone() });
                 }
+                if added && !from_me && live && !text.trim().is_empty() && !answer.contains(&chat_id) {
+                    answer.push(chat_id.clone());
+                }
                 if added && !from_me && live && open_and_seen {
                     read_now.push((id, sender_id.clone()));
                 }
@@ -883,6 +887,9 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
     }
     for (title, body) in notify {
         crate::ui::notify(title, body);
+    }
+    for chat in answer {
+        crate::ai::on_incoming(s, &chat);
     }
 }
 

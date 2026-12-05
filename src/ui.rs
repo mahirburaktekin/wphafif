@@ -30,6 +30,8 @@ pub struct Shared {
     /// Whether incoming messages in the open chat count as read.
     pub focused: AtomicBool,
     pub dirty: AtomicBool,
+    /// Gemini settings, suggestions and assistant notes.
+    pub ai: crate::ai::Ai,
     refresh_pending: AtomicBool,
     tx: Mutex<Option<UnboundedSender<Cmd>>>,
     ui: slint::Weak<AppWindow>,
@@ -44,6 +46,7 @@ impl Shared {
             presence: Mutex::new(HashMap::new()),
             focused: AtomicBool::new(true),
             dirty: AtomicBool::new(false),
+            ai: crate::ai::Ai::load(cache_path.parent().unwrap_or(std::path::Path::new("."))),
             refresh_pending: AtomicBool::new(false),
             tx: Mutex::new(None),
             ui,
@@ -225,6 +228,7 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
         app.set_messages(ModelRc::from(m.messages.clone()));
         app.set_stickers(ModelRc::from(m.stickers.clone()));
     });
+    crate::ai::install(app, shared);
 
     {
         let s = shared.clone();
@@ -666,6 +670,7 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
     }
     drop(presence);
     drop(data);
+    crate::ai::sync_ui(app, s);
 
     if scroll {
         // Let the layout pick up the new content height first.

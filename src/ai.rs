@@ -1,0 +1,1090 @@
+//! Gemini features: a style profile ("persona") built from the user's own
+//! sent messages, auto-replies in that style (opt-in per chat, rate
+//! limited) and an assistant that answers questions about the open chat.
+//!
+//! The API key lives only in `%LOCALAPPDATA%\Hafif\ai.json` and is sent
+//! in a header, never in a URL, so it does not end up in logs or errors.
+//! Everything except the HTTP call is plain data and pure functions; the
+//! model sits behind the `Llm` trait so tests run against a fake.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+
+use crate::backend::Cmd;
+use crate::store::{Chat, Data, Msg};
+use crate::ui::Shared;
+use crate::{AiNote, AiState, AppWindow};
+
+pub const DEFAULT_MODEL: &str = "gemini-3.8-flash";
+pub const API_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
+/// The model answers this when a message is better left to the user.
+pub const SKIP: &str = "[SKIP]";
+
+/// Wait after the last incoming message before answering, so a burst of
+/// messages gets one reply and replies are never instant.
+const DEBOUNCE_SECS: u64 = 25;
+/// At least this long between any two auto-replies, across all chats.
+const GLOBAL_GAP_SECS: i64 = 20;
+/// Only answer messages this fresh; anything older waits for the user.
+const MAX_AGE_SECS: i64 = 15 * 60;
+/// No auto-reply while the user wrote in the chat this recently.
+const USER_ACTIVE_SECS: i64 = 3 * 60;
+
+// ---------------------------------------------------------------- settings
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Off,
+    Suggest,
+    Auto,
+}
+
+impl Mode {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "suggest" => Mode::Suggest,
+            "auto" => Mode::Auto,
+            _ => Mode::Off,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Off => "off",
+            Mode::Suggest => "suggest",
+            Mode::Auto => "auto",
+        }
+    }
+}
+
+fn default_model() -> String {
+    DEFAULT_MODEL.into()
+}
+fn default_gap() -> i64 {
+    120
+}
+fn default_cap() -> u32 {
+    30
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Config {
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default = "default_model")]
+    pub model: String,
+    #[serde(default)]
+    pub persona: String,
+    /// Auto-reply mode by chat id; missing means off.
+    #[serde(default)]
+    pub modes: HashMap<String, Mode>,
+    /// Seconds between two auto-replies in the same chat.
+    #[serde(default = "default_gap")]
+    pub min_gap_secs: i64,
+    /// Auto-replies per rolling 24 hours, all chats together.
+    #[serde(default = "default_cap")]
+    pub daily_cap: u32,
+    /// Times of recent auto-replies, kept so restarts do not reset limits.
+    #[serde(default)]
+    pub sent: Vec<(String, i64)>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            api_key: String::new(),
+            model: default_model(),
+            persona: String::new(),
+            modes: HashMap::new(),
+            min_gap_secs: default_gap(),
+            daily_cap: default_cap(),
+            sent: Vec::new(),
+        }
+    }
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        std::fs::rename(tmp, path)
+    }
+
+    pub fn mode(&self, chat: &str) -> Mode {
+        self.modes.get(chat).copied().unwrap_or_default()
+    }
+
+    pub fn set_mode(&mut self, chat: &str, mode: Mode) {
+        if mode == Mode::Off {
+            self.modes.remove(chat);
+        } else {
+            self.modes.insert(chat.to_string(), mode);
+        }
+    }
+
+    /// Whether another auto-reply may go to `chat` now, and if not, why.
+    pub fn allow(&self, chat: &str, now: i64) -> Result<(), &'static str> {
+        let day: Vec<&(String, i64)> = self.sent.iter().filter(|(_, t)| now - t < 86_400).collect();
+        if day.len() as u32 >= self.daily_cap {
+            return Err("günlük sınır doldu");
+        }
+        if day.iter().any(|(_, t)| now - t < GLOBAL_GAP_SECS) {
+            return Err("çok sık");
+        }
+        if day.iter().any(|(c, t)| c == chat && now - t < self.min_gap_secs) {
+            return Err("bu sohbette bekleme süresi dolmadı");
+        }
+        Ok(())
+    }
+
+    pub fn record(&mut self, chat: &str, now: i64) {
+        self.sent.retain(|(_, t)| now - t < 86_400);
+        self.sent.push((chat.to_string(), now));
+    }
+
+    pub fn sent_today(&self, now: i64) -> usize {
+        self.sent.iter().filter(|(_, t)| now - t < 86_400).count()
+    }
+}
+
+// ------------------------------------------------------------------ model
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Prompt {
+    pub system: String,
+    pub user: String,
+    pub temperature: f32,
+}
+
+pub trait Llm: Send + Sync {
+    fn generate(&self, prompt: &Prompt) -> Result<String, String>;
+}
+
+/// Google's Gemini API, `models/{model}:generateContent`.
+pub struct Gemini {
+    pub key: String,
+    pub model: String,
+    pub base: String,
+}
+
+impl Gemini {
+    pub fn new(key: &str, model: &str) -> Self {
+        let model = model.trim().trim_start_matches("models/");
+        Self {
+            key: key.trim().to_string(),
+            model: if model.is_empty() { DEFAULT_MODEL.into() } else { model.to_string() },
+            base: API_BASE.into(),
+        }
+    }
+
+    pub fn url(&self) -> String {
+        format!("{}/models/{}:generateContent", self.base.trim_end_matches('/'), self.model)
+    }
+
+    pub fn body(prompt: &Prompt) -> Value {
+        let mut body = json!({
+            "contents": [{ "role": "user", "parts": [{ "text": prompt.user }] }],
+            "generationConfig": { "temperature": prompt.temperature },
+        });
+        if !prompt.system.is_empty() {
+            body["systemInstruction"] = json!({ "parts": [{ "text": prompt.system }] });
+        }
+        body
+    }
+
+    /// The text of the first candidate, or a readable error.
+    pub fn parse(status: u16, body: &str) -> Result<String, String> {
+        let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        if !(200..300).contains(&status) {
+            let msg = v["error"]["message"].as_str().unwrap_or("").to_string();
+            return Err(match status {
+                400 if msg.to_lowercase().contains("api key") => "API anahtarı geçersiz".into(),
+                401 | 403 => "API anahtarı reddedildi".into(),
+                404 => "Model bulunamadı, ayarlardan model adını kontrol et".into(),
+                429 => "Gemini kotası doldu, biraz sonra tekrar dene".into(),
+                _ if msg.is_empty() => format!("Gemini hatası ({status})"),
+                _ => format!("Gemini hatası ({status}): {msg}"),
+            });
+        }
+        if let Some(reason) = v["promptFeedback"]["blockReason"].as_str() {
+            return Err(format!("Gemini isteği engelledi ({reason})"));
+        }
+        let parts = v["candidates"][0]["content"]["parts"].as_array().cloned().unwrap_or_default();
+        let text: String = parts
+            .iter()
+            .filter(|p| !p["thought"].as_bool().unwrap_or(false))
+            .filter_map(|p| p["text"].as_str())
+            .collect();
+        if text.trim().is_empty() {
+            let reason = v["candidates"][0]["finishReason"].as_str().unwrap_or("boş yanıt");
+            return Err(format!("Gemini yanıt vermedi ({reason})"));
+        }
+        Ok(text.trim().to_string())
+    }
+}
+
+impl Llm for Gemini {
+    fn generate(&self, prompt: &Prompt) -> Result<String, String> {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(90)))
+            .build()
+            .into();
+        let mut resp = agent
+            .post(&self.url())
+            .header("x-goog-api-key", &self.key)
+            .header("Content-Type", "application/json")
+            .send(Self::body(prompt).to_string())
+            .map_err(|e| format!("Gemini'ye ulaşılamadı: {}", e.to_string().replace(&self.key, "***")))?;
+        let status = resp.status().as_u16();
+        let text = resp.body_mut().read_to_string().map_err(|e| format!("Gemini yanıtı okunamadı: {e}"))?;
+        Self::parse(status, &text)
+    }
+}
+
+/// Always gives the same answer; used by `HAFIF_DEMO=ai` so the panel can
+/// be tried without a key.
+pub struct Canned(pub String);
+
+impl Llm for Canned {
+    fn generate(&self, _: &Prompt) -> Result<String, String> {
+        std::thread::sleep(Duration::from_millis(600));
+        Ok(self.0.clone())
+    }
+}
+
+// ---------------------------------------------------------------- persona
+
+/// The user's own text messages, newest first, for the style profile.
+pub fn own_samples(data: &Data, max_msgs: usize, max_chars: usize) -> Vec<String> {
+    let mut all: Vec<(&Msg, bool)> = data
+        .chats
+        .values()
+        .flat_map(|c| c.msgs.iter().map(move |m| (m, c.is_group())))
+        .filter(|(m, _)| m.from_me && !m.deleted && m.media.is_empty() && !m.text.trim().is_empty())
+        .collect();
+    all.sort_by_key(|(m, _)| std::cmp::Reverse(m.ts));
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut chars = 0;
+    for (m, _) in all {
+        let text: String = m.text.trim().chars().take(400).collect();
+        if !seen.insert(text.clone()) {
+            continue;
+        }
+        chars += text.chars().count() + 1;
+        if out.len() >= max_msgs || chars > max_chars {
+            break;
+        }
+        out.push(text);
+    }
+    out
+}
+
+pub fn is_emoji(c: char) -> bool {
+    matches!(c as u32, 0x1F300..=0x1FAFF | 0x2600..=0x27BF | 0x1F000..=0x1F2FF)
+}
+
+/// Numbers the model would only guess: lengths, emoji use, casing.
+pub fn style_stats(samples: &[String]) -> String {
+    if samples.is_empty() {
+        return String::new();
+    }
+    let n = samples.len() as f32;
+    let words: usize = samples.iter().map(|s| s.split_whitespace().count()).sum();
+    let mut emoji: HashMap<char, usize> = HashMap::new();
+    let mut with_emoji = 0;
+    let mut lower_start = 0;
+    let mut end_punct = 0;
+    for s in samples {
+        let mut has = false;
+        for c in s.chars().filter(|c| is_emoji(*c)) {
+            *emoji.entry(c).or_default() += 1;
+            has = true;
+        }
+        with_emoji += has as usize;
+        if s.chars().next().is_some_and(|c| c.is_lowercase()) {
+            lower_start += 1;
+        }
+        if s.ends_with(['.', '!', '?']) {
+            end_punct += 1;
+        }
+    }
+    let mut top: Vec<(char, usize)> = emoji.into_iter().collect();
+    top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let top: String = top.iter().take(8).map(|(c, _)| *c).collect();
+    format!(
+        "{} mesaj, ortalama {:.1} kelime. Emojili mesaj oranı %{:.0}{}. Küçük harfle başlayan %{:.0}. Noktalama ile biten %{:.0}.",
+        samples.len(),
+        words as f32 / n,
+        100.0 * with_emoji as f32 / n,
+        if top.is_empty() { String::new() } else { format!(" (en sık: {top})") },
+        100.0 * lower_start as f32 / n,
+        100.0 * end_punct as f32 / n,
+    )
+}
+
+pub fn persona_prompt(samples: &[String]) -> Prompt {
+    let system = "Bir yazım stili analistisin. Sana bir kişinin WhatsApp'ta gönderdiği mesajlar verilecek. \
+Bu kişinin yazma tarzını başka bir yazarın taklit edebileceği kadar net anlatan bir profil çıkar. \
+Türkçe yaz, düz metin kullan, en fazla 250 kelime. Başlıklar: Genel ton; Hitap ve selamlaşma; \
+Argo, kısaltma ve yazım alışkanlıkları; Emoji kullanımı; Mesaj uzunluğu ve bölme; Noktalama ve büyük harf; \
+Sık kullandığı ifadeler; Örnek cümleler (3-5 tane, onun ağzından, yeni yazılmış). \
+İsim, telefon, adres ya da başka kişisel bilgi yazma.";
+    let user = format!(
+        "İstatistikler: {}\n\nMesajlar (en yeniden eskiye, her satır bir mesaj):\n{}",
+        style_stats(samples),
+        samples.iter().map(|s| s.replace('\n', " ⏎ ")).collect::<Vec<_>>().join("\n")
+    );
+    Prompt { system: system.into(), user, temperature: 0.4 }
+}
+
+// -------------------------------------------------------------- transcript
+
+/// The last `n` messages of a chat as "[HH:MM] Name: text" lines.
+pub fn transcript(data: &Data, chat: &Chat, n: usize) -> String {
+    let start = chat.msgs.len().saturating_sub(n);
+    chat.msgs[start..]
+        .iter()
+        .filter(|m| !m.deleted)
+        .map(|m| {
+            let who = if m.from_me { "Ben".to_string() } else { data.sender_name(m).to_string() };
+            let time = chrono::DateTime::from_timestamp(m.ts, 0)
+                .map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string())
+                .unwrap_or_default();
+            let quote = m.quote.as_ref().map(|q| format!(" (yanıtladığı: \"{}\")", q.text)).unwrap_or_default();
+            format!("[{time}] {who}: {}{quote}", m.preview().replace('\n', " ⏎ "))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn persona_block(persona: &str) -> String {
+    if persona.trim().is_empty() {
+        "Kişilik profili yok: kısa, doğal ve samimi yaz.".into()
+    } else {
+        format!("Kullanıcının yazım tarzı:\n{}", persona.trim())
+    }
+}
+
+pub fn reply_prompt(data: &Data, chat: &Chat, persona: &str) -> Prompt {
+    let system = format!(
+        "WhatsApp'ta kullanıcının yerine, onun ağzından yanıt yazıyorsun. Konuşmada kullanıcı \"Ben\" olarak geçiyor.\n\
+{}\n\n\
+Kurallar:\n\
+- Sadece gönderilecek mesaj metnini yaz; tırnak, açıklama, isim etiketi yok.\n\
+- Tarzı, uzunluğu ve emoji alışkanlığını profile göre ayarla. Karşı tarafın diline uy.\n\
+- Bilmediğin bir şeyi uydurma; buluşma, para, söz, adres, şifre ya da kod gibi konularda karar verme.\n\
+- Mesaj yanıt gerektirmiyorsa, önemli ya da hassassa, ciddi bir karar istiyorsa ya da karşı taraf \
+bot olup olmadığını soruyorsa sadece {SKIP} yaz.",
+        persona_block(persona)
+    );
+    let user = format!(
+        "Sohbet: {}\n\n{}\n\nSon mesajlara \"Ben\" olarak yanıt yaz.",
+        chat.display_name(),
+        transcript(data, chat, 30)
+    );
+    Prompt { system, user, temperature: 0.8 }
+}
+
+pub fn assistant_prompt(data: &Data, chat: &Chat, persona: &str, ask: &str) -> Prompt {
+    let system = format!(
+        "Kullanıcının kişisel WhatsApp asistanısın. Aşağıda bir sohbetin dökümü var; kullanıcı \"Ben\" olarak geçiyor. \
+Soruları bu döküme dayanarak, Türkçe ve kısa yanıtla. Kullanıcı adına mesaj yazman istenirse sadece mesaj metnini ver.\n{}",
+        persona_block(persona)
+    );
+    let task = match ask {
+        "summary" => "Bu sohbeti madde madde kısaca özetle: konuşulanlar, verilen sözler, bekleyen sorular.".to_string(),
+        "draft" => format!(
+            "Son mesajlara benim tarzımda gönderilmeye hazır bir yanıt yaz. Sadece mesaj metnini ver, {SKIP} yazma."
+        ),
+        "meaning" => "Karşı tarafın son mesajlarında ne demek istediğini ve ne beklediğini kısaca açıkla.".to_string(),
+        other => other.to_string(),
+    };
+    let user = format!("Sohbet: {}\n\n{}\n\nİstek: {task}", chat.display_name(), transcript(data, chat, 80));
+    Prompt { system, user, temperature: 0.6 }
+}
+
+/// Whether the chat waits for an answer that the bot may give: the newest
+/// message is a fresh incoming text and the user has not just written.
+pub fn needs_reply(chat: &Chat, now: i64) -> bool {
+    let Some(last) = chat.msgs.iter().rev().find(|m| !m.deleted) else { return false };
+    if last.from_me || last.text.trim().is_empty() || now - last.ts > MAX_AGE_SECS {
+        return false;
+    }
+    !chat.msgs.iter().any(|m| m.from_me && now - m.ts < USER_ACTIVE_SECS)
+}
+
+/// Cleans a model reply; `None` when it chose not to answer.
+pub fn clean_reply(text: &str) -> Option<String> {
+    let t = text.trim().trim_matches('"').trim();
+    let t = t.strip_prefix("Ben:").unwrap_or(t).trim();
+    if t.is_empty() || t.contains(SKIP) {
+        return None;
+    }
+    Some(t.chars().take(1000).collect())
+}
+
+/// A pause that looks like typing: longer replies take longer.
+pub fn typing_delay(text: &str) -> Duration {
+    Duration::from_millis((1500 + text.chars().count() as u64 * 120).min(9000))
+}
+
+// ------------------------------------------------------------------ state
+
+pub struct Ai {
+    pub cfg: Mutex<Config>,
+    path: PathBuf,
+    /// Pending reply suggestions by chat id.
+    pub suggestions: Mutex<HashMap<String, String>>,
+    /// Assistant conversation by chat id: (role, text).
+    pub notes: Mutex<HashMap<String, Vec<(String, String)>>>,
+    pub busy: Mutex<Option<String>>,
+    pub persona_busy: std::sync::atomic::AtomicBool,
+    /// A new persona arrived and the settings field should show it.
+    persona_fresh: std::sync::atomic::AtomicBool,
+    /// Debounce generation per chat.
+    pending: Mutex<HashMap<String, u64>>,
+    counter: AtomicU64,
+    /// Tests swap in a fake model here.
+    pub llm_override: Mutex<Option<Arc<dyn Llm>>>,
+    /// Seconds to wait before answering; tests use 0.
+    pub debounce_secs: AtomicU64,
+    /// Pause as if typing before an auto-reply goes out.
+    pub simulate_typing: std::sync::atomic::AtomicBool,
+}
+
+impl Ai {
+    pub fn load(dir: &Path) -> Self {
+        let path = dir.join("ai.json");
+        Self {
+            cfg: Mutex::new(Config::load(&path)),
+            path,
+            suggestions: Mutex::default(),
+            notes: Mutex::default(),
+            busy: Mutex::default(),
+            persona_busy: Default::default(),
+            persona_fresh: Default::default(),
+            pending: Mutex::default(),
+            counter: AtomicU64::new(0),
+            llm_override: Mutex::new(None),
+            debounce_secs: AtomicU64::new(DEBOUNCE_SECS),
+            simulate_typing: std::sync::atomic::AtomicBool::new(true),
+        }
+    }
+
+    pub fn save(&self) {
+        if let Err(e) = self.cfg.lock().unwrap().save(&self.path) {
+            log::warn!("ai settings save failed: {e}");
+        }
+    }
+
+    pub fn llm(&self) -> Option<Arc<dyn Llm>> {
+        if let Some(l) = self.llm_override.lock().unwrap().clone() {
+            return Some(l);
+        }
+        let cfg = self.cfg.lock().unwrap();
+        if cfg.api_key.trim().is_empty() {
+            return None;
+        }
+        Some(Arc::new(Gemini::new(&cfg.api_key, &cfg.model)))
+    }
+
+    fn note(&self, chat: &str, role: &str, text: &str) {
+        self.notes.lock().unwrap().entry(chat.to_string()).or_default().push((role.into(), text.into()));
+    }
+}
+
+// ------------------------------------------------------------- operations
+
+/// Called for each chat that got a new incoming message. Waits for the
+/// chat to go quiet, then suggests or sends a reply.
+pub fn on_incoming(s: &Arc<Shared>, chat: &str) {
+    if s.ai.cfg.lock().unwrap().mode(chat) == Mode::Off {
+        return;
+    }
+    let generation = s.ai.counter.fetch_add(1, Ordering::Relaxed) + 1;
+    s.ai.pending.lock().unwrap().insert(chat.to_string(), generation);
+    let s = s.clone();
+    let chat = chat.to_string();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(s.ai.debounce_secs.load(Ordering::Relaxed)));
+        if s.ai.pending.lock().unwrap().get(&chat) != Some(&generation) {
+            return; // a newer message restarted the wait
+        }
+        let now = chrono::Utc::now().timestamp();
+        if let Err(e) = auto_reply(&s, &chat, now) {
+            log::info!("auto-reply skipped: {e}");
+        }
+    });
+}
+
+/// One auto-reply decision for `chat`. Returns why nothing was sent.
+pub fn auto_reply(s: &Arc<Shared>, chat_id: &str, now: i64) -> Result<(), String> {
+    let (mode, persona) = {
+        let cfg = s.ai.cfg.lock().unwrap();
+        (cfg.mode(chat_id), cfg.persona.clone())
+    };
+    let prompt = {
+        let data = s.data.lock().unwrap();
+        let chat = data.chats.get(chat_id).ok_or("sohbet yok")?;
+        if !needs_reply(chat, now) {
+            return Err("yanıt gerekmiyor".into());
+        }
+        // Groups never get automatic answers, only suggestions.
+        if mode == Mode::Auto && chat.is_group() {
+            return Err("grup".into());
+        }
+        reply_prompt(&data, chat, &persona)
+    };
+    match mode {
+        Mode::Off => return Err("kapalı".into()),
+        Mode::Auto => s.ai.cfg.lock().unwrap().allow(chat_id, now)?,
+        Mode::Suggest => {}
+    }
+    let llm = s.ai.llm().ok_or("API anahtarı yok")?;
+    let text = clean_reply(&llm.generate(&prompt)?).ok_or("model yanıtlamamayı seçti")?;
+
+    if mode == Mode::Suggest {
+        s.ai.suggestions.lock().unwrap().insert(chat_id.to_string(), text.clone());
+        let name = s.data.lock().unwrap().chats.get(chat_id).map(|c| c.display_name()).unwrap_or_default();
+        crate::ui::notify(format!("✨ Yanıt önerisi · {name}"), text);
+        s.changed();
+        return Ok(());
+    }
+
+    // Auto: claim the slot first so parallel chats respect the limits.
+    {
+        let mut cfg = s.ai.cfg.lock().unwrap();
+        cfg.allow(chat_id, now)?;
+        cfg.record(chat_id, now);
+    }
+    s.ai.save();
+    if s.ai.simulate_typing.load(Ordering::Relaxed) {
+        s.send(Cmd::Typing { chat: chat_id.to_string() });
+        std::thread::sleep(typing_delay(&text));
+        // The user may have answered meanwhile.
+        let data = s.data.lock().unwrap();
+        if data.chats.get(chat_id).is_some_and(|c| c.msgs.last().is_some_and(|m| m.from_me)) {
+            return Err("kullanıcı yanıtladı".into());
+        }
+    }
+    s.send(Cmd::Send { chat: chat_id.to_string(), text, reply_to: None });
+    s.toast("✨ Otomatik yanıt gönderildi");
+    Ok(())
+}
+
+/// Runs `f` off the UI thread and hands its result back to it.
+fn background<T: Send + 'static>(
+    s: &Arc<Shared>,
+    f: impl FnOnce() -> T + Send + 'static,
+    done: impl FnOnce(&Arc<Shared>, T) + Send + 'static,
+) {
+    let s = s.clone();
+    std::thread::spawn(move || {
+        let r = f();
+        done(&s, r);
+        s.changed();
+    });
+}
+
+pub fn build_persona(s: &Arc<Shared>) {
+    let samples = own_samples(&s.data.lock().unwrap(), 600, 24_000);
+    if samples.len() < 5 {
+        set_status(s, "Kişilik için yeterli mesaj yok (en az 5 gönderilmiş mesaj gerekir).");
+        return;
+    }
+    let Some(llm) = s.ai.llm() else {
+        set_status(s, "Önce API anahtarını gir.");
+        return;
+    };
+    s.ai.persona_busy.store(true, Ordering::Relaxed);
+    set_status(s, &format!("{} mesajın Gemini'ye gönderildi, profil hazırlanıyor…", samples.len()));
+    let n = samples.len();
+    let prompt = persona_prompt(&samples);
+    background(s, move || llm.generate(&prompt), move |s, r| {
+        s.ai.persona_busy.store(false, Ordering::Relaxed);
+        match r {
+            Ok(p) => {
+                s.ai.cfg.lock().unwrap().persona = p;
+                s.ai.save();
+                s.ai.persona_fresh.store(true, Ordering::Release);
+                set_status(s, &format!("{n} mesajından oluşturuldu. İstersen düzenleyip kaydet."));
+            }
+            Err(e) => set_status(s, &e),
+        }
+    });
+}
+
+fn set_status(s: &Shared, text: &str) {
+    let text = SharedString::from(text);
+    s.ui_do(move |app| app.global::<AiState>().set_persona_status(text));
+}
+
+pub fn ask(s: &Arc<Shared>, chat_id: &str, ask: &str) {
+    let Some(llm) = s.ai.llm() else { return };
+    let persona = s.ai.cfg.lock().unwrap().persona.clone();
+    let prompt = {
+        let data = s.data.lock().unwrap();
+        let Some(chat) = data.chats.get(chat_id) else { return };
+        assistant_prompt(&data, chat, &persona, ask)
+    };
+    let shown = match ask {
+        "summary" => "Sohbeti özetle",
+        "draft" => "Benim tarzımda yanıt taslağı yaz",
+        "meaning" => "Ne demek istiyor?",
+        other => other,
+    };
+    s.ai.note(chat_id, "you", shown);
+    *s.ai.busy.lock().unwrap() = Some(chat_id.to_string());
+    let chat = chat_id.to_string();
+    background(s, move || llm.generate(&prompt), move |s, r| {
+        *s.ai.busy.lock().unwrap() = None;
+        match r {
+            Ok(t) => s.ai.note(&chat, "ai", &t),
+            Err(e) => s.ai.note(&chat, "error", &e),
+        }
+    });
+}
+
+// ---------------------------------------------------------------- UI glue
+
+/// Copies the AI state for the open chat into the window.
+pub fn sync_ui(app: &AppWindow, s: &Shared) {
+    let g = app.global::<AiState>();
+    let chat = app.get_current_chat_id().to_string();
+    let now = chrono::Utc::now().timestamp();
+    {
+        let cfg = s.ai.cfg.lock().unwrap();
+        g.set_configured(!cfg.api_key.trim().is_empty() || s.ai.llm_override.lock().unwrap().is_some());
+        g.set_mode(cfg.mode(&chat).as_str().into());
+        g.set_sent_today(format!("Son 24 saatte {}/{} otomatik yanıt.", cfg.sent_today(now), cfg.daily_cap).into());
+    }
+    g.set_is_group(chat.ends_with("@g.us"));
+    g.set_suggestion(s.ai.suggestions.lock().unwrap().get(&chat).cloned().unwrap_or_default().into());
+    g.set_busy(s.ai.busy.lock().unwrap().as_deref() == Some(chat.as_str()));
+    g.set_persona_busy(s.ai.persona_busy.load(Ordering::Relaxed));
+    if s.ai.persona_fresh.swap(false, Ordering::AcqRel) {
+        g.set_persona(s.ai.cfg.lock().unwrap().persona.clone().into());
+    }
+    let notes: Vec<AiNote> = s
+        .ai
+        .notes
+        .lock()
+        .unwrap()
+        .get(&chat)
+        .map(|v| v.iter().map(|(r, t)| AiNote { role: r.into(), text: t.into() }).collect())
+        .unwrap_or_default();
+    let current = g.get_notes();
+    let same = current.row_count() == notes.len()
+        && (0..notes.len()).all(|i| current.row_data(i).as_ref() == Some(&notes[i]));
+    if !same {
+        g.set_notes(ModelRc::new(VecModel::from(notes)));
+    }
+}
+
+fn load_settings_into_ui(app: &AppWindow, s: &Shared) {
+    let g = app.global::<AiState>();
+    let cfg = s.ai.cfg.lock().unwrap();
+    g.set_api_key(cfg.api_key.clone().into());
+    g.set_model(cfg.model.clone().into());
+    g.set_persona(cfg.persona.clone().into());
+    g.set_min_gap(cfg.min_gap_secs as i32);
+    g.set_daily_cap(cfg.daily_cap as i32);
+}
+
+use slint::Model;
+
+pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
+    let g = app.global::<AiState>();
+    load_settings_into_ui(app, shared);
+    if shared.ai.cfg.lock().unwrap().persona.is_empty() {
+        g.set_persona_status("Henüz kişilik yok.".into());
+    }
+
+    let weak = app.as_weak();
+    let s = shared.clone();
+    g.on_save_settings(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let g = app.global::<AiState>();
+        {
+            let mut cfg = s.ai.cfg.lock().unwrap();
+            cfg.api_key = g.get_api_key().trim().to_string();
+            let model = g.get_model().trim().to_string();
+            cfg.model = if model.is_empty() { DEFAULT_MODEL.into() } else { model };
+            cfg.persona = g.get_persona().to_string();
+            cfg.min_gap_secs = g.get_min_gap().max(30) as i64;
+            cfg.daily_cap = g.get_daily_cap().max(1) as u32;
+        }
+        s.ai.save();
+        g.set_settings_open(false);
+        crate::ui::show_toast(&app, "Asistan ayarları kaydedildi");
+        sync_ui(&app, &s);
+    });
+
+    let weak = app.as_weak();
+    let s = shared.clone();
+    g.on_test_key(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let g = app.global::<AiState>();
+        let key = g.get_api_key().to_string();
+        if key.trim().is_empty() {
+            g.set_key_status("Önce anahtarı yapıştır.".into());
+            return;
+        }
+        g.set_key_status("Deneniyor…".into());
+        let llm: Arc<dyn Llm> = match s.ai.llm_override.lock().unwrap().clone() {
+            Some(l) => l,
+            None => Arc::new(Gemini::new(&key, &g.get_model())),
+        };
+        let prompt = Prompt { system: String::new(), user: "Sadece 'tamam' yaz.".into(), temperature: 0.0 };
+        background(&s, move || llm.generate(&prompt), |s, r| {
+            let text = match r {
+                Ok(_) => "✓ Anahtar çalışıyor. Kaydet'e basmayı unutma.".to_string(),
+                Err(e) => format!("✕ {e}"),
+            };
+            s.ui_do(move |app| app.global::<AiState>().set_key_status(text.into()));
+        });
+    });
+
+    let weak = app.as_weak();
+    let s = shared.clone();
+    g.on_build_persona(move || {
+        let Some(app) = weak.upgrade() else { return };
+        // Use the key in the field even before it is saved.
+        let key = app.global::<AiState>().get_api_key().trim().to_string();
+        if !key.is_empty() {
+            let mut cfg = s.ai.cfg.lock().unwrap();
+            cfg.api_key = key;
+            cfg.model = app.global::<AiState>().get_model().trim().to_string();
+            if cfg.model.is_empty() {
+                cfg.model = DEFAULT_MODEL.into();
+            }
+        }
+        build_persona(&s);
+        sync_ui(&app, &s);
+    });
+
+    let weak = app.as_weak();
+    let s = shared.clone();
+    g.on_set_mode(move |mode| {
+        let Some(app) = weak.upgrade() else { return };
+        let chat = app.get_current_chat_id().to_string();
+        if chat.is_empty() {
+            return;
+        }
+        let mut mode = Mode::parse(&mode);
+        if mode == Mode::Auto && chat.ends_with("@g.us") {
+            mode = Mode::Suggest;
+        }
+        s.ai.cfg.lock().unwrap().set_mode(&chat, mode);
+        if mode == Mode::Off {
+            s.ai.suggestions.lock().unwrap().remove(&chat);
+        }
+        s.ai.save();
+        crate::ui::show_toast(
+            &app,
+            match mode {
+                Mode::Off => "Oto-yanıt kapalı",
+                Mode::Suggest => "Öneri modu açık",
+                Mode::Auto => "Oto-yanıt açık",
+            },
+        );
+        sync_ui(&app, &s);
+    });
+
+    let weak = app.as_weak();
+    let s = shared.clone();
+    g.on_ask(move |q| {
+        let Some(app) = weak.upgrade() else { return };
+        let q = q.trim().to_string();
+        if !q.is_empty() {
+            ask(&s, &app.get_current_chat_id(), &q);
+            sync_ui(&app, &s);
+        }
+    });
+
+    let weak = app.as_weak();
+    let s = shared.clone();
+    g.on_quick(move |kind| {
+        let Some(app) = weak.upgrade() else { return };
+        ask(&s, &app.get_current_chat_id(), &kind);
+        sync_ui(&app, &s);
+    });
+
+    let weak = app.as_weak();
+    g.on_use_text(move |text| {
+        let Some(app) = weak.upgrade() else { return };
+        app.set_draft(text);
+        app.invoke_focus_input();
+    });
+
+    let weak = app.as_weak();
+    let s = shared.clone();
+    g.on_send_suggestion(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let chat = app.get_current_chat_id().to_string();
+        if let Some(text) = s.ai.suggestions.lock().unwrap().remove(&chat) {
+            s.send(Cmd::Send { chat, text, reply_to: None });
+        }
+        crate::ui::refresh(&app, &s);
+    });
+
+    let weak = app.as_weak();
+    let s = shared.clone();
+    g.on_dismiss_suggestion(move || {
+        let Some(app) = weak.upgrade() else { return };
+        s.ai.suggestions.lock().unwrap().remove(app.get_current_chat_id().as_str());
+        sync_ui(&app, &s);
+    });
+
+    let weak = app.as_weak();
+    let s = shared.clone();
+    g.on_clear_notes(move || {
+        let Some(app) = weak.upgrade() else { return };
+        s.ai.notes.lock().unwrap().remove(app.get_current_chat_id().as_str());
+        sync_ui(&app, &s);
+    });
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::store::Msg;
+
+    /// Returns canned answers and records every prompt.
+    #[derive(Default)]
+    pub struct FakeLlm {
+        pub answers: Mutex<Vec<Result<String, String>>>,
+        pub prompts: Mutex<Vec<Prompt>>,
+    }
+
+    impl FakeLlm {
+        pub fn with(answers: &[&str]) -> Arc<Self> {
+            Arc::new(Self {
+                answers: Mutex::new(answers.iter().rev().map(|a| Ok(a.to_string())).collect()),
+                prompts: Mutex::default(),
+            })
+        }
+    }
+
+    impl Llm for FakeLlm {
+        fn generate(&self, prompt: &Prompt) -> Result<String, String> {
+            self.prompts.lock().unwrap().push(prompt.clone());
+            self.answers.lock().unwrap().pop().unwrap_or_else(|| Ok("tamam".into()))
+        }
+    }
+
+    fn m(id: &str, me: bool, text: &str, ts: i64) -> Msg {
+        Msg {
+            id: id.into(),
+            from_me: me,
+            sender: if me { "Sen".into() } else { "Ayşe".into() },
+            text: text.into(),
+            ts,
+            ..Default::default()
+        }
+    }
+
+    fn chat(id: &str, msgs: Vec<Msg>) -> Chat {
+        Chat { id: id.into(), name: Some("Ayşe".into()), msgs, ..Default::default() }
+    }
+
+    #[test]
+    fn gemini_request_shape() {
+        let g = Gemini::new(" KEY ", "models/gemini-x");
+        assert_eq!(g.key, "KEY");
+        assert_eq!(g.url(), "https://generativelanguage.googleapis.com/v1beta/models/gemini-x:generateContent");
+        assert!(!g.url().contains("KEY"));
+        assert_eq!(Gemini::new("k", " ").model, DEFAULT_MODEL);
+        let body = Gemini::body(&Prompt { system: "sys".into(), user: "merhaba".into(), temperature: 0.5 });
+        assert_eq!(body["contents"][0]["parts"][0]["text"], "merhaba");
+        assert_eq!(body["contents"][0]["role"], "user");
+        assert_eq!(body["systemInstruction"]["parts"][0]["text"], "sys");
+        assert_eq!(body["generationConfig"]["temperature"], 0.5);
+        let no_sys = Gemini::body(&Prompt { user: "x".into(), ..Default::default() });
+        assert!(no_sys.get("systemInstruction").is_none());
+    }
+
+    #[test]
+    fn gemini_response_parsing() {
+        let ok = r#"{"candidates":[{"content":{"parts":[{"text":"düşünce","thought":true},{"text":" Selam "},{"text":"🙂"}]},"finishReason":"STOP"}]}"#;
+        assert_eq!(Gemini::parse(200, ok).unwrap(), "Selam 🙂");
+        let empty = r#"{"candidates":[{"finishReason":"SAFETY"}]}"#;
+        assert!(Gemini::parse(200, empty).unwrap_err().contains("SAFETY"));
+        let blocked = r#"{"promptFeedback":{"blockReason":"OTHER"}}"#;
+        assert!(Gemini::parse(200, blocked).unwrap_err().contains("OTHER"));
+        let bad_key = r#"{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}"#;
+        assert_eq!(Gemini::parse(400, bad_key).unwrap_err(), "API anahtarı geçersiz");
+        assert!(Gemini::parse(429, "{}").unwrap_err().contains("kota"));
+        assert!(Gemini::parse(404, "{}").unwrap_err().contains("Model"));
+        assert_eq!(Gemini::parse(500, "not json").unwrap_err(), "Gemini hatası (500)");
+    }
+
+    /// Talks to a tiny local HTTP server to check the real request: path,
+    /// key header (not in the URL) and JSON body.
+    #[test]
+    fn gemini_http_roundtrip() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut head = Vec::new();
+            let mut len = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+                head.push(line);
+            }
+            let mut body = vec![0; len];
+            reader.read_exact(&mut body).unwrap();
+            let reply = r#"{"candidates":[{"content":{"parts":[{"text":"selam!"}]}}]}"#;
+            let mut stream = stream;
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+            (head, String::from_utf8(body).unwrap())
+        });
+        let mut g = Gemini::new("SECRET", "gemini-test");
+        g.base = format!("http://{addr}/v1beta");
+        let out = g.generate(&Prompt { system: "s".into(), user: "u".into(), temperature: 0.1 }).unwrap();
+        assert_eq!(out, "selam!");
+        let (head, body) = server.join().unwrap();
+        assert!(head[0].starts_with("POST /v1beta/models/gemini-test:generateContent HTTP/1.1"), "{}", head[0]);
+        assert!(!head[0].contains("SECRET"));
+        assert!(head.iter().any(|h| h.to_lowercase() == "x-goog-api-key: secret\r\n"));
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["contents"][0]["parts"][0]["text"], "u");
+    }
+
+    #[test]
+    fn samples_are_own_recent_unique_text() {
+        let mut d = Data::default();
+        let mut c = chat("a@s.whatsapp.net", vec![m("1", true, "eski", 1), m("2", false, "onun", 2), m("3", true, "yeni 😂", 3), m("4", true, "yeni 😂", 4)]);
+        let mut photo = m("5", true, "📷 Fotoğraf", 5);
+        photo.media = "image".into();
+        let mut gone = m("6", true, "silindi", 6);
+        gone.deleted = true;
+        c.msgs.push(photo);
+        c.msgs.push(gone);
+        c.msgs.push(m("7", true, "  ", 7));
+        d.chats.insert(c.id.clone(), c);
+        d.chats.insert("g@g.us".into(), chat("g@g.us", vec![m("8", true, "gruptan", 8)]));
+        assert_eq!(own_samples(&d, 100, 10_000), vec!["gruptan", "yeni 😂", "eski"]);
+        assert_eq!(own_samples(&d, 2, 10_000), vec!["gruptan", "yeni 😂"]);
+        assert_eq!(own_samples(&d, 100, 10), vec!["gruptan"]);
+    }
+
+    #[test]
+    fn stats_describe_style() {
+        let s: Vec<String> = ["naber 😂", "iyi ya sen", "Tamam.", "😂😂 olur"].iter().map(|s| s.to_string()).collect();
+        let st = style_stats(&s);
+        assert!(st.starts_with("4 mesaj, ortalama 2.0 kelime"), "{st}");
+        assert!(st.contains("Emojili mesaj oranı %50 (en sık: 😂)"), "{st}");
+        assert!(st.contains("Küçük harfle başlayan %50"), "{st}");
+        assert!(st.contains("Noktalama ile biten %25"), "{st}");
+        assert_eq!(style_stats(&[]), "");
+        let p = persona_prompt(&["a\nb".to_string()]);
+        assert!(p.user.contains("a ⏎ b"));
+        assert!(p.system.contains("kişisel bilgi yazma"));
+    }
+
+    #[test]
+    fn limits() {
+        let mut c = Config { min_gap_secs: 120, daily_cap: 3, ..Default::default() };
+        assert!(c.allow("a", 1000).is_ok());
+        c.record("a", 1000);
+        assert_eq!(c.allow("b", 1010), Err("çok sık"));
+        assert!(c.allow("b", 1030).is_ok());
+        assert_eq!(c.allow("a", 1100), Err("bu sohbette bekleme süresi dolmadı"));
+        assert!(c.allow("a", 1121).is_ok());
+        c.record("b", 1030);
+        c.record("a", 1200);
+        assert_eq!(c.allow("c", 2000), Err("günlük sınır doldu"));
+        assert_eq!(c.sent_today(2000), 3);
+        // A day later the old replies no longer count, and get dropped.
+        assert!(c.allow("c", 1000 + 86_400 + 300).is_ok());
+        c.record("c", 1000 + 86_400 + 300);
+        assert_eq!(c.sent.len(), 1);
+    }
+
+    #[test]
+    fn modes_roundtrip_and_key_stays_local() {
+        let dir = std::env::temp_dir().join(format!("hafif-ai-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ai.json");
+        let mut c = Config { api_key: "k".into(), ..Default::default() };
+        c.set_mode("x", Mode::Auto);
+        c.set_mode("y", Mode::Suggest);
+        c.set_mode("y", Mode::Off);
+        c.save(&path).unwrap();
+        let back = Config::load(&path);
+        assert_eq!(back.mode("x"), Mode::Auto);
+        assert_eq!(back.mode("y"), Mode::Off);
+        assert_eq!(back.api_key, "k");
+        assert_eq!(Config::load(&dir.join("missing.json")).model, DEFAULT_MODEL);
+        // The key file must never be committed.
+        let ignore = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/.gitignore")).unwrap();
+        assert!(ignore.lines().any(|l| l == "ai.json"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reply_needed_only_for_fresh_incoming() {
+        let now = 10_000;
+        assert!(needs_reply(&chat("a", vec![m("1", false, "naber", now - 30)]), now));
+        assert!(!needs_reply(&chat("a", vec![m("1", false, "naber", now - 3600)]), now));
+        assert!(!needs_reply(&chat("a", vec![m("1", false, "", now - 30)]), now));
+        assert!(!needs_reply(&chat("a", vec![m("1", false, "x", now - 30), m("2", true, "y", now - 20)]), now));
+        // The user wrote a minute ago: they are around, stay out of it.
+        assert!(!needs_reply(&chat("a", vec![m("2", true, "y", now - 60), m("1", false, "x", now - 30)]), now));
+        assert!(needs_reply(&chat("a", vec![m("2", true, "y", now - 600), m("1", false, "x", now - 30)]), now));
+        assert!(!needs_reply(&chat("a", vec![]), now));
+    }
+
+    #[test]
+    fn replies_are_cleaned() {
+        assert_eq!(clean_reply("  \"Ben: tamamdır 👍\" "), Some("tamamdır 👍".into()));
+        assert_eq!(clean_reply("[SKIP]"), None);
+        assert_eq!(clean_reply("  "), None);
+        assert!(typing_delay("kısa") < typing_delay(&"uzun ".repeat(20)));
+        assert!(typing_delay(&"x".repeat(5000)) <= Duration::from_secs(9));
+    }
+
+    #[test]
+    fn prompts_carry_persona_and_transcript() {
+        let mut d = Data::default();
+        let mut q = m("2", false, "geliyor musun", 200);
+        q.quote = Some(crate::store::Quote { id: "1".into(), sender: "Sen".into(), text: "yarın?".into() });
+        let c = chat("a@s.whatsapp.net", vec![m("1", true, "yarın?", 100), q]);
+        d.chats.insert(c.id.clone(), c.clone());
+        let p = reply_prompt(&d, &c, "kısa yazar, 😂 sever");
+        assert!(p.system.contains("kısa yazar, 😂 sever"));
+        assert!(p.system.contains(SKIP));
+        assert!(p.user.contains("Ben: yarın?"));
+        assert!(p.user.contains("Ayşe: geliyor musun (yanıtladığı: \"yarın?\")"));
+        let a = assistant_prompt(&d, &c, "", "summary");
+        assert!(a.user.contains("özetle"));
+        assert!(a.system.contains("Kişilik profili yok"));
+        let free = assistant_prompt(&d, &c, "", "Ne zaman buluşuyoruz?");
+        assert!(free.user.ends_with("İstek: Ne zaman buluşuyoruz?"));
+    }
+}

@@ -402,3 +402,197 @@ fn hover_menu_button_is_reachable() {
     let t = setup("main");
     assert!(!t.by_label("Seçenekler").is_empty());
 }
+
+// ---------------------------------------------------------------- Gemini
+
+use crate::ai::{self, Mode, tests::FakeLlm};
+use crate::AiState;
+
+impl Ui {
+    fn ai(&self) -> AiState<'_> {
+        self.app.global::<AiState>()
+    }
+    fn fake(&self, answers: &[&str]) -> Arc<FakeLlm> {
+        let f = FakeLlm::with(answers);
+        *self.s.ai.llm_override.lock().unwrap() = Some(f.clone());
+        self.s.ai.simulate_typing.store(false, std::sync::atomic::Ordering::Relaxed);
+        f
+    }
+    fn incoming(&self, chat: &str, id: &str, text: &str, now: i64) {
+        self.s.data.lock().unwrap().add_msg(
+            chat,
+            store::Msg { id: id.into(), sender: "Ayşe".into(), text: text.into(), ts: now, ..Default::default() },
+        );
+    }
+    /// Local sends use the wall clock; move the newest own message to the
+    /// test's clock so the order stays right.
+    fn sent_at(&self, chat: &str, ts: i64) {
+        let mut data = self.s.data.lock().unwrap();
+        let c = data.chats.get_mut(chat).unwrap();
+        let m = c.msgs.iter_mut().filter(|m| m.id.starts_with("demo-")).max_by_key(|m| m.id.clone()).unwrap();
+        m.ts = ts;
+        c.msgs.sort_by_key(|m| m.ts);
+    }
+    /// Waits for a background Gemini call to finish.
+    fn wait(&self, done: impl Fn() -> bool) {
+        for _ in 0..200 {
+            if done() {
+                self.refresh();
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("timed out");
+    }
+}
+
+#[test]
+fn ai_panel_opens_and_summarises_chat() {
+    let t = setup("main");
+    let fake = t.fake(&["• Akşam 8'de buluşma"]);
+    t.refresh();
+    assert!(t.by_label("Asistan paneli").is_empty());
+    t.click("Asistan");
+    assert!(t.ai().get_panel_open());
+    assert!(!t.by_label("Asistan paneli").is_empty());
+    t.click("Özetle");
+    t.wait(|| t.s.ai.busy.lock().unwrap().is_none() && t.s.ai.notes.lock().unwrap()[DM].len() == 2);
+    let notes: Vec<String> = t.ai().get_notes().iter().map(|n| format!("{}:{}", n.role, n.text)).collect();
+    assert_eq!(notes, vec!["you:Sohbeti özetle", "ai:• Akşam 8'de buluşma"]);
+    // The model saw the chat.
+    assert!(fake.prompts.lock().unwrap()[0].user.contains("Ayşe: Akşam geliyor musun?"));
+    // An answer can go into the message box.
+    t.click("Mesaja koy");
+    assert_eq!(t.app.get_draft(), "• Akşam 8'de buluşma");
+    // Notes belong to their chat.
+    t.click("Halı saha");
+    assert_eq!(t.ai().get_notes().row_count(), 0);
+}
+
+#[test]
+fn ai_free_question_and_errors_show_in_panel() {
+    let t = setup("main");
+    let fake = t.fake(&[]);
+    fake.answers.lock().unwrap().push(Err("Gemini kotası doldu, biraz sonra tekrar dene".into()));
+    t.ai().set_panel_open(true);
+    t.refresh();
+    t.ai().invoke_ask("Ne zaman buluşuyoruz?".into());
+    t.wait(|| t.s.ai.busy.lock().unwrap().is_none());
+    let last = t.ai().get_notes().row_data(1).unwrap();
+    assert_eq!(last.role, "error");
+    assert!(fake.prompts.lock().unwrap()[0].user.ends_with("İstek: Ne zaman buluşuyoruz?"));
+}
+
+#[test]
+fn ai_suggest_mode_waits_for_approval() {
+    let t = setup("main");
+    let fake = t.fake(&["8'de oradayım 👍"]);
+    t.ai().set_panel_open(true);
+    t.refresh();
+    t.click("Öner, ben onaylayayım");
+    assert_eq!(t.s.ai.cfg.lock().unwrap().mode(DM), Mode::Suggest);
+    assert_eq!(t.ai().get_mode(), "suggest");
+    assert!(!t.by_label("Oto-yanıt durumu").is_empty(), "header shows the mode");
+    t.incoming(DM, "in1", "akşam geliyor musun?", chrono::Utc::now().timestamp());
+    let now = chrono::Utc::now().timestamp();
+    // The user wrote a minute ago in the sample chat: nothing happens.
+    assert!(ai::auto_reply(&t.s, DM, now).is_err());
+    assert!(fake.prompts.lock().unwrap().is_empty());
+    // Later, with the user away, a suggestion appears but nothing is sent.
+    ai::auto_reply(&t.s, DM, now + 200).unwrap();
+    t.refresh();
+    assert_eq!(t.ai().get_suggestion(), "8'de oradayım 👍");
+    assert_ne!(t.texts().last().unwrap(), "8'de oradayım 👍");
+    assert!(fake.prompts.lock().unwrap()[0].system.contains("ağzından"));
+    t.click("Yanıtı gönder");
+    t.refresh();
+    assert_eq!(t.texts().last().unwrap(), "8'de oradayım 👍");
+    assert_eq!(t.ai().get_suggestion(), "");
+}
+
+#[test]
+fn ai_auto_mode_sends_within_limits() {
+    let t = setup("main");
+    t.fake(&["tamamdır 😂", "olur", "[SKIP]"]);
+    t.ai().set_panel_open(true);
+    t.refresh();
+    t.click("Otomatik");
+    assert_eq!(t.ai().get_mode(), "auto");
+    t.s.ai.cfg.lock().unwrap().min_gap_secs = 600;
+    let now = chrono::Utc::now().timestamp() + 200;
+    t.incoming(DM, "in1", "naber", now - 10);
+    ai::auto_reply(&t.s, DM, now).unwrap();
+    t.sent_at(DM, now + 5);
+    t.refresh();
+    assert_eq!(t.texts().last().unwrap(), "tamamdır 😂");
+    assert_eq!(t.s.ai.cfg.lock().unwrap().sent_today(now), 1);
+    // A new message right away: the per-chat wait holds it back.
+    t.incoming(DM, "in2", "orada mısın", now + 190);
+    let err = ai::auto_reply(&t.s, DM, now + 200).unwrap_err();
+    assert!(err.contains("bekleme"), "{err}");
+    // The limits survive a restart: they are in ai.json.
+    let saved = std::fs::read_to_string(t._dir.join("ai.json")).unwrap();
+    assert!(saved.contains(DM));
+    // Later it answers again.
+    t.incoming(DM, "in3", "geliyor musun", now + 3590);
+    ai::auto_reply(&t.s, DM, now + 3600).unwrap();
+    t.sent_at(DM, now + 3605);
+    t.refresh();
+    assert_eq!(t.texts().last().unwrap(), "olur");
+    // Nothing new from Ayşe: no reply to our own message.
+    assert_eq!(ai::auto_reply(&t.s, DM, now + 7200), Err("yanıt gerekmiyor".into()));
+    // The model may decline to answer (e.g. "are you a bot?").
+    t.incoming(DM, "in4", "bot musun?", now + 7190);
+    assert_eq!(ai::auto_reply(&t.s, DM, now + 7200), Err("model yanıtlamamayı seçti".into()));
+    t.refresh();
+    assert_eq!(t.texts().last().unwrap(), "bot musun?");
+}
+
+#[test]
+fn ai_groups_only_get_suggestions() {
+    let t = setup("main");
+    t.fake(&["selam"]);
+    t.click("Halı saha");
+    t.ai().set_panel_open(true);
+    t.refresh();
+    assert!(t.ai().get_is_group());
+    t.ai().invoke_set_mode("auto".into());
+    assert_eq!(t.s.ai.cfg.lock().unwrap().mode(GROUP), Mode::Suggest);
+    t.click("Kapalı");
+    assert_eq!(t.s.ai.cfg.lock().unwrap().mode(GROUP), Mode::Off);
+    assert!(t.by_label("Oto-yanıt durumu").is_empty());
+}
+
+#[test]
+fn ai_settings_save_key_and_build_persona() {
+    let t = setup("main");
+    t.click("Asistan ayarları aç");
+    t.refresh();
+    assert!(!t.by_label("Asistan ayarları").is_empty());
+    t.ai().set_api_key("  AIza-test  ".into());
+    t.click("2 dk");
+    t.click("10 yanıt");
+    let fake = t.fake(&["Genel ton: samimi"]);
+    t.click("Mesajlarımı tara ve oluştur");
+    t.wait(|| !t.s.ai.persona_busy.load(std::sync::atomic::Ordering::Relaxed) && !t.s.ai.cfg.lock().unwrap().persona.is_empty());
+    let prompt = fake.prompts.lock().unwrap()[0].clone();
+    // Only own messages go to Gemini.
+    assert!(prompt.user.contains("Uçuyor 🚀 RAM 30 MB"));
+    assert!(!prompt.user.contains("Akşam geliyor musun?"));
+    t.click("Kaydet");
+    assert!(!t.ai().get_settings_open());
+    let cfg = crate::ai::Config::load(&t._dir.join("ai.json"));
+    assert_eq!(cfg.api_key, "AIza-test");
+    assert_eq!(cfg.persona, "Genel ton: samimi");
+    assert_eq!(cfg.daily_cap, 10);
+    assert_eq!(cfg.min_gap_secs, 120);
+}
+
+#[test]
+fn ai_demo_mode_shows_panel() {
+    let t = setup("ai");
+    assert!(t.ai().get_panel_open());
+    assert_eq!(t.ai().get_mode(), "suggest");
+    assert!(!t.ai().get_suggestion().is_empty());
+    assert_eq!(t.ai().get_notes().row_count(), 2);
+}
