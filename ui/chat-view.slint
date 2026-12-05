@@ -3,7 +3,7 @@
 
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ChatItem, MsgItem, StickerItem } from "types.slint";
+import { ChatItem, MsgItem, PollOption, StickerItem } from "types.slint";
 import { Avatar, Glass, GlassField, JumpButton, PrimaryButton, SendButton, Toast } from "widgets.slint";
 import { AttachRow, Icons, MenuDivider, MenuPanel, MenuRow, MenuTitle, MoreButton, PinIcon, ReactionBar, Ticks, ToolButton } from "controls.slint";
 import { VoiceState, VoicePlayer, VoiceAurora, NoteText, TextChip } from "voice.slint";
@@ -62,6 +62,116 @@ component FileBadge inherits Rectangle {
     }
 }
 
+// A poll: the question, one row per option with a vote bar, and who voted.
+component PollCard inherits VerticalLayout {
+    in property <MsgItem> msg;
+    callback vote(string);
+    property <bool> show-voters;
+    property <color> meta: msg.mine ? Theme.bubble-out-meta : Theme.faint;
+    property <color> fill: msg.mine ? #ffffffe0 : Theme.accent;
+    spacing: 8px;
+    min-width: 250px;
+    Text {
+        text: msg.text;
+        color: Theme.text;
+        font-size: 15px;
+        font-weight: 600;
+        wrap: word-wrap;
+    }
+    Text {
+        text: msg.poll-multi ? "Birden fazla seçebilirsin" : "Bir seçenek seç";
+        color: root.meta;
+        font-size: 11px;
+    }
+    for o in msg.poll-options: Rectangle {
+        border-radius: 10px;
+        background: ta.has-hover ? #ffffff12 : transparent;
+        accessible-role: button;
+        accessible-label: "Oy: " + o.name;
+        accessible-checked: o.mine;
+        accessible-action-default => { root.vote(o.name); }
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.vote(o.name); }
+        }
+        VerticalLayout {
+            padding: 4px;
+            padding-top: 5px;
+            spacing: 5px;
+            HorizontalLayout {
+                spacing: 9px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 18px;
+                        height: 18px;
+                        border-radius: msg.poll-multi ? 5px : 9px;
+                        border-width: o.mine ? 0px : 1.5px;
+                        border-color: #ffffff80;
+                        background: o.mine ? root.fill : transparent;
+                        if o.mine: Path {
+                            width: 11px;
+                            height: 11px;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            stroke: msg.mine ? Theme.accent.darker(30%) : white;
+                            stroke-width: 3px;
+                            commands: "M 4 12.5 L 9.5 18 L 20 6";
+                        }
+                    }
+                }
+                Text {
+                    text: o.name;
+                    color: Theme.text;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: o.count;
+                    color: root.meta;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+            Rectangle {
+                height: 5px;
+                border-radius: 2.5px;
+                background: #ffffff1c;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * clamp(o.share, 0, 1);
+                    border-radius: 2.5px;
+                    background: root.fill;
+                    animate width { duration: 250ms; easing: ease-out; }
+                }
+            }
+            if root.show-voters && o.voters != "": Text {
+                text: o.voters;
+                color: root.meta;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: msg.poll-summary;
+            color: root.meta;
+            font-size: 11px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        TextChip {
+            label: root.show-voters ? "Oyları gizle" : "Oyları gör";
+            clicked => { root.show-voters = !root.show-voters; }
+        }
+    }
+}
+
 component Bubble inherits VerticalLayout {
     in property <MsgItem> msg;
     in property <length> max-bubble-width;
@@ -77,6 +187,7 @@ component Bubble inherits VerticalLayout {
     property <bool> visual: !msg.deleted && msg.has-thumb && (sticker || msg.media == "image" || msg.media == "video");
     property <bool> file: !msg.deleted && !msg.voice && !visual
         && (msg.media == "document" || msg.media == "audio" || msg.media == "image" || msg.media == "video");
+    property <bool> poll: !msg.deleted && msg.poll-options.length > 0;
     property <length> frame-width: sticker ? 150px : min(root.max-bubble-width - 16px, 300px);
     property <length> frame-height: sticker ? 150px
         : clamp(frame-width * (msg.ratio > 0 ? msg.ratio : 0.75), 90px, 380px);
@@ -281,6 +392,10 @@ component Bubble inherits VerticalLayout {
                     duration: msg.duration;
                     mine: msg.mine;
                 }
+                if root.poll: PollCard {
+                    msg: msg;
+                    vote(o) => { root.action("vote", o); }
+                }
                 // Document, audio file, or a picture without a preview yet.
                 if root.file: HorizontalLayout {
                     spacing: 10px;
@@ -318,7 +433,7 @@ component Bubble inherits VerticalLayout {
                         clicked => { root.action("open", ""); }
                     }
                 }
-                if !root.sticker && !msg.voice && (msg.deleted || msg.text != ""): HorizontalLayout {
+                if !root.sticker && !msg.voice && !root.poll && (msg.deleted || msg.text != ""): HorizontalLayout {
                     padding-left: root.visual ? 8px : 0px;
                     padding-right: root.visual ? 8px : 0px;
                     Text {

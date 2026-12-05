@@ -41,6 +41,8 @@ pub enum Cmd {
     /// Downloads a photo so its bubble shows it (see `media::download`).
     FetchMedia { chat: String, id: String },
     Poll { chat: String, question: String, options: Vec<String> },
+    /// Our choice in a poll; empty takes the vote back.
+    Vote { chat: String, id: String, options: Vec<String> },
     PairPhone(String),
     /// Voice note: mono samples at `voice::VOICE_RATE`.
     SendVoice { chat: String, pcm: Vec<f32> },
@@ -163,6 +165,7 @@ pub fn apply_local(s: &Arc<Shared>, cmd: &Cmd) {
             data.chat_mut(chat).auto_translate = *on;
             true
         }
+        Cmd::Vote { chat, id, options } => data.set_vote(chat, id, "", options.clone()),
         Cmd::Transcribe { chat, id } => data.set_busy(chat, id, "Yazıya dökülüyor…"),
         Cmd::Translate { chat, id } => data.set_busy(chat, id, "Çevriliyor…"),
         _ => false,
@@ -319,6 +322,24 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
             Cmd::Poll { chat, question, options } => {
                 crate::media::send_poll(s.clone(), client, chat, question, options).await;
                 Ok(())
+            }
+            Cmd::Vote { chat, id, options } => {
+                let poll = {
+                    let mut data = s.data.lock().unwrap();
+                    data.msg_mut(&chat, &id).and_then(|m| m.poll.as_deref().cloned())
+                };
+                let poll = poll.ok_or("anket bulunamadı")?;
+                if poll.secret.is_empty() {
+                    return Err("bu ankete buradan oy verilemiyor, telefonundan ver".into());
+                }
+                let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
+                let creator: Jid = poll.creator.parse().map_err(|e| format!("{e}"))?;
+                client
+                    .polls()
+                    .vote_raw(jid, &id, &creator, &poll.secret, &options)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
             }
             Cmd::SendVoice { chat, pcm } => {
                 send_voice(s.clone(), client, chat, pcm).await;
@@ -649,10 +670,10 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
         Event::TemporaryBan(b) => {
             s.set_connection_status(&format!("WhatsApp hesabı geçici olarak kısıtladı ({:?})", b.code));
         }
-        Event::Messages(batch) => on_messages(s, batch),
+        Event::Messages(batch) => on_messages(s, batch, client),
         Event::HistorySync(h) => {
             let Some(hs) = h.get() else { return };
-            on_history_sync(s, hs);
+            on_history_sync(s, hs, client.pn().map(|j| j.to_non_ad_string()));
         }
         _ => {}
     }
@@ -679,7 +700,49 @@ pub enum Inbound {
     Revoke { target: String },
     Edit { target: String, text: String },
     Pin { target: String, pinned: bool },
+    /// An encrypted poll vote for the poll with id `target`.
+    Vote { target: String, payload: Vec<u8>, iv: Vec<u8> },
     Ignore,
+}
+
+/// The poll in a message, whichever version of the poll message it uses.
+pub fn poll_creation(base: &wa::Message) -> Option<&wa::message::PollCreationMessage> {
+    [
+        &base.poll_creation_message,
+        &base.poll_creation_message_v2,
+        &base.poll_creation_message_v3,
+        &base.poll_creation_message_v5,
+        &base.poll_creation_message_v6,
+    ]
+    .into_iter()
+    .find_map(|p| p.as_option())
+}
+
+/// Options and secret of a poll message. `creator` is filled in by the caller.
+pub fn poll_of(msg: &wa::Message) -> Option<store::Poll> {
+    let p = poll_creation(msg.get_base_message())?;
+    let secret = [msg, msg.get_base_message()]
+        .into_iter()
+        .find_map(|m| m.message_context_info.as_option().and_then(|c| c.message_secret.clone()))
+        .unwrap_or_default();
+    Some(store::Poll {
+        options: p.options.iter().filter_map(|o| o.option_name.clone()).collect(),
+        selectable: p.selectable_options_count.unwrap_or(0),
+        secret,
+        ..Default::default()
+    })
+}
+
+/// Option names whose hashes a decrypted vote lists.
+pub fn options_for_hashes(options: &[String], hashes: &[Vec<u8>]) -> Vec<String> {
+    options
+        .iter()
+        .filter(|o| {
+            let h = whatsapp_rust::wacore::poll::compute_option_hash(o);
+            hashes.iter().any(|x| x.as_slice() == h)
+        })
+        .cloned()
+        .collect()
 }
 
 pub fn classify(msg: &wa::Message) -> Inbound {
@@ -715,6 +778,16 @@ pub fn classify(msg: &wa::Message) -> Inbound {
             _ => Inbound::Ignore,
         };
     }
+    if let Some(u) = base.poll_update_message.as_option() {
+        let target = u.poll_creation_message_key.as_option().and_then(|k| k.id.clone()).unwrap_or_default();
+        let vote = u.vote.as_option();
+        let payload = vote.and_then(|v| v.enc_payload.clone()).unwrap_or_default();
+        let iv = vote.and_then(|v| v.enc_iv.clone()).unwrap_or_default();
+        if target.is_empty() || payload.is_empty() {
+            return Inbound::Ignore;
+        }
+        return Inbound::Vote { target, payload, iv };
+    }
     let Some(text) = describe(msg) else { return Inbound::Ignore };
     let (media, thumb) = if let Some(i) = base.image_message.as_option() {
         ("image", i.jpeg_thumbnail.clone())
@@ -726,6 +799,8 @@ pub fn classify(msg: &wa::Message) -> Inbound {
         ("document", d.jpeg_thumbnail.clone())
     } else if base.sticker_message.is_set() {
         ("sticker", None)
+    } else if poll_creation(base).is_some() {
+        ("poll", None)
     } else {
         ("", None)
     };
@@ -799,7 +874,7 @@ pub fn describe(msg: &wa::Message) -> Option<String> {
         let name = c.display_name.clone().unwrap_or_default();
         return Some(format!("👤 {name}").trim_end().to_string());
     }
-    if let Some(p) = base.poll_creation_message.as_option() {
+    if let Some(p) = poll_creation(base) {
         return Some(format!("📊 {}", p.name.clone().unwrap_or_default()).trim_end().to_string());
     }
     None
@@ -1034,7 +1109,7 @@ async fn send_voice(s: Arc<Shared>, client: Arc<Client>, chat: String, pcm: Vec<
     s.changed();
 }
 
-fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
+fn on_messages(s: &Arc<Shared>, batch: &MessageBatch, client: &Arc<Client>) {
     let live = matches!(batch.origin, BatchOrigin::Live);
     let current = s.current.lock().unwrap().clone();
     let focused = s.focused.load(Ordering::Relaxed);
@@ -1044,6 +1119,7 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
     let mut answer = Vec::new();
     let mut translate_now = Vec::new();
     let mut learned = false;
+    let mut votes = Vec::new();
     for m in batch.iter() {
         let info = &m.info;
         if info.is_status_stanza {
@@ -1078,6 +1154,17 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
             }
             Inbound::Pin { target, pinned } => {
                 data.pin_msg(&chat_id, &target, pinned);
+                continue;
+            }
+            Inbound::Vote { target, payload, iv } => {
+                votes.push(Vote {
+                    chat: chat_id.clone(),
+                    poll: target,
+                    voter_key: by.clone(),
+                    voter: info.source.sender.clone(),
+                    payload,
+                    iv,
+                });
                 continue;
             }
             Inbound::Show { text, media, thumb, quote } => {
@@ -1122,6 +1209,10 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
                         media: media.to_string(),
                         has_thumb,
                         forwarded: forward_score(&m.message),
+                        poll: poll_of(&m.message).map(|mut p| {
+                            p.creator = sender_id.clone();
+                            Box::new(p)
+                        }),
                         ..media_fields(&m.message)
                     },
                 );
@@ -1169,6 +1260,11 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
         s.merge_lid_chats();
     }
     s.changed();
+    for v in votes {
+        let s = s.clone();
+        let client = client.clone();
+        tokio::spawn(async move { apply_vote(&s, &client, v).await });
+    }
     if !read_now.is_empty() {
         s.send(Cmd::Read { chat: current, items: read_now });
     }
@@ -1183,6 +1279,43 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
     }
 }
 
+/// A poll vote waiting to be decrypted.
+struct Vote {
+    chat: String,
+    poll: String,
+    /// Key in `Poll::votes`: "" for us, else the voter's JID.
+    voter_key: String,
+    voter: Jid,
+    payload: Vec<u8>,
+    iv: Vec<u8>,
+}
+
+async fn apply_vote(s: &Arc<Shared>, client: &Client, v: Vote) {
+    let found = {
+        let mut data = s.data.lock().unwrap();
+        data.msg_mut(&v.chat, &v.poll).and_then(|m| m.poll.as_deref().cloned())
+    };
+    let Some(poll) = found else {
+        log::debug!("vote for unknown poll {}", v.poll);
+        return;
+    };
+    let Ok(creator) = poll.creator.parse::<Jid>() else { return };
+    if poll.secret.is_empty() {
+        log::debug!("poll {} has no secret, vote not readable", v.poll);
+        return;
+    }
+    let ct = whatsapp_rust::PollVoteCiphertext { enc_payload: &v.payload, enc_iv: &v.iv };
+    match client.polls().decrypt_vote_raw(ct, &poll.secret, &v.poll, &creator, &v.voter).await {
+        Ok(hashes) => {
+            let choice = options_for_hashes(&poll.options, &hashes);
+            if s.data.lock().unwrap().set_vote(&v.chat, &v.poll, &v.voter_key, choice) {
+                s.changed();
+            }
+        }
+        Err(e) => log::warn!("poll vote unreadable: {e}"),
+    }
+}
+
 /// WebMessageInfo.Status to our ack values.
 pub fn history_ack(status: Option<i32>) -> u8 {
     match status.unwrap_or(2) {
@@ -1193,7 +1326,7 @@ pub fn history_ack(status: Option<i32>) -> u8 {
     }
 }
 
-fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync) {
+fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync, own: Option<String>) {
     {
         let mut data = s.data.lock().unwrap();
         for m in &hs.phone_number_to_lid_mappings {
@@ -1268,10 +1401,36 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync) {
                             sender: data.names.get(&p).cloned().unwrap_or_else(|| "Mesaj".into()),
                             text: qtext,
                         });
+                        let poll = poll_of(msg).map(|mut p| {
+                            p.creator = if from_me { own.clone().unwrap_or_default() } else { participant.clone() };
+                            if p.secret.is_empty() {
+                                p.secret = wmi.message_secret.clone().unwrap_or_default();
+                            }
+                            // Votes that came with the history are already decrypted.
+                            for u in &wmi.poll_updates {
+                                let Some(key) = u.poll_update_message_key.as_option() else { continue };
+                                let voter = if key.from_me.unwrap_or(false) {
+                                    String::new()
+                                } else {
+                                    let v = key.participant.clone().or_else(|| key.remote_jid.clone()).unwrap_or_default();
+                                    data.resolve(&v).to_string()
+                                };
+                                let hashes =
+                                    u.vote.as_option().map(|v| v.selected_options.clone()).unwrap_or_default();
+                                let choice = options_for_hashes(&p.options, &hashes);
+                                if choice.is_empty() {
+                                    p.votes.remove(&voter);
+                                } else {
+                                    p.votes.insert(voter, choice);
+                                }
+                            }
+                            Box::new(p)
+                        });
                         data.add_msg(
                             &id,
                             Msg {
                                 id: msg_id,
+                                poll,
                                 from_me,
                                 sender,
                                 sender_id: participant,
@@ -1299,7 +1458,7 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync) {
                     Inbound::Pin { target, pinned } => {
                         data.pin_msg(&id, &target, pinned);
                     }
-                    Inbound::Ignore => {}
+                    Inbound::Vote { .. } | Inbound::Ignore => {}
                 }
             }
             let known_name = data.names.get(&id).cloned();
@@ -1656,6 +1815,45 @@ mod tests {
         p.name = Some("Pizza mı?".into());
         m.poll_creation_message = MessageField::some(p);
         assert_eq!(describe(&m).unwrap(), "📊 Pizza mı?");
+    }
+
+    #[test]
+    fn classify_poll_and_vote() {
+        let mut m = wa::Message::default();
+        let mut p = wa::message::PollCreationMessage::default();
+        p.name = Some("Ne yiyelim?".into());
+        for o in ["Pizza", "Döner"] {
+            let mut opt = wa::message::poll_creation_message::Option::default();
+            opt.option_name = Some(o.into());
+            p.options.push(opt);
+        }
+        p.selectable_options_count = Some(1);
+        m.poll_creation_message_v3 = MessageField::some(p);
+        let mut ctx = wa::MessageContextInfo::default();
+        ctx.message_secret = Some(vec![7; 32]);
+        m.message_context_info = MessageField::some(ctx);
+        match classify(&m) {
+            Inbound::Show { text, media, .. } => assert_eq!((text.as_str(), media), ("📊 Ne yiyelim?", "poll")),
+            other => panic!("{other:?}"),
+        }
+        let poll = poll_of(&m).unwrap();
+        assert_eq!(poll.options, ["Pizza", "Döner"]);
+        assert_eq!(poll.selectable, 1);
+        assert_eq!(poll.secret, vec![7; 32]);
+
+        let hashes = vec![whatsapp_rust::wacore::poll::compute_option_hash("Döner").to_vec()];
+        assert_eq!(options_for_hashes(&poll.options, &hashes), ["Döner"]);
+        assert!(options_for_hashes(&poll.options, &[]).is_empty());
+
+        let mut v = wa::Message::default();
+        let mut u = wa::message::PollUpdateMessage::default();
+        u.poll_creation_message_key = key("POLL1");
+        let mut enc = wa::message::PollEncValue::default();
+        enc.enc_payload = Some(vec![1, 2]);
+        enc.enc_iv = Some(vec![3]);
+        u.vote = MessageField::some(enc);
+        v.poll_update_message = MessageField::some(u);
+        assert_eq!(classify(&v), Inbound::Vote { target: "POLL1".into(), payload: vec![1, 2], iv: vec![3] });
     }
 
     #[test]
