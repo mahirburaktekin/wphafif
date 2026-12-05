@@ -743,3 +743,21 @@ fn transcribe_action_marks_note_busy() {
     panic!("note stayed busy");
 }
 
+
+#[test]
+fn long_chat_shows_one_page_and_grows_when_scrolled_up() {
+    let t = setup("long");
+    t.app.set_current_chat_id(DM.into());
+    t.refresh();
+    let total = t.s.data.lock().unwrap().chats[DM].msgs.len();
+    assert!(total > 2 * ui::PAGE, "{total}");
+    assert_eq!(t.app.get_messages().row_count(), ui::PAGE);
+    let last = t.app.get_messages().row_data(ui::PAGE - 1).unwrap();
+    assert_eq!(last.id, t.s.data.lock().unwrap().chats[DM].msgs.last().unwrap().id.as_str());
+    t.app.invoke_load_older();
+    assert_eq!(t.app.get_messages().row_count(), 2 * ui::PAGE);
+    // Another chat starts again from one page.
+    t.click("Halı saha");
+    t.click("Ayşe");
+    assert_eq!(t.app.get_messages().row_count(), ui::PAGE);
+}

@@ -426,6 +426,9 @@ export component ChatView inherits VerticalLayout {
     in property <string> reply-text;
     in property <bool> editing;
     in-out property <string> draft;
+    // The edge light only runs while typing: it redraws the whole window
+    // every frame.
+    in property <bool> typing-glow;
     in-out property <bool> show-jump;
     in property <string> toast;
     in property <[StickerItem]> stickers;
@@ -711,7 +714,7 @@ export component ChatView inherits VerticalLayout {
             opaque: true;
             film: Theme.glass-strong;
             // A light running along the edge while typing.
-            if root.draft != "": Rectangle {
+            if root.draft != "" && root.typing-glow: Rectangle {
                 property <angle> beam: mod(animation-tick() / 1ms, 2600) / 2600 * 360deg;
                 border-radius: 30px;
                 border-width: 1.5px;
