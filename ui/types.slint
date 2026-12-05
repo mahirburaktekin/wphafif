@@ -86,4 +86,16 @@ export struct MsgItem {
     poll-options: [PollOption],
     poll-multi: bool,
     poll-summary: string,
+    // "link", "location" or "contact" card under the text, "" for none.
+    card-kind: string,
+    card-title: string,
+    card-body: string,
+    card-url: string,
+    // Contact cards: their WhatsApp JID ("" when unknown) and "+2 kişi".
+    card-jid: string,
+    card-more: string,
+    has-card-thumb: bool,
+    card-thumb: image,
+    // Web links in the text, each shown as a chip that opens it.
+    links: [string],
 }

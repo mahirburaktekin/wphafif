@@ -226,6 +226,61 @@ thread_local! {
     static WAVES: RefCell<HashMap<String, (Vec<u8>, ModelRc<f32>)>> = RefCell::default();
     /// Poll options per message, kept for the same reason.
     static POLLS: RefCell<HashMap<String, (Vec<PollOption>, ModelRc<PollOption>)>> = RefCell::default();
+    /// Links found in each message's text.
+    static LINKS: RefCell<HashMap<String, (Vec<SharedString>, ModelRc<SharedString>)>> = RefCell::default();
+}
+
+/// Web addresses in a message ("https://…", "http://…", "www.…"), at most
+/// three, without trailing punctuation, made openable.
+pub fn find_links(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for word in text.split(|c: char| c.is_whitespace() || c == '<' || c == '>' || c == '"') {
+        let lower = word.to_ascii_lowercase();
+        let start = ["https://", "http://", "www."].iter().filter_map(|p| lower.find(p)).min();
+        let Some(start) = start else { continue };
+        let url = word[start..].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '\'', '*', '_', '~']);
+        if url.len() < 8 || !url[url.find("://").map_or(0, |i| i + 3)..].contains('.') {
+            continue;
+        }
+        let url = if url.to_ascii_lowercase().starts_with("www.") { format!("https://{url}") } else { url.to_string() };
+        if !out.contains(&url) {
+            out.push(url);
+        }
+        if out.len() == 3 {
+            break;
+        }
+    }
+    out
+}
+
+/// "github.com/foo" for a chip: the address without scheme or "www.".
+pub fn short_link(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let rest = rest.strip_prefix("www.").unwrap_or(rest).trim_end_matches('/');
+    if rest.chars().count() > 40 { format!("{}…", rest.chars().take(39).collect::<String>()) } else { rest.to_string() }
+}
+
+/// Only web and map links are handed to the system; nothing that could run
+/// a program.
+pub fn safe_to_open(url: &str) -> bool {
+    let l = url.to_ascii_lowercase();
+    (l.starts_with("https://") || l.starts_with("http://")) && !url.chars().any(|c| c.is_control() || c == ' ')
+}
+
+fn links_model(id: &str, items: Vec<SharedString>) -> ModelRc<SharedString> {
+    if items.is_empty() {
+        return ModelRc::default();
+    }
+    LINKS.with_borrow_mut(|p| {
+        if let Some((src, model)) = p.get(id)
+            && *src == items
+        {
+            return model.clone();
+        }
+        let model = ModelRc::new(VecModel::from(items.clone()));
+        p.insert(id.to_string(), (items, model.clone()));
+        model
+    })
 }
 
 /// Name of a voter or other person known by JID ("" is us).
@@ -683,6 +738,50 @@ pub fn msg_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str, extr
             s.send(Cmd::Transcribe { chat, id });
         }
         "translate" => s.send(Cmd::Translate { chat, id }),
+        "open-url" | "open-link" => {
+            let url = {
+                let data = s.data.lock().unwrap();
+                let Some(m) = data.chats.get(&chat).and_then(|c| c.msgs.iter().find(|m| m.id == id)) else { return };
+                if action == "open-url" {
+                    m.card.as_ref().map(|c| c.url.clone())
+                } else {
+                    let card_url = m.card.as_ref().map(|c| c.url.clone()).unwrap_or_default();
+                    let links: Vec<String> = find_links(&m.text).into_iter().filter(|l| *l != card_url).collect();
+                    extra.parse::<usize>().ok().and_then(|i| links.get(i).cloned())
+                }
+            };
+            match url.filter(|u| safe_to_open(u)) {
+                Some(u) => {
+                    if opener::open_browser(&u).is_err() {
+                        show_toast(app, "Bağlantı açılamadı");
+                    }
+                }
+                None => show_toast(app, "Bağlantı açılamadı"),
+            }
+        }
+        "start-chat" => {
+            let card = {
+                let data = s.data.lock().unwrap();
+                data.chats.get(&chat).and_then(|c| c.msgs.iter().find(|m| m.id == id)).and_then(|m| m.card.clone())
+            };
+            let Some(card) = card.filter(|c| !c.jid.is_empty()) else {
+                show_toast(app, "Bu kişinin WhatsApp numarası kartta yok");
+                return;
+            };
+            {
+                let mut data = s.data.lock().unwrap();
+                let target = data.chat_id(&card.jid);
+                let c = data.chat_mut(&target);
+                if c.name.is_none() && !card.title.is_empty() {
+                    c.name = Some(card.title.clone());
+                }
+                if c.last_ts == 0 {
+                    c.last_ts = chrono::Utc::now().timestamp();
+                }
+            }
+            let target = s.data.lock().unwrap().chat_id(&card.jid);
+            open_chat(app, s, &target);
+        }
         "vote" => {
             let next = {
                 let mut data = s.data.lock().unwrap();
@@ -803,7 +902,15 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
             chat.msgs.len(),
             chat.msgs.last().map(|x| x.id.clone()).unwrap_or_default(),
         );
-        let msgs = message_items(&data, chat, now, |msg| shown_media(&mut m.thumbs, &media_dir, msg));
+        let thumbs = RefCell::new(std::mem::take(&mut m.thumbs));
+        let msgs = message_items(
+            &data,
+            chat,
+            now,
+            |msg| shown_media(&mut thumbs.borrow_mut(), &media_dir, msg),
+            |msg| card_picture(&mut thumbs.borrow_mut(), &media_dir, &msg.id),
+        );
+        m.thumbs = thumbs.into_inner();
         if !same_items(&m.messages, &msgs) {
             m.messages.set_vec(msgs);
         }
@@ -915,6 +1022,21 @@ fn shown_media(cache: &mut HashMap<String, Image>, dir: &std::path::Path, m: &Ms
         _ => 0.0,
     };
     MediaShown { picture, ratio, file_label: view.file_label, file_info: view.file_info, loading: view.loading }
+}
+
+/// Picture of a link preview or map, saved as `<id>.card.jpg`.
+fn card_picture(cache: &mut HashMap<String, Image>, dir: &std::path::Path, id: &str) -> Option<Image> {
+    let key = format!("card:{id}");
+    if let Some(img) = cache.get(&key) {
+        return Some(img.clone());
+    }
+    let path = dir.join(format!("{}.card.jpg", backend::media_stem(id)));
+    if !path.is_file() {
+        return None;
+    }
+    let img = Image::load_from_path(&path).ok()?;
+    cache.insert(key, img.clone());
+    Some(img)
 }
 
 fn thumb_for(cache: &mut HashMap<String, Image>, dir: &std::path::Path, id: &str) -> Option<Image> {
@@ -1039,6 +1161,7 @@ pub fn message_items(
     c: &Chat,
     now: i64,
     mut media: impl FnMut(&Msg) -> MediaShown,
+    mut card_thumb: impl FnMut(&Msg) -> Option<Image>,
 ) -> Vec<MsgItem> {
     let group = c.is_group();
     let mut out = Vec::with_capacity(c.msgs.len());
@@ -1062,6 +1185,16 @@ pub fn message_items(
         let quote = m.quote.as_ref().filter(|_| !m.deleted);
         let (label, text) = media_text(&m.media, &m.text);
         let file_label = if shown.file_label.is_empty() { label.to_string() } else { shown.file_label.clone() };
+        let card = m.card.as_deref().filter(|_| !m.deleted);
+        let card_pic = card.and_then(|_| card_thumb(m));
+        // Places and contacts are all card; their text only repeats it.
+        let text = if card.is_some_and(|c| c.kind != "link") { "" } else { text };
+        let card_url = card.map(|c| c.url.as_str()).unwrap_or("");
+        let links: Vec<SharedString> = if m.deleted || !m.media.is_empty() {
+            Vec::new()
+        } else {
+            find_links(text).into_iter().filter(|l| l != card_url).map(|l| short_link(&l).into()).collect()
+        };
         out.push(MsgItem {
             id: m.id.clone().into(),
             text: text.into(),
@@ -1100,6 +1233,15 @@ pub fn message_items(
             },
             poll_multi: m.poll.as_ref().is_some_and(|p| p.multi()),
             poll_summary: m.poll.as_deref().map(poll_summary).unwrap_or_default().into(),
+            card_kind: card.map(|c| c.kind.clone()).unwrap_or_default().into(),
+            card_title: card.map(|c| c.title.clone()).unwrap_or_default().into(),
+            card_body: card.map(|c| c.body.clone()).unwrap_or_default().into(),
+            card_url: card.map(|c| c.url.clone()).unwrap_or_default().into(),
+            card_jid: card.map(|c| c.jid.clone()).unwrap_or_default().into(),
+            card_more: card.filter(|c| c.more > 0).map(|c| format!("+{} kişi daha", c.more)).unwrap_or_default().into(),
+            has_card_thumb: card_pic.is_some(),
+            card_thumb: card_pic.unwrap_or_default(),
+            links: links_model(&m.id, links),
         });
     }
     out
@@ -1371,7 +1513,7 @@ mod tests {
             };
             d.add_msg(g, m);
         }
-        let items = message_items(&d, &d.chats[g], base, |_| MediaShown::default());
+        let items = message_items(&d, &d.chats[g], base, |_| MediaShown::default(), |_| None);
         assert_eq!(items.len(), 3);
         assert!(items[0].show_sender && !items[1].show_sender && items[2].show_sender);
         assert!(!items[0].day_label.is_empty() && items[1].day_label.is_empty() && items[2].day_label.is_empty());
@@ -1383,12 +1525,27 @@ mod tests {
         let mut m = own("a", store::ACK_SENT, 0);
         m.quote = Some(Quote { id: "q".into(), sender: "Ali".into(), text: "eski".into() });
         d.add_msg("x@s.whatsapp.net", m);
-        let items = message_items(&d, &d.chats["x@s.whatsapp.net"], 0, |_| MediaShown::default());
+        let items = message_items(&d, &d.chats["x@s.whatsapp.net"], 0, |_| MediaShown::default(), |_| None);
         assert!(items[0].has_quote);
         assert_eq!(items[0].quote_text, "eski");
         d.revoke("x@s.whatsapp.net", "a");
-        let items = message_items(&d, &d.chats["x@s.whatsapp.net"], 0, |_| MediaShown::default());
+        let items = message_items(&d, &d.chats["x@s.whatsapp.net"], 0, |_| MediaShown::default(), |_| None);
         assert!(!items[0].has_quote && items[0].deleted);
+    }
+
+    #[test]
+    fn links_in_text() {
+        assert_eq!(
+            find_links("bak: https://a.com/x?y=1, sonra www.b.org. ve http://c"),
+            ["https://a.com/x?y=1", "https://www.b.org"]
+        );
+        assert!(find_links("hiç bağlantı yok").is_empty());
+        assert_eq!(find_links("(https://a.com/b)"), ["https://a.com/b"]);
+        assert_eq!(find_links("x https://a.io https://a.io https://b.io https://c.io https://d.io").len(), 3);
+        assert_eq!(short_link("https://www.github.com/foo/"), "github.com/foo");
+        assert!(safe_to_open("https://a.com"));
+        assert!(!safe_to_open("file:///etc/passwd"));
+        assert!(!safe_to_open("javascript:alert(1)"));
     }
 
     #[test]

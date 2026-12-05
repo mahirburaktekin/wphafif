@@ -127,6 +127,27 @@ impl Poll {
     }
 }
 
+/// A link preview, a location or a contact card shown under the text.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Card {
+    /// "link", "location" or "contact".
+    pub kind: String,
+    #[serde(default)]
+    pub title: String,
+    /// Link description, address, or the contact's phone number.
+    #[serde(default)]
+    pub body: String,
+    /// What a click opens: the link, or the location on a map.
+    #[serde(default)]
+    pub url: String,
+    /// Contact cards: WhatsApp JID of the person, when the card has one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub jid: String,
+    /// Contact cards holding several people: how many more.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub more: u32,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Msg {
     pub id: String,
@@ -203,6 +224,9 @@ pub struct Msg {
     /// passed on), at least 1; 0 when it was written by its sender.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub forwarded: u8,
+    /// Link preview, location or contact card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<Box<Card>>,
     /// Options and votes of a poll.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll: Option<Box<Poll>>,

@@ -65,6 +65,35 @@ pub fn sample(data: &mut Data, now: i64, mode: &str) {
     for x in m {
         data.add_msg(DM, x);
     }
+    if mode == "cards" {
+        let mut link = msg("k1", false, "Ayşe", "Şuna bak: https://github.com/mahirburaktekin/wphafif çok hafif bir istemci, bir de www.example.org var", now - 50);
+        link.card = Some(Box::new(store::Card {
+            kind: "link".into(),
+            title: "wphafif: Hafif WhatsApp istemcisi".into(),
+            body: "Rust ve Slint ile yazılmış, hızlı ve az bellek kullanan masaüstü WhatsApp.".into(),
+            url: "https://github.com/mahirburaktekin/wphafif".into(),
+            ..Default::default()
+        }));
+        let mut place = msg("k2", true, "", "📍 Moda Sahili", now - 40);
+        place.card = Some(Box::new(store::Card {
+            kind: "location".into(),
+            title: "Moda Sahili".into(),
+            body: "Caferağa, Moda Cd., 34710 Kadıköy/İstanbul".into(),
+            url: crate::backend::map_url(40.9812, 29.0257),
+            ..Default::default()
+        }));
+        let mut person = msg("k3", false, "Ayşe", "👤 Mert Kaya", now - 30);
+        person.card = Some(Box::new(store::Card {
+            kind: "contact".into(),
+            title: "Mert Kaya".into(),
+            body: "+90 555 123 45 67".into(),
+            jid: "905551234567@s.whatsapp.net".into(),
+            ..Default::default()
+        }));
+        for x in [link, place, person] {
+            data.add_msg(DM, x);
+        }
+    }
     if mode == "long" {
         for k in 0..40 {
             data.add_msg(DM, msg(&format!("long-{k}"), k % 3 == 0, "Ayşe", &format!("Uzun sohbet mesajı {k}"), now - 30 + k));
