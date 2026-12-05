@@ -1,6 +1,7 @@
-//! Sending files, stickers and polls, and fetching received stickers.
+//! Sending files, stickers and polls, fetching received stickers and
+//! photos, and what message bubbles show of media.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use whatsapp_rust::download::MediaType;
@@ -148,7 +149,7 @@ fn add_pending(s: &Arc<Shared>, chat: &str, text: &str, media: &str, preview: Op
 /// Moves the files saved under the temporary id to the id the server gave.
 fn rename_media(s: &Shared, from: &str, to: &str) {
     let dir = s.media_dir();
-    for ext in ["jpg", "webp", "pb"] {
+    for ext in ["jpg", "webp", "pb", "preview.jpg"] {
         let a = dir.join(format!("{}.{ext}", media_stem(from)));
         if a.exists() {
             let _ = std::fs::rename(&a, dir.join(format!("{}.{ext}", media_stem(to))));
@@ -242,6 +243,23 @@ pub async fn send_file(s: Arc<Shared>, client: Arc<Client>, chat: String, path: 
         _ => thumb.as_ref().map(|t| (t.0.as_slice(), "jpg")),
     };
     let local = add_pending(&s, &chat, &text, kind.media_name(), preview);
+    {
+        // Details the bubble shows: size, name, the photo's shape.
+        let photo = if kind == FileKind::Image { save_preview(&s.media_dir(), &local, &bytes) } else { None };
+        let mut data = s.data.lock().unwrap();
+        if let Some(m) = data.msg_mut(&chat, &local) {
+            m.mime = mime.to_string();
+            m.size = bytes.len() as u64;
+            if kind == FileKind::Document || kind == FileKind::Audio {
+                m.file_name = file_name.clone();
+            }
+            if let Some((w, h)) = photo.or(thumb.as_ref().map(|t| (t.1, t.2))) {
+                (m.width, m.height) = (w, h);
+            }
+        }
+        drop(data);
+        s.changed();
+    }
 
     let media_type = match kind {
         FileKind::Image => MediaType::Image,
@@ -385,6 +403,299 @@ pub fn missing_stickers(s: &Shared, chat: &str, limit: usize) -> Vec<String> {
         .collect()
 }
 
+/// Photos up to this size are fetched as soon as they arrive, and among the
+/// latest messages of a chat when it is opened.
+pub const AUTO_DOWNLOAD_BYTES: u64 = 6 * 1024 * 1024;
+/// Largest side of the preview made from a downloaded photo.
+const PREVIEW_SIDE: u32 = 720;
+/// Latest messages of an opened chat whose photos are fetched.
+pub const AUTO_DOWNLOAD_RECENT: usize = 40;
+
+/// Screen-sized JPEG of a photo, shown in its bubble.
+pub fn preview_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{}.preview.jpg", media_stem(id)))
+}
+
+/// Where a downloaded file of a message is kept.
+pub fn file_path(dir: &Path, m: &Msg) -> PathBuf {
+    dir.join(format!("{}.full.{}", media_stem(&m.id), extension(&m.mime, &m.file_name, &m.media)))
+}
+
+/// The message's file when it is on disk already.
+pub fn downloaded(dir: &Path, m: &Msg) -> Option<PathBuf> {
+    let legacy = (!m.file.is_empty()).then(|| PathBuf::from(&m.file));
+    legacy.into_iter().chain([file_path(dir, m)]).find(|p| p.is_file())
+}
+
+/// File name extension for saving a file, from its name or mimetype.
+pub fn extension(mime: &str, file_name: &str, kind: &str) -> String {
+    if let Some(ext) = Path::new(file_name).extension().and_then(|e| e.to_str()).filter(|e| e.len() <= 8) {
+        return ext.to_lowercase();
+    }
+    let base = mime.split(';').next().unwrap_or("").trim();
+    let ext = match base {
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "video/mp4" => "mp4",
+        "video/quicktime" => "mov",
+        "audio/ogg" => "ogg",
+        "audio/mpeg" => "mp3",
+        "audio/mp4" | "audio/aac" => "m4a",
+        "application/pdf" => "pdf",
+        "" => match kind {
+            "image" => "jpg",
+            "video" => "mp4",
+            "audio" => "ogg",
+            "sticker" => "webp",
+            _ => "bin",
+        },
+        _ => base
+            .rsplit('/')
+            .next()
+            .filter(|e| e.len() <= 5 && e.chars().all(|c| c.is_ascii_alphanumeric()))
+            .unwrap_or("bin"),
+    };
+    ext.to_string()
+}
+
+/// A JPEG of the picture no larger than `side`, with the original size.
+pub fn make_jpeg(bytes: &[u8], side: u32) -> Option<(Vec<u8>, u32, u32)> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let (w, h) = (img.width(), img.height());
+    let small = if w > side || h > side { img.thumbnail(side, side) } else { img };
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 82).encode_image(&small.to_rgb8()).ok()?;
+    Some((out, w, h))
+}
+
+/// Writes the screen-sized preview of a photo. Returns its pixel size.
+fn save_preview(dir: &Path, id: &str, bytes: &[u8]) -> Option<(u32, u32)> {
+    let (jpeg, w, h) = make_jpeg(bytes, PREVIEW_SIDE)?;
+    let _ = std::fs::create_dir_all(dir);
+    std::fs::write(preview_path(dir, id), jpeg).ok()?;
+    Some((w, h))
+}
+
+/// Whether the photo of `m` is fetched without a click.
+pub fn wants_auto_download(dir: &Path, m: &Msg) -> bool {
+    m.media == "image"
+        && !m.deleted
+        && !m.loading
+        && m.size <= AUTO_DOWNLOAD_BYTES
+        && !preview_path(dir, &m.id).is_file()
+        && downloaded(dir, m).is_none()
+        && dir.join(format!("{}.pb", media_stem(&m.id))).is_file()
+}
+
+/// Messages among the last `n` of `chat` whose photo is fetched by itself.
+pub fn auto_downloads(s: &Shared, chat: &str, n: usize) -> Vec<String> {
+    let dir = s.media_dir();
+    let data = s.data.lock().unwrap();
+    let Some(c) = data.chats.get(chat) else { return Vec::new() };
+    c.msgs.iter().rev().take(n).filter(|m| wants_auto_download(&dir, m)).map(|m| m.id.clone()).collect()
+}
+
+/// Downloads the file of a received message into the media folder and, for
+/// photos, makes the preview shown in the bubble. Returns the file.
+pub async fn download(s: &Arc<Shared>, client: &Client, chat: &str, id: &str) -> Result<PathBuf, String> {
+    let dir = s.media_dir();
+    let m = {
+        let mut data = s.data.lock().unwrap();
+        let m = data.msg_mut(chat, id).ok_or("mesaj yok")?;
+        if let Some(path) = downloaded(&dir, m) {
+            return Ok(path);
+        }
+        if m.loading {
+            return Err("zaten indiriliyor".into());
+        }
+        m.loading = true;
+        m.clone()
+    };
+    s.changed();
+    let result = fetch(&dir, client, &m).await;
+    {
+        let mut data = s.data.lock().unwrap();
+        if let Some(msg) = data.msg_mut(chat, id) {
+            msg.loading = false;
+            if let Ok((_, Some((w, h)))) = &result
+                && msg.width == 0
+            {
+                msg.width = *w;
+                msg.height = *h;
+            }
+        }
+    }
+    s.changed();
+    result.map(|(path, _)| path)
+}
+
+async fn fetch(dir: &Path, client: &Client, m: &Msg) -> Result<(PathBuf, Option<(u32, u32)>), String> {
+    let raw = std::fs::read(dir.join(format!("{}.pb", media_stem(&m.id)))).map_err(|_| "dosya bilgisi yok")?;
+    let msg = wa::Message::decode(&mut raw.as_slice()).map_err(|e| e.to_string())?;
+    let msg = msg.get_base_message();
+    let bytes = if let Some(i) = msg.image_message.as_option() {
+        client.download(i, Default::default()).await
+    } else if let Some(v) = msg.video_message.as_option() {
+        client.download(v, Default::default()).await
+    } else if let Some(a) = msg.audio_message.as_option() {
+        client.download(a, Default::default()).await
+    } else if let Some(d) = msg.document_message.as_option() {
+        client.download(d, Default::default()).await
+    } else if let Some(st) = msg.sticker_message.as_option() {
+        client.download(st, Default::default()).await
+    } else {
+        return Err("desteklenmeyen medya".into());
+    };
+    let bytes = bytes.map_err(|e| e.to_string())?;
+    let path = file_path(dir, m);
+    let (dir, id, is_image) = (dir.to_path_buf(), m.id.clone(), m.media == "image");
+    let (path2, size) = (path.clone(), bytes.len());
+    let saved = tokio::task::spawn_blocking(move || {
+        let _ = std::fs::create_dir_all(&dir);
+        std::fs::write(&path2, &bytes).map_err(|e| e.to_string())?;
+        Ok::<_, String>(if is_image { save_preview(&dir, &id, &bytes) } else { None })
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    log::debug!("downloaded {size} bytes to {}", path.display());
+    Ok((path, saved))
+}
+
+/// What a message bubble shows of the media of a message.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[allow(dead_code, reason = "for the message bubbles")]
+pub struct MediaView {
+    /// "image", "video", "audio", "voice", "document", "sticker", "poll", or
+    /// "" for text and deleted messages.
+    pub kind: String,
+    /// The best picture on disk: the screen-sized preview of a photo, else
+    /// the small thumbnail (or the sticker itself).
+    pub picture: Option<PathBuf>,
+    /// Width divided by height of the picture, to size the bubble before it
+    /// loads; 1.0 when unknown, kept between 0.25 and 4.
+    pub ratio: f32,
+    /// The file is being downloaded.
+    pub loading: bool,
+    /// The file is on disk, so opening it needs no download.
+    pub downloaded: bool,
+    /// Documents and audio files: the file's name.
+    pub file_label: String,
+    /// Documents and audio files: type and size, like "PDF · 1,2 MB".
+    pub file_info: String,
+}
+
+/// Everything a bubble needs to show the media of `m`, with the media folder
+/// `dir` (`Shared::media_dir`).
+#[allow(dead_code, reason = "for the message bubbles")]
+pub fn media_view(dir: &Path, m: &Msg) -> MediaView {
+    if m.deleted || m.media.is_empty() {
+        return MediaView { ratio: 1.0, ..Default::default() };
+    }
+    let kind = if m.voice { "voice" } else { m.media.as_str() };
+    let stem = media_stem(&m.id);
+    let candidates = [
+        (!m.preview.is_empty()).then(|| PathBuf::from(&m.preview)),
+        Some(preview_path(dir, &m.id)),
+        Some(dir.join(format!("{stem}.jpg"))),
+        Some(dir.join(format!("{stem}.webp"))),
+    ];
+    let picture = match kind {
+        "image" | "video" | "sticker" | "document" => candidates.into_iter().flatten().find(|p| p.is_file()),
+        _ => None,
+    };
+    let ratio = match (m.width, m.height) {
+        (w, h) if w > 0 && h > 0 => ratio_of(w, h),
+        _ if kind == "sticker" => 1.0,
+        _ => picture
+            .as_deref()
+            .and_then(|p| image::image_dimensions(p).ok())
+            .map_or(1.0, |(w, h)| ratio_of(w, h)),
+    };
+    let (file_label, file_info) = match kind {
+        "document" | "audio" => (file_label(m), file_info(m)),
+        _ => (String::new(), String::new()),
+    };
+    MediaView {
+        kind: kind.to_string(),
+        picture,
+        ratio,
+        loading: m.loading,
+        downloaded: downloaded(dir, m).is_some(),
+        file_label,
+        file_info,
+    }
+}
+
+#[allow(dead_code, reason = "for the message bubbles")]
+fn ratio_of(w: u32, h: u32) -> f32 {
+    if w == 0 || h == 0 { 1.0 } else { (w as f32 / h as f32).clamp(0.25, 4.0) }
+}
+
+/// Name shown on a document or audio file.
+#[allow(dead_code, reason = "for the message bubbles")]
+pub fn file_label(m: &Msg) -> String {
+    if !m.file_name.trim().is_empty() {
+        return m.file_name.trim().to_string();
+    }
+    // Messages from before names were kept: "📄 rapor.pdf caption".
+    let from_text = m.text.strip_prefix("📄 ").map(str::trim).filter(|t| !t.is_empty());
+    match (m.media.as_str(), from_text) {
+        ("document", Some(t)) => t.to_string(),
+        ("document", None) => "Belge".into(),
+        _ => "Ses".into(),
+    }
+}
+
+/// "PDF · 1,2 MB": the file type and size, as far as known.
+#[allow(dead_code, reason = "for the message bubbles")]
+pub fn file_info(m: &Msg) -> String {
+    let ext = Path::new(&m.file_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            let base = m.mime.split(';').next().unwrap_or("").trim();
+            match base {
+                "" | "application/octet-stream" => String::new(),
+                _ => extension(base, "", &m.media),
+            }
+        })
+        .to_uppercase();
+    let mut parts = Vec::new();
+    if !ext.is_empty() && ext != "BIN" {
+        parts.push(ext);
+    }
+    if m.seconds > 0 {
+        parts.push(crate::voice::clock(m.seconds));
+    }
+    if m.size > 0 {
+        parts.push(human_size(m.size));
+    }
+    parts.join(" · ")
+}
+
+/// Size in Turkish notation: "512 B", "34 KB", "1,2 MB", "2,5 GB".
+#[allow(dead_code, reason = "for the message bubbles")]
+pub fn human_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    let b = bytes as f64;
+    let one_decimal = |v: f64, unit: &str| {
+        let text = if v >= 100.0 { format!("{v:.0}") } else { format!("{v:.1}") };
+        format!("{} {unit}", text.replace('.', ","))
+    };
+    if b < KB {
+        format!("{bytes} B")
+    } else if b < KB * KB {
+        format!("{:.0} KB", b / KB)
+    } else if b < KB * KB * KB {
+        one_decimal(b / (KB * KB), "MB")
+    } else {
+        one_decimal(b / (KB * KB * KB), "GB")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -428,6 +739,108 @@ mod tests {
         assert_eq!((w, h), (800, 400));
         let t = image::load_from_memory(&jpg).unwrap();
         assert!(t.width() <= 100 && t.height() <= 100);
+    }
+
+    #[test]
+    fn sizes_in_turkish() {
+        assert_eq!(human_size(512), "512 B");
+        assert_eq!(human_size(34 * 1024 + 100), "34 KB");
+        assert_eq!(human_size(1_258_291), "1,2 MB");
+        assert_eq!(human_size(150 * 1024 * 1024), "150 MB");
+        assert_eq!(human_size(5 * 1024 * 1024 * 1024 / 2), "2,5 GB");
+    }
+
+    fn doc(name: &str, mime: &str, size: u64) -> Msg {
+        Msg {
+            id: "D1".into(),
+            text: format!("📄 {name}"),
+            media: "document".into(),
+            file_name: name.into(),
+            mime: mime.into(),
+            size,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn file_labels_and_info() {
+        let d = doc("rapor.pdf", "application/pdf", 1_258_291);
+        assert_eq!((file_label(&d), file_info(&d)), ("rapor.pdf".into(), "PDF · 1,2 MB".into()));
+        let d = doc("", "application/pdf", 0);
+        assert_eq!((file_label(&d), file_info(&d)), ("Belge".into(), "PDF".into()));
+        // Cached before names were kept: the name is in the text.
+        let mut d = doc("", "", 2048);
+        d.text = "📄 notlar.txt".into();
+        assert_eq!((file_label(&d), file_info(&d)), ("notlar.txt".into(), "2 KB".into()));
+        let a = Msg { media: "audio".into(), mime: "audio/mpeg".into(), seconds: 65, size: 3 << 20, ..Default::default() };
+        assert_eq!((file_label(&a), file_info(&a)), ("Ses".into(), "MP3 · 1:05 · 3,0 MB".into()));
+    }
+
+    #[test]
+    fn extensions() {
+        assert_eq!(extension("image/jpeg", "", "image"), "jpg");
+        assert_eq!(extension("audio/ogg; codecs=opus", "", "audio"), "ogg");
+        assert_eq!(extension("application/x-whatever", "Rapor.PDF", "document"), "pdf");
+        assert_eq!(extension("application/vnd.something-very-long", "", "document"), "bin");
+        assert_eq!(extension("", "", "video"), "mp4");
+    }
+
+    #[test]
+    fn previews_are_small_jpegs() {
+        let (jpeg, w, h) = make_jpeg(&png(1600, 900), 720).unwrap();
+        assert_eq!((w, h), (1600, 900));
+        let small = image::load_from_memory(&jpeg).unwrap();
+        assert_eq!((small.width(), small.height()), (720, 405));
+    }
+
+    #[test]
+    fn media_view_picks_picture_and_shape() {
+        let dir = std::env::temp_dir().join(format!("hafif-media-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut m = Msg { id: "3EB0PIC".into(), media: "image".into(), size: 1000, ..Default::default() };
+
+        // Nothing on disk yet.
+        let v = media_view(&dir, &m);
+        assert_eq!((v.kind.as_str(), v.picture.as_ref(), v.ratio, v.downloaded), ("image", None, 1.0, false));
+
+        // Only the thumbnail: its shape is used.
+        let (thumb, _, _) = make_jpeg(&png(200, 100), 100).unwrap();
+        std::fs::write(dir.join("3EB0PIC.jpg"), thumb).unwrap();
+        let v = media_view(&dir, &m);
+        assert_eq!(v.picture, Some(dir.join("3EB0PIC.jpg")));
+        assert_eq!(v.ratio, 2.0);
+        assert!(!wants_auto_download(&dir, &m), "no message info saved to download with");
+        std::fs::write(dir.join("3EB0PIC.pb"), b"").unwrap();
+        assert!(wants_auto_download(&dir, &m));
+        m.size = AUTO_DOWNLOAD_BYTES + 1;
+        assert!(!wants_auto_download(&dir, &m), "too big to fetch unasked");
+
+        // The preview wins, and the size WhatsApp sent decides the shape.
+        save_preview(&dir, &m.id, &png(900, 1200)).unwrap();
+        (m.width, m.height) = (900, 1200);
+        m.loading = true;
+        let v = media_view(&dir, &m);
+        assert_eq!(v.picture, Some(preview_path(&dir, &m.id)));
+        assert_eq!(v.ratio, 0.75);
+        assert!(v.loading);
+
+        // Voice notes, text and deleted messages show no picture.
+        let voice = Msg { id: "V".into(), media: "audio".into(), voice: true, ..Default::default() };
+        assert_eq!(media_view(&dir, &voice).kind, "voice");
+        assert_eq!(media_view(&dir, &Msg::default()).kind, "");
+        m.deleted = true;
+        assert_eq!(media_view(&dir, &m), MediaView { ratio: 1.0, ..Default::default() });
+
+        // Files of older versions are found where they were kept.
+        let old = dir.join("old.pdf");
+        std::fs::write(&old, b"%PDF").unwrap();
+        let mut d = doc("old.pdf", "application/pdf", 4);
+        assert_eq!(downloaded(&dir, &d), None);
+        d.file = old.to_string_lossy().into_owned();
+        assert_eq!(downloaded(&dir, &d), Some(old));
+        assert!(media_view(&dir, &d).downloaded);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
