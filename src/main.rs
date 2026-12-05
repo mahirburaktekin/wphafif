@@ -10,6 +10,7 @@ mod forward;
 mod media;
 mod notify;
 mod platform;
+mod schedule;
 mod settings;
 mod stealth;
 mod store;

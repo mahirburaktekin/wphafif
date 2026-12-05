@@ -71,6 +71,16 @@ impl Plan {
     }
 }
 
+/// A message planned to go out later (see [`crate::schedule`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scheduled {
+    pub id: i64,
+    pub chat: String,
+    pub text: String,
+    /// Unix seconds.
+    pub at: i64,
+}
+
 pub struct Db {
     conn: Connection,
     written: Written,
@@ -132,16 +142,51 @@ impl Db {
                  PRIMARY KEY (chat, id)
              );
              CREATE INDEX IF NOT EXISTS messages_by_time ON messages (chat, ts);
-             CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, json TEXT NOT NULL);",
+             CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, json TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS scheduled (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 chat TEXT NOT NULL,
+                 text TEXT NOT NULL,
+                 at INTEGER NOT NULL
+             );",
         )?;
         Ok(Self { conn, written: Written::default() })
     }
 
     /// Forgets every chat, message and name (logging out).
     pub fn wipe(&mut self) -> rusqlite::Result<()> {
-        self.conn.execute_batch("DELETE FROM messages; DELETE FROM chats; DELETE FROM meta;")?;
+        self.conn.execute_batch(
+            "DELETE FROM messages; DELETE FROM chats; DELETE FROM meta; DELETE FROM scheduled;",
+        )?;
         self.written = Written::default();
         Ok(())
+    }
+
+    /// Plans a message for `at` (unix seconds). Returns its id.
+    pub fn schedule_add(&self, chat: &str, text: &str, at: i64) -> rusqlite::Result<i64> {
+        self.conn.execute("INSERT INTO scheduled (chat, text, at) VALUES (?1, ?2, ?3)", params![chat, text, at])?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn schedule_update(&self, id: i64, text: &str, at: i64) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE scheduled SET text = ?2, at = ?3 WHERE id = ?1", params![id, text, at])?;
+        Ok(())
+    }
+
+    pub fn schedule_remove(&self, id: i64) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM scheduled WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Planned messages, soonest first; of one chat, or all.
+    pub fn scheduled(&self, chat: Option<&str>) -> rusqlite::Result<Vec<Scheduled>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, chat, text, at FROM scheduled WHERE ?1 IS NULL OR chat = ?1 ORDER BY at, id",
+        )?;
+        let rows = stmt.query_map([chat], |r| {
+            Ok(Scheduled { id: r.get(0)?, chat: r.get(1)?, text: r.get(2)?, at: r.get(3)? })
+        })?;
+        rows.collect()
     }
 
     pub fn is_empty(&self) -> rusqlite::Result<bool> {
@@ -744,6 +789,23 @@ mod tests {
         assert_eq!(db.purge_expired(500).unwrap(), 1);
         let ids: Vec<String> = db.recent("c", i64::MAX, 10).unwrap().into_iter().map(|m| m.id).collect();
         assert_eq!(ids, ["later", "keep"]);
+    }
+
+    #[test]
+    fn scheduled_messages_are_kept_edited_and_removed() {
+        let mut db = Db::memory().unwrap();
+        let a = db.schedule_add("c", "sonra", 200).unwrap();
+        let b = db.schedule_add("c", "önce", 100).unwrap();
+        db.schedule_add("d", "başka", 150).unwrap();
+        let c: Vec<String> = db.scheduled(Some("c")).unwrap().into_iter().map(|s| s.text).collect();
+        assert_eq!(c, ["önce", "sonra"]);
+        assert_eq!(db.scheduled(None).unwrap().len(), 3);
+        db.schedule_update(a, "değişti", 50).unwrap();
+        assert_eq!(db.scheduled(Some("c")).unwrap()[0], Scheduled { id: a, chat: "c".into(), text: "değişti".into(), at: 50 });
+        db.schedule_remove(b).unwrap();
+        assert_eq!(db.scheduled(Some("c")).unwrap().len(), 1);
+        db.wipe().unwrap();
+        assert!(db.scheduled(None).unwrap().is_empty());
     }
 
     #[test]
