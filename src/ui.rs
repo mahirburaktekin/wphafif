@@ -382,9 +382,15 @@ fn install_compose_extras(app: &AppWindow, shared: &Arc<Shared>) {
     });
 }
 
-/// Opens the system file dialog for the attach menu entry.
-#[cfg(windows)]
+/// Opens the system file dialog for the attach menu entry. HAFIF_PICK
+/// chooses the file instead, for tests and demos; tests never open a dialog.
 fn pick_file(kind: &str) -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("HAFIF_PICK") {
+        return Some(PathBuf::from(path));
+    }
+    if cfg!(test) {
+        return None;
+    }
     let dialog = rfd::FileDialog::new();
     let dialog = match kind {
         "media" => dialog.add_filter("Fotoğraf ve video", &["jpg", "jpeg", "png", "gif", "webp", "mp4", "mov", "m4v", "3gp", "webm"]),
@@ -393,13 +399,6 @@ fn pick_file(kind: &str) -> Option<PathBuf> {
         _ => dialog,
     };
     dialog.pick_file()
-}
-
-#[cfg(not(windows))]
-fn pick_file(_kind: &str) -> Option<PathBuf> {
-    // The cloud and Linux builds have no file dialog; HAFIF_PICK lets tests
-    // and demos choose a file.
-    std::env::var_os("HAFIF_PICK").map(PathBuf::from)
 }
 
 /// Buttons and drag handling of the custom title bar.
