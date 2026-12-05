@@ -17,6 +17,9 @@ pub struct Msg {
     pub sender: String,
     pub text: String,
     pub ts: i64,
+    /// JID of the sender in group chats, used to show saved contact names.
+    #[serde(default)]
+    pub sender_id: String,
     /// Own message the server did not accept.
     #[serde(default)]
     pub failed: bool,
@@ -36,6 +39,9 @@ pub struct Chat {
     pub msgs: Vec<Msg>,
     pub unread: u32,
     pub last_ts: i64,
+    /// Name saved in the phone's address book; wins over the push name.
+    #[serde(default)]
+    pub contact_name: Option<String>,
 }
 
 impl Chat {
@@ -44,7 +50,8 @@ impl Chat {
     }
 
     pub fn display_name(&self) -> String {
-        if let Some(n) = self.name.as_deref().filter(|n| !n.trim().is_empty()) {
+        let saved = if self.is_group() { None } else { self.contact_name.as_deref() };
+        if let Some(n) = saved.or(self.name.as_deref()).filter(|n| !n.trim().is_empty()) {
             return n.to_string();
         }
         let user = self.id.split('@').next().unwrap_or(&self.id);
@@ -64,6 +71,12 @@ pub struct Data {
     /// Push names learned from history sync and incoming messages, by JID.
     #[serde(default)]
     pub names: HashMap<String, String>,
+    /// Address book names by JID (both phone-number and LID forms).
+    #[serde(default)]
+    pub contacts: HashMap<String, String>,
+    /// Whether the address book was fetched once after linking.
+    #[serde(default)]
+    pub contacts_synced: bool,
 }
 
 impl Data {
@@ -82,11 +95,31 @@ impl Data {
 
     pub fn chat_mut(&mut self, id: &str) -> &mut Chat {
         let names = &self.names;
+        let contacts = &self.contacts;
         self.chats.entry(id.to_string()).or_insert_with(|| Chat {
             id: id.to_string(),
             name: names.get(id).cloned(),
+            contact_name: contacts.get(id).cloned(),
             ..Default::default()
         })
+    }
+
+    /// Saves an address book name under every JID the contact is known by.
+    pub fn set_contact(&mut self, jids: &[String], name: &str) {
+        for jid in jids.iter().filter(|j| !j.is_empty()) {
+            self.contacts.insert(jid.clone(), name.to_string());
+            if let Some(chat) = self.chats.get_mut(jid) {
+                chat.contact_name = Some(name.to_string());
+            }
+        }
+    }
+
+    /// Name to show for the sender of a group message.
+    pub fn sender_name<'a>(&'a self, msg: &'a Msg) -> &'a str {
+        if msg.from_me {
+            return "Sen";
+        }
+        self.contacts.get(&msg.sender_id).map(String::as_str).unwrap_or(&msg.sender)
     }
 
     /// Adds a message unless a message with the same id is already there.

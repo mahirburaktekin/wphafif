@@ -36,7 +36,7 @@ telefondan bağlı cihazı kaldırman yeterli.
 
 ## Geliştirme
 
-`HAFIF_DEMO` değişkenine `main`, `group`, `extras`, `empty` ya da `login` vererek uygulama örnek verilerle, internete bağlanmadan açılır.
+`HAFIF_DEMO` değişkenine `main`, `group`, `long`, `extras`, `empty` ya da `login` vererek uygulama örnek verilerle, internete bağlanmadan açılır.
 Tasarım üzerinde çalışırken işe yarar.
 
 - `ui/app.slint`: bütün arayüz

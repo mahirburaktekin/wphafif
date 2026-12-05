@@ -3,6 +3,7 @@
 
 mod backend;
 mod demo;
+mod platform;
 mod store;
 mod ui;
 
@@ -17,6 +18,7 @@ fn main() -> Result<(), slint::PlatformError> {
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join("Hafif");
     std::fs::create_dir_all(&dir).expect("Veri klasörü oluşturulamadı");
+    platform::register(&dir);
 
     let app = AppWindow::new()?;
     app.set_connection_status("Bağlanıyor…".into());

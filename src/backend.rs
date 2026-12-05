@@ -132,6 +132,7 @@ async fn send_text(s: Arc<Shared>, client: Arc<Client>, chat: String, text: Stri
                 id: local_id.clone(),
                 from_me: true,
                 sender: "Sen".into(),
+                sender_id: String::new(),
                 text: text.clone(),
                 ts: chrono::Utc::now().timestamp(),
                 failed: false,
@@ -204,7 +205,26 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
             });
             let s = s.clone();
             let client = client.clone();
-            tokio::spawn(async move { load_group_names(s, client).await });
+            tokio::spawn(async move {
+                load_group_names(s.clone(), client.clone()).await;
+                sync_contacts(s, client).await;
+            });
+        }
+        Event::ContactUpdate(c) => {
+            let a = &c.action;
+            let name = a
+                .full_name
+                .as_deref()
+                .or(a.first_name.as_deref())
+                .map(str::trim)
+                .filter(|n| !n.is_empty());
+            if let Some(name) = name {
+                let mut jids = vec![c.jid.to_non_ad_string()];
+                jids.extend(a.pn_jid.clone());
+                jids.extend(a.lid_jid.clone());
+                s.data.lock().unwrap().set_contact(&jids, name);
+                s.changed();
+            }
         }
         Event::Disconnected(_) => {
             s.ui_do(|app| {
@@ -306,6 +326,8 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
             }
             let sender = if from_me {
                 "Sen".to_string()
+            } else if let Some(saved) = data.contacts.get(&sender_id) {
+                saved.clone()
             } else if !push.is_empty() {
                 push.clone()
             } else {
@@ -319,6 +341,7 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
                     id: info.id.to_string(),
                     from_me,
                     sender: sender.clone(),
+                    sender_id: sender_id.clone(),
                     text: text.clone(),
                     ts: info.timestamp.as_secs(),
                     failed: false,
@@ -376,14 +399,14 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync) {
                 let Some(msg) = wmi.message.as_option() else { continue };
                 let Some(text) = describe(msg) else { continue };
                 let from_me = wmi.key.from_me.unwrap_or(false);
+                let participant = wmi
+                    .participant
+                    .clone()
+                    .or_else(|| wmi.key.participant.clone())
+                    .unwrap_or_else(|| id.clone());
                 let sender = if from_me {
                     "Sen".to_string()
                 } else {
-                    let participant = wmi
-                        .participant
-                        .clone()
-                        .or_else(|| wmi.key.participant.clone())
-                        .unwrap_or_else(|| id.clone());
                     wmi.push_name
                         .clone()
                         .filter(|n| !n.is_empty())
@@ -407,6 +430,7 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync) {
                         id: msg_id,
                         from_me,
                         sender,
+                        sender_id: participant,
                         text,
                         ts,
                         failed: false,
@@ -428,6 +452,24 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync) {
         }
     }
     s.changed();
+}
+
+/// WhatsApp sends the address book only once, right after linking. Ask for it
+/// again once, so devices linked before this existed get names too.
+async fn sync_contacts(s: Arc<Shared>, client: Arc<Client>) {
+    if s.data.lock().unwrap().contacts_synced {
+        return;
+    }
+    match client
+        .resync_app_state_collection(whatsapp_rust::WAPatchName::CriticalUnblockLow)
+        .await
+    {
+        Ok(_) => {
+            s.data.lock().unwrap().contacts_synced = true;
+            s.changed();
+        }
+        Err(e) => log::warn!("contact sync failed: {e}"),
+    }
 }
 
 async fn load_group_names(s: Arc<Shared>, client: Arc<Client>) {

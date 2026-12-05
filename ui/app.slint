@@ -349,14 +349,26 @@ component ChatView inherits Rectangle {
     background: Theme.panel;
 
     out property <bool> at-bottom: scroller.content-y <= scroller.visible-height - scroller.content-height + 48px;
+    // While true, the view stays on the newest message as the content grows
+    // (new messages, images of text wrapping after a resize, a chat switch).
+    property <bool> pinned: true;
+    property <length> list-height: msg-list.preferred-height;
+    property <length> view-height: scroller.visible-height;
+    changed list-height => { if self.pinned { self.snap-bottom(); } }
+    changed view-height => { if self.pinned { self.snap-bottom(); } }
     changed at-bottom => {
         if self.at-bottom {
             self.show-jump = false;
         }
     }
 
+    function snap-bottom() {
+        scroller.content-y = min(0px, scroller.visible-height - max(scroller.visible-height, msg-list.preferred-height));
+    }
+
     public function scroll-to-bottom() {
-        scroller.content-y = min(0px, scroller.visible-height - scroller.content-height);
+        root.pinned = true;
+        root.snap-bottom();
         root.show-jump = false;
     }
 
@@ -386,9 +398,15 @@ component ChatView inherits Rectangle {
 
         scroller := ScrollView {
             vertical-stretch: 1;
-            VerticalLayout {
-                alignment: end;
-                min-height: scroller.visible-height;
+            content-width: self.visible-width;
+            content-height: max(self.visible-height, msg-list.preferred-height);
+            scrolled => { root.pinned = root.at-bottom; }
+            // Short chats sit at the bottom, like every messenger.
+            msg-list := VerticalLayout {
+                x: 0px;
+                y: max(0px, scroller.visible-height - self.preferred-height);
+                width: parent.width;
+                height: self.preferred-height;
                 padding-top: 12px;
                 padding-bottom: 12px;
                 spacing: 4px;
@@ -499,6 +517,7 @@ component ChatView inherits Rectangle {
 export component AppWindow inherits Window {
     in property <int> total-unread;
     title: total-unread > 0 ? "Hafif (" + total-unread + ")" : "Hafif";
+    icon: @image-url("../assets/icon.png");
     preferred-width: 1180px;
     preferred-height: 760px;
     min-width: 760px;

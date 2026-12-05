@@ -41,10 +41,24 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
                     id: format!("{i}-{j}"),
                     from_me: *me,
                     sender: sender.to_string(),
+                    sender_id: String::new(),
                     text: text.to_string(),
                     ts: now - ago,
                     failed: mode == "extras" && *me && i == 0 && j == 1,
                 });
+            }
+            if mode == "long" && i == 0 {
+                for k in 0..40 {
+                    data.add_msg(id, Msg {
+                        id: format!("long-{k}"),
+                        from_me: k % 3 == 0,
+                        sender: "Ayşe".into(),
+                        sender_id: String::new(),
+                        text: format!("Uzun sohbet mesajı {k}"),
+                        ts: now - 9000 + k * 60,
+                        failed: false,
+                    });
+                }
             }
             let chat = data.chat_mut(id);
             if !name.is_empty() {

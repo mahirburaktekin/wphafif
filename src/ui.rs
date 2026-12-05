@@ -83,8 +83,8 @@ impl Shared {
 struct Models {
     chats: Rc<VecModel<ChatItem>>,
     messages: Rc<VecModel<MsgItem>>,
-    /// (chat id, message count, last message id) of what is on screen.
-    shown: (String, usize, String),
+    /// (chat id, message count, last message id, known contacts) of what is on screen.
+    shown: (String, usize, String, usize),
     /// Unsent text per chat, kept while switching between chats.
     drafts: HashMap<String, SharedString>,
     toast_timer: Option<slint::Timer>,
@@ -164,7 +164,7 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
         .filter(|c| filter.is_empty() || c.display_name().to_lowercase().contains(&filter))
         .collect();
     chats.sort_by(|a, b| b.last_ts.cmp(&a.last_ts));
-    let items: Vec<ChatItem> = chats.iter().take(600).map(|c| chat_item(c)).collect();
+    let items: Vec<ChatItem> = chats.iter().take(600).map(|c| chat_item(&data, c)).collect();
     let total_unread: u32 = data.chats.values().map(|c| c.unread).sum();
     app.set_total_unread(total_unread.min(i32::MAX as u32) as i32);
 
@@ -184,6 +184,7 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
             chat.id.clone(),
             chat.msgs.len(),
             chat.msgs.last().map(|x| x.id.clone()).unwrap_or_default(),
+            data.contacts.len(),
         );
         if m.shown == key {
             return false;
@@ -191,7 +192,7 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
         let switched = m.shown.0 != key.0;
         let grew = !switched && key.1 >= m.shown.1;
         let own_last = chat.msgs.last().is_some_and(|x| x.from_me);
-        m.messages.set_vec(message_items(chat));
+        m.messages.set_vec(message_items(&data, chat));
         m.shown = key;
         if switched || own_last || was_at_bottom {
             true
@@ -206,7 +207,7 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
     });
 
     if let Some(chat) = open {
-        app.set_current_chat(chat_item(chat));
+        app.set_current_chat(chat_item(&data, chat));
         app.set_current_subtitle(subtitle(chat).into());
     }
     drop(data);
@@ -226,7 +227,7 @@ fn same_items(model: &VecModel<ChatItem>, items: &[ChatItem]) -> bool {
     model.row_count() == items.len() && model.iter().zip(items).all(|(a, b)| &a == b)
 }
 
-fn chat_item(c: &Chat) -> ChatItem {
+fn chat_item(data: &Data, c: &Chat) -> ChatItem {
     let name = c.display_name();
     let preview = c
         .msgs
@@ -236,7 +237,7 @@ fn chat_item(c: &Chat) -> ChatItem {
             if m.from_me {
                 format!("Sen: {line}")
             } else if c.is_group() {
-                format!("{}: {line}", m.sender)
+                format!("{}: {line}", data.sender_name(m))
             } else {
                 line.to_string()
             }
@@ -269,7 +270,7 @@ fn subtitle(c: &Chat) -> String {
     }
 }
 
-fn message_items(c: &Chat) -> Vec<MsgItem> {
+fn message_items(data: &Data, c: &Chat) -> Vec<MsgItem> {
     let group = c.is_group();
     let mut out = Vec::with_capacity(c.msgs.len());
     let mut prev_day = None;
@@ -284,13 +285,14 @@ fn message_items(c: &Chat) -> Vec<MsgItem> {
             String::new()
         };
         prev_day = day;
-        let show_sender = group && !m.from_me && prev_sender != Some(m.sender.as_str());
-        prev_sender = Some(m.sender.as_str());
+        let sender = data.sender_name(m);
+        let show_sender = group && !m.from_me && prev_sender != Some(sender);
+        prev_sender = Some(sender);
         out.push(MsgItem {
             text: m.text.clone().into(),
             time: dt.map(|d| d.format("%H:%M").to_string()).unwrap_or_default().into(),
             mine: m.from_me,
-            sender: m.sender.clone().into(),
+            sender: sender.into(),
             show_sender,
             day_label: day_label.into(),
             status: if m.failed {
@@ -361,10 +363,12 @@ fn show_toast(app: &AppWindow, text: &str) {
 pub fn notify(title: String, body: String) {
     std::thread::spawn(move || {
         let body: String = body.chars().take(140).collect();
-        let _ = notify_rust::Notification::new()
-            .appname("Hafif")
-            .summary(&title)
-            .body(&body)
-            .show();
+        let mut n = notify_rust::Notification::new();
+        n.appname("Hafif").summary(&title).body(&body);
+        #[cfg(windows)]
+        n.app_id(crate::platform::APP_ID);
+        if let Err(e) = n.show() {
+            log::warn!("notification failed: {e}");
+        }
     });
 }
