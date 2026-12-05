@@ -4,7 +4,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, Settings } from "theme.slint";
 import { ChatItem, MsgItem, PollOption, StickerItem } from "types.slint";
-import { Avatar, Glass, GlassField, JumpButton, PrimaryButton, SendButton, Toast } from "widgets.slint";
+import { Avatar, ComposeField, Glass, GlassField, JumpButton, PrimaryButton, SendButton, Toast } from "widgets.slint";
 import { AttachRow, Icons, MenuDivider, MenuPanel, MenuRow, MenuTitle, MoreButton, PinIcon, ReactionBar, Ticks, ToolButton } from "controls.slint";
 import { VoiceState, VoicePlayer, VoiceAurora, NoteText, TextChip } from "voice.slint";
 import { AiHeaderBadge } from "ai.slint";
@@ -899,9 +899,19 @@ export component ChatView inherits VerticalLayout {
     callback mic-pressed();
     // Scrolled to the top: older messages are wanted.
     callback load-older();
+    // The message `step` places after `id` (-1 before), skipping deleted
+    // ones; "" past the newest. From "" going up: the newest message.
+    pure callback msg-step(string, int) -> string;
     spacing: Theme.gap;
     property <bool> poll-open;
     property <bool> composing: root.reply-text != "" || root.editing;
+    // Message picked with the keyboard (Up / Shift+Up / Ctrl+Up), to reply
+    // to with Enter or edit with E. "" when none.
+    in-out property <string> picked-id;
+    changed chat => { root.picked-id = ""; }
+    // The input capsule grows with a multi-line draft.
+    property <length> capsule-height: max(60px, input.wanted-height + 36px);
+    property <length> capsule-extra: root.capsule-height - 60px;
 
     out property <bool> at-bottom: scroller.content-y <= scroller.visible-height - scroller.content-height + 48px;
     changed at-bottom => {
@@ -944,6 +954,65 @@ export component ChatView inherits VerticalLayout {
 
     public function focus-input() {
         input.focus-text();
+    }
+
+    // Scrolls so a picked message (at `y` in the messages, `h` tall) is
+    // clear of the pinned banner and the input capsule.
+    function reveal(y: length, h: length) {
+        let top = root.pinned-text != "" ? 58px : 12px;
+        let bottom = scroller.visible-height - root.capsule-height - 26px - (root.composing ? 56px : 0px);
+        if y + scroller.content-y < top {
+            scroller.content-y = min(0px, top - y);
+        } else if y + h + scroller.content-y > bottom {
+            scroller.content-y = max(scroller.visible-height - scroller.content-height, bottom - y - h);
+        }
+        root.follow = root.at-bottom;
+    }
+
+    // Keys pressed in the message box, seen before the box itself.
+    function compose-key(ev: KeyEvent) -> EventResult {
+        let mods = ev.modifiers.shift || ev.modifiers.control || ev.modifiers.alt || ev.modifiers.meta;
+        if ev.text == Key.Return {
+            if root.picked-id != "" && !mods {
+                root.msg-action("reply", root.picked-id, "");
+                root.picked-id = "";
+                return accept;
+            }
+            // Shift+Enter: a new line, left to the box.
+            if ev.modifiers.shift {
+                return reject;
+            }
+            root.submit();
+            return accept;
+        }
+        if ev.text == Key.UpArrow || ev.text == Key.DownArrow {
+            let up = ev.text == Key.UpArrow;
+            // Plain arrows move the caret while there is text.
+            if ev.modifiers.shift || ev.modifiers.control || ev.modifiers.meta
+                || root.picked-id != "" || (root.draft == "" && up) {
+                root.picked-id = root.msg-step(root.picked-id, up ? -1 : 1);
+                return accept;
+            }
+            return reject;
+        }
+        if root.picked-id != "" {
+            if ev.text == Key.Escape {
+                root.picked-id = "";
+                return accept;
+            }
+            if (ev.text == "e" || ev.text == "E") && !mods && root.draft == "" {
+                root.msg-action("edit", root.picked-id, "key");
+                root.picked-id = "";
+                return accept;
+            }
+            // Anything else (typing) lets go of the picked message.
+            if ev.text != Key.Shift && ev.text != Key.Control && ev.text != Key.Alt
+                && ev.text != Key.Meta && ev.text != Key.ShiftR && ev.text != Key.ControlR
+                && ev.text != Key.AltGr {
+                root.picked-id = "";
+            }
+        }
+        reject
     }
 
     function submit() {
@@ -1124,15 +1193,29 @@ export component ChatView inherits VerticalLayout {
                 padding-top: root.pinned-text != "" ? 58px : 16px;
                 // Room for the input capsule (and the reply strip) floating
                 // over the bottom.
-                padding-bottom: root.composing ? 150px : 96px;
+                padding-bottom: (root.composing ? 150px : 96px) + root.capsule-extra;
                 spacing: 6px;
                 for m in root.messages: VerticalLayout {
                     spacing: 6px;
                     if m.day-label != "": DayLabel { text: m.day-label; }
-                    Bubble {
-                        msg: m;
-                        max-bubble-width: scroller.visible-width * 0.66;
-                        action(a, extra) => { root.msg-action(a, m.id, extra); }
+                    row := Rectangle {
+                        property <bool> picked: root.picked-id != "" && m.id == root.picked-id;
+                        changed picked => {
+                            if self.picked {
+                                root.reveal(parent.y + self.y, self.height);
+                            }
+                        }
+                        background: self.picked ? Theme.accent.with-alpha(0.16) : transparent;
+                        border-radius: 12px;
+                        if row.picked: Rectangle {
+                            accessible-role: text;
+                            accessible-label: "Seçili mesaj";
+                        }
+                        Bubble {
+                            msg: m;
+                            max-bubble-width: scroller.visible-width * 0.66;
+                            action(a, extra) => { root.msg-action(a, m.id, extra); }
+                        }
                     }
                 }
                 for p in ScheduleState.items: ScheduledBubble {
@@ -1177,7 +1260,7 @@ export component ChatView inherits VerticalLayout {
         // What the next message answers, or the one being edited.
         if root.composing: Glass {
             x: 18px;
-            y: parent.height - 60px - 18px - self.height - 8px;
+            y: parent.height - root.capsule-height - 18px - self.height - 8px;
             width: parent.width - 36px;
             height: 48px;
             radius: 16px;
@@ -1226,7 +1309,7 @@ export component ChatView inherits VerticalLayout {
             x: 18px;
             width: min(320px, parent.width - 36px);
             height: mention-list.preferred-height;
-            y: parent.height - 60px - 18px - self.height - 8px - (root.composing ? 56px : 0px);
+            y: parent.height - root.capsule-height - 18px - self.height - 8px - (root.composing ? 56px : 0px);
             radius: 18px;
             film: Theme.glass-strong;
             opaque: true;
@@ -1243,7 +1326,7 @@ export component ChatView inherits VerticalLayout {
             x: 18px;
             y: parent.height - self.height - 18px;
             width: parent.width - 36px;
-            height: 60px;
+            height: root.capsule-height;
             radius: 30px;
             opaque: true;
             film: Theme.glass-strong;
@@ -1266,7 +1349,7 @@ export component ChatView inherits VerticalLayout {
                 padding-bottom: 10px;
                 spacing: 4px;
                 VerticalLayout {
-                    alignment: center;
+                    alignment: end;
                     ToolButton {
                         icon: Icons.clip;
                         label: "Ekle";
@@ -1274,22 +1357,31 @@ export component ChatView inherits VerticalLayout {
                     }
                 }
                 VerticalLayout {
-                    alignment: center;
+                    alignment: end;
                     ToolButton {
                         icon: Icons.sticker;
                         label: "Çıkartmalar";
                         clicked => { sticker-menu.show(); }
                     }
                 }
-                input := GlassField {
-                    bare: true;
-                    placeholder: root.editing ? "Yeni metin" : root.chat.blocked ? "Engellediğin kişiye mesaj gidemez" : "Mesaj yaz";
-                    text <=> root.draft;
-                    edited => { root.typed(); }
-                    accepted => { root.submit(); }
+                FocusScope {
+                    horizontal-stretch: 1;
+                    // Not a focus target of its own: focus goes to the box inside.
+                    focus-on-click: false;
+                    focus-on-tab-navigation: false;
+                    capture-key-pressed(ev) => { return root.compose-key(ev); }
+                    VerticalLayout {
+                        alignment: center;
+                        padding-left: 4px;
+                        input := ComposeField {
+                            placeholder: root.editing ? "Yeni metin" : root.chat.blocked ? "Engellediğin kişiye mesaj gidemez" : "Mesaj yaz";
+                            text <=> root.draft;
+                            edited => { root.typed(); }
+                        }
+                    }
                 }
                 if root.show-mic && root.draft == "": VerticalLayout {
-                    alignment: center;
+                    alignment: end;
                     ToolButton {
                         icon: Icons.mic;
                         label: "Sesli mesaj";
@@ -1297,20 +1389,24 @@ export component ChatView inherits VerticalLayout {
                     }
                 }
                 if root.draft != "" && !root.editing: VerticalLayout {
-                    alignment: center;
+                    alignment: end;
                     ToolButton {
                         icon: "M 8 1.5 A 6.5 6.5 0 1 0 8 14.5 A 6.5 6.5 0 1 0 8 1.5 Z M 8 4.5 L 8 8 L 10.5 9.5";
                         label: "Planla";
                         clicked => { ScheduleState.open-new(); }
                     }
                 }
-                SendButton {
-                    enabled: root.draft != "";
-                    editing: root.editing;
-                    clicked => { root.submit(); }
-                    secondary => {
-                        if !root.editing {
-                            ScheduleState.open-new();
+                // Buttons stay on the last line as the box grows.
+                VerticalLayout {
+                    alignment: end;
+                    SendButton {
+                        enabled: root.draft != "";
+                        editing: root.editing;
+                        clicked => { root.submit(); }
+                        secondary => {
+                            if !root.editing {
+                                ScheduleState.open-new();
+                            }
                         }
                     }
                 }
@@ -1390,7 +1486,7 @@ export component ChatView inherits VerticalLayout {
         // Shown when new messages arrive while scrolled up.
         if root.show-jump: JumpButton {
             x: parent.width - self.width - 26px;
-            y: parent.height - 60px - 18px - self.height - 14px - (root.composing ? 56px : 0px);
+            y: parent.height - root.capsule-height - 18px - self.height - 14px - (root.composing ? 56px : 0px);
             clicked => { root.scroll-to-bottom(); }
         }
 

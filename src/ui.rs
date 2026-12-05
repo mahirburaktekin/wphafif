@@ -452,6 +452,13 @@ fn load_older(app: &AppWindow, s: &Arc<Shared>) {
 pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     install_settings(app, shared);
     {
+        let weak = app.as_weak();
+        app.on_msg_step(move |id, step| {
+            let Some(app) = weak.upgrade() else { return "".into() };
+            msg_step(&app.get_messages(), &id, step).into()
+        });
+    }
+    {
         let s = shared.clone();
         let weak = app.as_weak();
         app.on_load_older(move || {
@@ -747,6 +754,19 @@ pub fn open_chat(app: &AppWindow, s: &Arc<Shared>, id: &str) {
     app.invoke_focus_input();
 }
 
+/// The message `step` places after `id` (-1: the one before), skipping
+/// deleted ones. "" past the newest; going up from "" picks the newest.
+pub fn msg_step(msgs: &ModelRc<MsgItem>, id: &str, step: i32) -> String {
+    let ids: Vec<_> = msgs.iter().filter(|m| !m.deleted && !m.id.is_empty()).map(|m| m.id.to_string()).collect();
+    let Some(last) = ids.len().checked_sub(1) else { return String::new() };
+    match ids.iter().position(|m| m == id) {
+        None if step < 0 => ids[last].clone(),
+        None => String::new(),
+        Some(i) if step < 0 => ids[i.saturating_sub(1)].clone(),
+        Some(i) => ids.get(i + 1).cloned().unwrap_or_default(),
+    }
+}
+
 pub fn msg_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str, extra: &str) {
     let chat = app.get_current_chat_id().to_string();
     if chat.is_empty() {
@@ -755,6 +775,10 @@ pub fn msg_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str, extr
     let (chat, id) = (chat, id.to_string());
     match action {
         "reply" | "edit" | "copy" => {
+            // E on a picked message: only where the edit menu would offer it.
+            if action == "edit" && extra == "key" && !app.get_messages().iter().any(|m| m.id == id.as_str() && m.can_edit) {
+                return;
+            }
             let data = s.data.lock().unwrap();
             let Some(m) = data.chats.get(&chat).and_then(|c| c.msgs.iter().find(|m| m.id == id)) else { return };
             let (sender, preview, text) = (data.sender_name(m).to_string(), m.preview(), m.text.clone());

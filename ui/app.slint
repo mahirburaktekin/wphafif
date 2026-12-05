@@ -121,6 +121,8 @@ export component AppWindow inherits Window {
     callback mic-pressed();
     // Scrolled to the top of the open chat.
     callback load-older();
+    // See ChatView.msg-step.
+    pure callback msg-step(string, int) -> string;
     // Files are being dragged over the window.
     in property <bool> drop-hover;
     in-out property <string> draft;
@@ -249,6 +251,7 @@ export component AppWindow inherits Window {
                         send-poll(q, a, b, c, d) => { root.send-poll(q, a, b, c, d); }
                         mic-pressed => { root.mic-pressed(); }
                         load-older => { root.load-older(); }
+                        msg-step(id, step) => { return root.msg-step(id, step); }
                     }
                     if root.current-chat-id == "": Splash {
                         logo: true;
