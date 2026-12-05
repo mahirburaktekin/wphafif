@@ -50,6 +50,8 @@ pub enum Cmd {
     Transcribe { chat: String, id: String },
     Translate { chat: String, id: String },
     AutoTranslate { chat: String, on: bool },
+    /// Copies of messages of `from` (in their order there) to each of `to`.
+    Forward { from: String, ids: Vec<String>, to: Vec<String> },
     Quit,
 }
 
@@ -370,6 +372,10 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
                     .map_err(|e| e.to_string())?
             }
             Cmd::AutoTranslate { .. } => Ok(()),
+            Cmd::Forward { from, ids, to } => {
+                crate::forward::send(s.clone(), client, from, ids, to).await;
+                Ok(())
+            }
             Cmd::PairPhone(_) | Cmd::Quit => Ok(()),
         }
     }

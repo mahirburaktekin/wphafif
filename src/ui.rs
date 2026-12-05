@@ -143,6 +143,7 @@ impl Shared {
                 drop(data);
                 self.changed();
             }
+            Cmd::Forward { from, ids, to } => crate::forward::offline(self, &from, &ids, &to),
             c @ (Cmd::SendVoice { .. } | Cmd::PlayVoice { .. } | Cmd::Transcribe { .. } | Cmd::Translate { .. }) => {
                 crate::voice_ui::offline(self, c)
             }
@@ -433,6 +434,7 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     install_window_controls(app);
     install_compose_extras(app, shared);
     crate::voice_ui::install(app, shared);
+    crate::forward::install(app, shared);
 
     // "typing…" fades out by itself after a few seconds.
     let s = shared.clone();
@@ -679,6 +681,7 @@ pub fn msg_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str, extr
                 s.send(Cmd::Vote { chat, id, options });
             }
         }
+        "forward" => crate::forward::start(app, s, &chat, vec![id]),
         _ => log::warn!("unknown message action {action}"),
     }
 }
@@ -913,7 +916,7 @@ fn thumb_for(cache: &mut HashMap<String, Image>, dir: &std::path::Path, id: &str
 }
 
 /// Fills in the profile picture the WhatsApp side saved for this chat.
-fn set_photo(item: &mut ChatItem, data: &Data, media_dir: &std::path::Path) {
+pub(crate) fn set_photo(item: &mut ChatItem, data: &Data, media_dir: &std::path::Path) {
     let Some(pic) = data.avatars.get(item.id.as_str()).filter(|p| !p.is_empty()) else { return };
     let key = format!("avatar:{}:{pic}", item.id);
     let img = MODELS.with_borrow_mut(|m| {

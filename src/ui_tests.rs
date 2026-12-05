@@ -770,3 +770,53 @@ fn transcribe_action_marks_note_busy() {
     panic!("note stayed busy");
 }
 
+
+#[test]
+fn forward_a_message_to_two_chats() {
+    let t = setup("main");
+    let fs = t.app.global::<crate::ForwardState>();
+    t.app.invoke_msg_action("forward".into(), "a3".into(), "".into());
+    assert!(fs.get_open());
+    assert_eq!(fs.get_what(), "1 mesaj");
+    // Search narrows the list; picking needs at least one chat.
+    fs.set_search("hal".into());
+    fs.invoke_search_changed("hal".into());
+    let names: Vec<String> = fs.get_chats().iter().map(|c| c.name.to_string()).collect();
+    assert_eq!(names, ["Halı saha"]);
+    let row = t
+        .by_label("Halı saha")
+        .into_iter()
+        .find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Checkbox))
+        .expect("picker row");
+    row.invoke_accessible_default_action();
+    assert_eq!(fs.get_picked(), 1);
+    assert_eq!(row.accessible_checked(), Some(true));
+    fs.set_search("".into());
+    fs.invoke_search_changed("".into());
+    assert!(fs.get_chats().iter().any(|c| c.id == GROUP && c.selected));
+    fs.invoke_toggle("905553334455@s.whatsapp.net".into());
+    assert_eq!(fs.get_picked(), 2);
+    fs.invoke_send();
+    assert!(!fs.get_open());
+
+    let data = t.s.data.lock().unwrap();
+    for chat in [GROUP, "905553334455@s.whatsapp.net"] {
+        let last = data.chats[chat].msgs.last().unwrap();
+        assert!(last.from_me);
+        assert_eq!(last.text, "Adres: Moda Cad. No 12, zil 3");
+        // a3 was itself forwarded once in the sample.
+        assert_eq!(last.forwarded, 2);
+    }
+    drop(data);
+    t.app.invoke_open_chat(GROUP.into());
+    t.app.set_current_chat_id(GROUP.into());
+    t.refresh();
+    assert_eq!(t.app.get_messages().iter().last().unwrap().forwarded, "İletildi");
+}
+
+#[test]
+fn deleted_message_cannot_be_forwarded() {
+    let t = setup("main");
+    t.app.invoke_msg_action("forward".into(), "a8".into(), "".into());
+    assert!(!t.app.global::<crate::ForwardState>().get_open());
+}
