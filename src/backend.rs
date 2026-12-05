@@ -38,6 +38,8 @@ pub enum Cmd {
     SendFile { chat: String, path: PathBuf, kind: String },
     SendSticker { chat: String, id: String },
     FetchSticker { chat: String, id: String },
+    /// Downloads a photo so its bubble shows it (see `media::download`).
+    FetchMedia { chat: String, id: String },
     Poll { chat: String, question: String, options: Vec<String> },
     PairPhone(String),
     /// Voice note: mono samples at `voice::VOICE_RATE`.
@@ -287,6 +289,11 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
                 for id in crate::media::missing_stickers(&s, &chat, 30) {
                     crate::media::fetch_sticker(s.clone(), client.clone(), chat.clone(), id).await;
                 }
+                for id in crate::media::auto_downloads(&s, &chat, crate::media::AUTO_DOWNLOAD_RECENT) {
+                    if let Err(e) = crate::media::download(&s, &client, &chat, &id).await {
+                        log::debug!("photo download failed: {e}");
+                    }
+                }
                 fetch_avatar(&s, &client, &chat, 6 * 3600).await;
                 Ok(())
             }
@@ -301,6 +308,12 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
             }
             Cmd::FetchSticker { chat, id } => {
                 crate::media::fetch_sticker(s.clone(), client, chat, id).await;
+                Ok(())
+            }
+            Cmd::FetchMedia { chat, id } => {
+                if let Err(e) = crate::media::download(&s, &client, &chat, &id).await {
+                    log::debug!("photo download failed: {e}");
+                }
                 Ok(())
             }
             Cmd::Poll { chat, question, options } => {
@@ -846,6 +859,14 @@ fn save_media(s: &Shared, id: &str, msg: &wa::Message, thumb: Option<&[u8]>) -> 
 }
 
 async fn open_media(s: &Shared, client: &Client, chat: &str, id: &str) -> Result<(), String> {
+    // Fetched already (photos arrive by themselves): open that copy.
+    let on_disk = {
+        let mut data = s.data.lock().unwrap();
+        data.msg_mut(chat, id).and_then(|m| crate::media::downloaded(&s.media_dir(), m))
+    };
+    if let Some(path) = on_disk {
+        return opener::open(&path).map_err(|e| e.to_string());
+    }
     let stem = media_stem(id);
     let raw = std::fs::read(s.media_dir().join(format!("{stem}.pb"))).map_err(|_| "dosya bilgisi yok")?;
     let msg = wa::Message::decode(&mut raw.as_slice()).map_err(|e| e.to_string())?;
@@ -875,16 +896,58 @@ async fn open_media(s: &Shared, client: &Client, chat: &str, id: &str) -> Result
     opener::open(&path).map_err(|e| e.to_string())
 }
 
-/// Voice-note details of a message, on top of defaults.
-pub fn audio_fields(msg: &wa::Message) -> Msg {
+/// Media details of a message (size, picture shape, document name, voice
+/// note), on top of defaults.
+pub fn media_fields(msg: &wa::Message) -> Msg {
     let base = msg.get_base_message();
-    let Some(a) = base.audio_message.as_option() else { return Msg::default() };
-    Msg {
-        voice: a.ptt.unwrap_or(false),
-        seconds: a.seconds.unwrap_or(0),
-        waveform: a.waveform.clone().unwrap_or_default(),
-        ..Default::default()
+    let s = |v: &Option<String>| v.clone().unwrap_or_default();
+    if let Some(a) = base.audio_message.as_option() {
+        return Msg {
+            voice: a.ptt.unwrap_or(false),
+            seconds: a.seconds.unwrap_or(0),
+            waveform: a.waveform.clone().unwrap_or_default(),
+            mime: s(&a.mimetype),
+            size: a.file_length.unwrap_or(0),
+            ..Default::default()
+        };
     }
+    if let Some(i) = base.image_message.as_option() {
+        return Msg {
+            mime: s(&i.mimetype),
+            size: i.file_length.unwrap_or(0),
+            width: i.width.unwrap_or(0),
+            height: i.height.unwrap_or(0),
+            ..Default::default()
+        };
+    }
+    if let Some(v) = base.video_message.as_option() {
+        return Msg {
+            mime: s(&v.mimetype),
+            size: v.file_length.unwrap_or(0),
+            width: v.width.unwrap_or(0),
+            height: v.height.unwrap_or(0),
+            seconds: v.seconds.unwrap_or(0),
+            ..Default::default()
+        };
+    }
+    if let Some(d) = base.document_message.as_option() {
+        return Msg {
+            mime: s(&d.mimetype),
+            size: d.file_length.unwrap_or(0),
+            file_name: d.file_name.clone().or_else(|| d.title.clone()).unwrap_or_default(),
+            ..Default::default()
+        };
+    }
+    if let Some(st) = base.sticker_message.as_option() {
+        return Msg {
+            mime: s(&st.mimetype),
+            size: st.file_length.unwrap_or(0),
+            width: st.width.unwrap_or(0),
+            height: st.height.unwrap_or(0),
+            ..Default::default()
+        };
+    }
+    Msg::default()
 }
 
 /// Makes sure the voice note's Ogg file is in the media folder, downloading
@@ -1043,7 +1106,7 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
                         quote,
                         media: media.to_string(),
                         has_thumb,
-                        ..audio_fields(&m.message)
+                        ..media_fields(&m.message)
                     },
                 );
                 let chat = data.chat_mut(&chat_id);
@@ -1056,6 +1119,13 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
                 }
                 if added && media == "sticker" && live {
                     s.send(Cmd::FetchSticker { chat: chat_id.clone(), id: id.clone() });
+                }
+                if added
+                    && live
+                    && let Some(m) = chat.msgs.iter().rev().find(|m| m.id == id)
+                    && crate::media::wants_auto_download(&s.media_dir(), m)
+                {
+                    s.send(Cmd::FetchMedia { chat: chat_id.clone(), id: id.clone() });
                 }
                 if added && !from_me && live && !text.trim().is_empty() && !answer.contains(&chat_id) {
                     answer.push(chat_id.clone());
@@ -1196,7 +1266,7 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync) {
                                 quote,
                                 media: media.to_string(),
                                 has_thumb,
-                                ..audio_fields(msg)
+                                ..media_fields(msg)
                             },
                         );
                     }
