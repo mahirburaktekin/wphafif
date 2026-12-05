@@ -346,12 +346,24 @@ pub async fn send_sticker(s: Arc<Shared>, client: Arc<Client>, chat: String, fro
 
 pub async fn send_poll(s: Arc<Shared>, client: Arc<Client>, chat: String, question: String, options: Vec<String>) {
     let local = add_pending(&s, &chat, &format!("📊 {question}"), "poll", None);
+    if let Some(m) = s.data.lock().unwrap().msg_mut(&chat, &local) {
+        m.poll = Some(Box::new(store::Poll { options: options.clone(), selectable: 1, ..Default::default() }));
+    }
     let result = match chat.parse::<Jid>() {
         Ok(jid) => client
             .polls()
             .create(jid, &question, &options, 1)
             .await
-            .map(|p| p.send_result().message_id.to_string())
+            .map(|p| {
+                // Kept so votes can be read and cast later.
+                if let Some(m) = s.data.lock().unwrap().msg_mut(&chat, &local)
+                    && let Some(poll) = m.poll.as_mut()
+                {
+                    poll.secret = p.secret().as_bytes().to_vec();
+                    poll.creator = p.creator().to_non_ad_string();
+                }
+                p.send_result().message_id.to_string()
+            })
             .map_err(|e| e.to_string()),
         Err(e) => Err(e.to_string()),
     };

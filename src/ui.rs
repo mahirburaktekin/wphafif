@@ -14,7 +14,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::backend::{self, Cmd};
 use crate::store::{self, Chat, Data, Filter, Msg, Quote};
-use crate::{AppWindow, ChatItem, MsgItem, StickerItem};
+use crate::{AppWindow, ChatItem, MsgItem, PollOption, StickerItem};
 
 /// Own text messages can be edited for this long, like in WhatsApp.
 const EDIT_WINDOW_SECS: i64 = 15 * 60;
@@ -131,11 +131,12 @@ impl Shared {
                         id: format!("demo-poll-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()),
                         from_me: true,
                         sender: "Sen".into(),
-                        text: format!("📊 {question}\n{}", options.iter().map(|o| format!("○ {o}")).collect::<Vec<_>>().join("\n")),
+                        text: format!("📊 {question}"),
                         ts: chrono::Utc::now().timestamp(),
                         ack: store::ACK_SENT,
                         seen: true,
                         media: "poll".into(),
+                        poll: Some(Box::new(store::Poll { options, selectable: 1, ..Default::default() })),
                         ..Default::default()
                     },
                 );
@@ -222,6 +223,56 @@ thread_local! {
     /// Waveform bars per message, reused so an unchanged message compares
     /// equal and the list is not rebuilt.
     static WAVES: RefCell<HashMap<String, (Vec<u8>, ModelRc<f32>)>> = RefCell::default();
+    /// Poll options per message, kept for the same reason.
+    static POLLS: RefCell<HashMap<String, (Vec<PollOption>, ModelRc<PollOption>)>> = RefCell::default();
+}
+
+/// Name of a voter or other person known by JID ("" is us).
+pub fn person_name(data: &Data, jid: &str) -> String {
+    if jid.is_empty() {
+        return "Sen".into();
+    }
+    data.contacts
+        .get(jid)
+        .or_else(|| data.contacts.get(data.resolve(jid)))
+        .or_else(|| data.names.get(jid))
+        .or_else(|| data.names.get(data.resolve(jid)))
+        .cloned()
+        .unwrap_or_else(|| backend::fallback_name(data, jid))
+}
+
+pub fn poll_options(data: &Data, poll: &store::Poll) -> Vec<PollOption> {
+    let total = poll.voters().max(1) as f32;
+    poll.tally()
+        .into_iter()
+        .map(|t| PollOption {
+            name: t.name.into(),
+            count: t.voters.len() as i32,
+            share: t.voters.len() as f32 / total,
+            mine: t.mine,
+            voters: t.voters.iter().map(|v| person_name(data, v)).collect::<Vec<_>>().join(", ").into(),
+        })
+        .collect()
+}
+
+fn poll_model(id: &str, items: Vec<PollOption>) -> ModelRc<PollOption> {
+    POLLS.with_borrow_mut(|p| {
+        if let Some((src, model)) = p.get(id)
+            && *src == items
+        {
+            return model.clone();
+        }
+        let model = ModelRc::new(VecModel::from(items.clone()));
+        p.insert(id.to_string(), (items, model.clone()));
+        model
+    })
+}
+
+pub fn poll_summary(poll: &store::Poll) -> String {
+    match poll.voters() {
+        0 => "Henüz oy yok".into(),
+        n => format!("{n} kişi oy verdi"),
+    }
 }
 
 fn wave_model(id: &str, waveform: &[u8]) -> ModelRc<f32> {
@@ -619,6 +670,15 @@ pub fn msg_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str, extr
             s.send(Cmd::Transcribe { chat, id });
         }
         "translate" => s.send(Cmd::Translate { chat, id }),
+        "vote" => {
+            let next = {
+                let mut data = s.data.lock().unwrap();
+                data.msg_mut(&chat, &id).and_then(|m| m.poll.as_ref()).map(|p| p.toggled(extra))
+            };
+            if let Some(options) = next {
+                s.send(Cmd::Vote { chat, id, options });
+            }
+        }
         _ => log::warn!("unknown message action {action}"),
     }
 }
@@ -1014,6 +1074,12 @@ pub fn message_items(
             translation_label: crate::translate::label(&m.translated_from).into(),
             busy: m.busy.clone().into(),
             forwarded: forward_label(m).into(),
+            poll_options: match m.poll.as_deref().filter(|_| !m.deleted) {
+                Some(p) => poll_model(&m.id, poll_options(data, p)),
+                None => ModelRc::default(),
+            },
+            poll_multi: m.poll.as_ref().is_some_and(|p| p.multi()),
+            poll_summary: m.poll.as_deref().map(poll_summary).unwrap_or_default().into(),
         });
     }
     out
@@ -1028,6 +1094,7 @@ pub fn media_text<'a>(media: &str, text: &'a str) -> (&'a str, &'a str) {
         "image" => "📷 Fotoğraf",
         "video" => "🎥 Video",
         "audio" => "🎤 Ses kaydı",
+        "poll" => "📊",
         "document" => return text.strip_prefix("📄 ").map_or(("", text), |name| (name, "")),
         _ => return ("", text),
     };

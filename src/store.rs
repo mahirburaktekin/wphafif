@@ -6,7 +6,7 @@
 //! behaviour of receipts, deletes, edits, pins and so on is unit tested
 //! without a network connection.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -52,6 +52,79 @@ pub struct Quote {
     pub id: String,
     pub sender: String,
     pub text: String,
+}
+
+/// A poll and everyone's latest vote on it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Poll {
+    pub options: Vec<String>,
+    /// How many options one person may pick; 0 means any number.
+    #[serde(default)]
+    pub selectable: u32,
+    /// The poll message's secret, which votes are encrypted with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret: Vec<u8>,
+    /// JID of whoever created the poll.
+    #[serde(default)]
+    pub creator: String,
+    /// Each voter's current choice by JID ("" for us).
+    #[serde(default)]
+    pub votes: BTreeMap<String, Vec<String>>,
+}
+
+/// One option of a poll as the bubble shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PollTally {
+    pub name: String,
+    pub voters: Vec<String>,
+    pub mine: bool,
+}
+
+impl Poll {
+    pub fn multi(&self) -> bool {
+        self.selectable != 1
+    }
+
+    pub fn mine(&self) -> &[String] {
+        self.votes.get("").map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Number of people who voted.
+    pub fn voters(&self) -> usize {
+        self.votes.values().filter(|v| !v.is_empty()).count()
+    }
+
+    /// Per option: who picked it (JIDs, "" for us) and whether we did.
+    pub fn tally(&self) -> Vec<PollTally> {
+        self.options
+            .iter()
+            .map(|o| PollTally {
+                name: o.clone(),
+                voters: self.votes.iter().filter(|(_, v)| v.contains(o)).map(|(k, _)| k.clone()).collect(),
+                mine: self.mine().contains(o),
+            })
+            .collect()
+    }
+
+    /// Our choice after clicking an option: toggles it in multi-choice polls,
+    /// replaces (or clears) the choice in single-choice ones.
+    pub fn toggled(&self, option: &str) -> Vec<String> {
+        let mine = self.mine();
+        let picked = mine.iter().any(|o| o == option);
+        if !self.multi() {
+            return if picked { Vec::new() } else { vec![option.to_string()] };
+        }
+        let mut next: Vec<String> = mine.iter().filter(|o| *o != option).cloned().collect();
+        if !picked {
+            next.push(option.to_string());
+        }
+        // Keep the poll's order.
+        next.sort_by_key(|o| self.options.iter().position(|x| x == o));
+        if self.selectable > 1 && next.len() > self.selectable as usize {
+            return mine.to_vec();
+        }
+        next
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -130,6 +203,9 @@ pub struct Msg {
     /// passed on), at least 1; 0 when it was written by its sender.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub forwarded: u8,
+    /// Options and votes of a poll.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll: Option<Box<Poll>>,
     /// Work in progress on this message ("Yazıya dökülüyor…"); not saved.
     #[serde(skip)]
     pub busy: String,
@@ -719,6 +795,22 @@ impl Data {
         out
     }
 
+    /// Records someone's vote ("" for us); an empty choice takes it back.
+    /// Voters known by LID and by phone number count once.
+    pub fn set_vote(&mut self, chat_id: &str, poll_id: &str, voter: &str, choice: Vec<String>) -> bool {
+        let voter = self.resolve(voter).to_string();
+        let Some(m) = self.msg_mut(chat_id, poll_id) else { return false };
+        let Some(poll) = m.poll.as_mut() else { return false };
+        let choice: Vec<String> = choice.into_iter().filter(|c| poll.options.contains(c)).collect();
+        let before = poll.votes.get(&voter).cloned();
+        if choice.is_empty() {
+            poll.votes.remove(&voter);
+        } else {
+            poll.votes.insert(voter.clone(), choice);
+        }
+        before != poll.votes.get(&voter).cloned()
+    }
+
     /// Puts a sticker at the front of the picker (at most 48 kept).
     pub fn remember_sticker(&mut self, id: &str) {
         self.stickers.retain(|x| x != id);
@@ -756,6 +848,66 @@ mod tests {
 
     const DM: &str = "905551@s.whatsapp.net";
     const GROUP: &str = "1203@g.us";
+
+    fn poll(selectable: u32) -> Msg {
+        let mut m = msg("p", false, 1);
+        m.poll = Some(Box::new(Poll {
+            options: vec!["a".into(), "b".into(), "c".into()],
+            selectable,
+            ..Default::default()
+        }));
+        m
+    }
+
+    #[test]
+    fn single_choice_poll_votes() {
+        let mut d = Data::default();
+        d.add_msg(GROUP, poll(1));
+        assert!(d.set_vote(GROUP, "p", "x@s.whatsapp.net", vec!["a".into()]));
+        assert!(!d.set_vote(GROUP, "p", "x@s.whatsapp.net", vec!["a".into()]));
+        // The same person by LID replaces, not adds.
+        d.lid_to_pn.insert("9@lid".into(), "x@s.whatsapp.net".into());
+        assert!(d.set_vote(GROUP, "p", "9@lid", vec!["b".into(), "zzz".into()]));
+        let p = d.chats[GROUP].msgs[0].poll.clone().unwrap();
+        assert_eq!(p.voters(), 1);
+        assert_eq!(p.votes["x@s.whatsapp.net"], ["b"]);
+        assert_eq!(p.toggled("a"), ["a"]);
+        assert!(d.set_vote(GROUP, "p", "", vec!["a".into()]));
+        let p = d.chats[GROUP].msgs[0].poll.clone().unwrap();
+        assert!(p.toggled("a").is_empty());
+        assert_eq!(p.toggled("c"), ["c"]);
+        let t = p.tally();
+        assert_eq!((t[0].voters.len(), t[0].mine), (1, true));
+        assert_eq!(t[1].voters, ["x@s.whatsapp.net"]);
+        // An empty vote takes it back.
+        assert!(d.set_vote(GROUP, "p", "x@s.whatsapp.net", vec![]));
+        assert_eq!(d.chats[GROUP].msgs[0].poll.as_ref().unwrap().voters(), 1);
+        assert!(!d.set_vote(GROUP, "nope", "", vec!["a".into()]));
+    }
+
+    #[test]
+    fn multi_choice_poll_toggles() {
+        let mut p = *poll(0).poll.unwrap();
+        assert!(p.multi());
+        p.votes.insert(String::new(), vec!["c".into()]);
+        assert_eq!(p.toggled("a"), ["a", "c"]);
+        assert_eq!(p.toggled("c"), Vec::<String>::new());
+        p.selectable = 2;
+        p.votes.insert(String::new(), vec!["a".into(), "c".into()]);
+        // At most two: a third pick is refused.
+        assert_eq!(p.toggled("b"), ["a", "c"]);
+        assert_eq!(p.toggled("a"), ["c"]);
+    }
+
+    #[test]
+    fn poll_survives_json() {
+        let mut m = poll(1);
+        m.poll.as_mut().unwrap().votes.insert(String::new(), vec!["b".into()]);
+        let back: Msg = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert_eq!(back.poll, m.poll);
+        let plain: Msg = serde_json::from_str(&serde_json::to_string(&msg("t", true, 1)).unwrap()).unwrap();
+        assert!(plain.poll.is_none());
+    }
 
     #[test]
     fn add_msg_ignores_duplicates() {

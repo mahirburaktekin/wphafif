@@ -27,6 +27,16 @@ export struct StickerItem {
     image: image,
 }
 
+export struct PollOption {
+    name: string,
+    count: int,
+    // Share of the voters who picked it, 0..1.
+    share: float,
+    mine: bool,
+    // "Ali, Ayşe, Sen"
+    voters: string,
+}
+
 export struct MsgItem {
     id: string,
     text: string,
@@ -69,4 +79,9 @@ export struct MsgItem {
     busy: string,
     // "İletildi" or "Çok kez iletildi"; empty when written by the sender.
     forwarded: string,
+    // Polls: options with their votes, whether several may be picked and
+    // "3 kişi oy verdi".
+    poll-options: [PollOption],
+    poll-multi: bool,
+    poll-summary: string,
 }

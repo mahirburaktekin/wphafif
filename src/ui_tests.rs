@@ -366,13 +366,40 @@ fn poll_is_sent_with_options() {
     t.app.invoke_send_poll("Nerede?".into(), "Kadıköy".into(), "Beşiktaş".into(), "".into(), "".into());
     t.refresh();
     let last = t.app.get_messages().iter().last().unwrap();
-    assert!(last.text.starts_with("📊 Nerede?"));
-    assert!(last.text.contains("○ Beşiktaş"));
+    assert_eq!(last.text, "Nerede?");
+    assert_eq!(last.media, "poll");
+    let names: Vec<String> = last.poll_options.iter().map(|o| o.name.to_string()).collect();
+    assert_eq!(names, ["Kadıköy", "Beşiktaş"]);
     // A poll needs a question and two options.
     let before = t.app.get_messages().row_count();
     t.app.invoke_send_poll("Tek".into(), "a".into(), "".into(), "".into(), "".into());
     t.refresh();
     assert_eq!(t.app.get_messages().row_count(), before);
+}
+
+#[test]
+fn poll_shows_votes_and_takes_ours() {
+    let t = setup("group");
+    let p = t.msg("g-poll");
+    assert_eq!(p.text, "Maç hangi gün olsun?");
+    assert!(!p.poll_multi);
+    assert_eq!(p.poll_summary, "3 kişi oy verdi");
+    let salı = p.poll_options.row_data(0).unwrap();
+    assert_eq!((salı.count, salı.mine), (2, true));
+    assert_eq!(salı.voters, "Sen, Mert");
+    // Clicking another option moves our vote there.
+    // Clicking an option (the testing backend cannot reach rows of a
+    // nested repeater reliably, so through the bubble's action).
+    ui::msg_action(&t.app, &t.s, "vote", "g-poll", "Perşembe");
+    t.refresh();
+    let p = t.msg("g-poll");
+    let counts: Vec<(i32, bool)> = p.poll_options.iter().map(|o| (o.count, o.mine)).collect();
+    assert_eq!(counts, [(1, false), (1, false), (1, true)]);
+    // Clicking it again takes the vote back.
+    ui::msg_action(&t.app, &t.s, "vote", "g-poll", "Perşembe");
+    t.refresh();
+    assert_eq!(t.msg("g-poll").poll_summary, "2 kişi oy verdi");
+    assert!(t.msg("g-poll").poll_options.iter().all(|o| !o.mine));
 }
 
 #[test]

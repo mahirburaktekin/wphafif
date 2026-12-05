@@ -86,6 +86,23 @@ pub fn sample(data: &mut Data, now: i64, mode: &str) {
     ] {
         data.add_msg(GROUP, x);
     }
+    let mut poll = msg("g-poll", false, "Mert", "📊 Maç hangi gün olsun?", now - 1000);
+    poll.media = "poll".into();
+    poll.poll = Some(Box::new(store::Poll {
+        options: vec!["Salı".into(), "Çarşamba".into(), "Perşembe".into()],
+        selectable: 1,
+        creator: "mert@s.whatsapp.net".into(),
+        votes: [
+            ("mert@s.whatsapp.net".to_string(), vec!["Salı".to_string()]),
+            ("can@s.whatsapp.net".to_string(), vec!["Çarşamba".to_string()]),
+            (String::new(), vec!["Salı".to_string()]),
+        ]
+        .into(),
+        ..Default::default()
+    }));
+    data.add_msg(GROUP, poll);
+    data.names.insert("mert@s.whatsapp.net".into(), "Mert".into());
+    data.names.insert("can@s.whatsapp.net".into(), "Can".into());
     let g = data.chat_mut(GROUP);
     g.name = Some("Halı saha".into());
     g.unread = 3;
