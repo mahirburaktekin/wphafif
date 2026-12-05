@@ -3,6 +3,7 @@
 
 mod ai;
 mod backend;
+mod db;
 mod demo;
 mod media;
 mod platform;

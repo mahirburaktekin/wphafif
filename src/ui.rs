@@ -36,21 +36,28 @@ pub struct Shared {
     tx: Mutex<Option<UnboundedSender<Cmd>>>,
     ui: slint::Weak<AppWindow>,
     cache_path: PathBuf,
+    /// The chat cache on disk; `None` when it could not be opened.
+    pub(crate) db: Mutex<Option<crate::db::Db>>,
 }
 
 impl Shared {
+    /// `cache_path` names the JSON cache of older versions; the database
+    /// and media live in the same folder.
     pub fn new(ui: slint::Weak<AppWindow>, cache_path: PathBuf) -> Arc<Self> {
+        let (db, mut data) = crate::db::open(cache_path.parent().unwrap_or(std::path::Path::new(".")));
+        let merged = !data.merge_lid_chats().is_empty();
         Arc::new(Self {
-            data: Mutex::new(Data::load(&cache_path)),
+            data: Mutex::new(data),
             current: Mutex::new(String::new()),
             presence: Mutex::new(HashMap::new()),
             focused: AtomicBool::new(true),
-            dirty: AtomicBool::new(false),
+            dirty: AtomicBool::new(merged),
             ai: crate::ai::Ai::load(cache_path.parent().unwrap_or(std::path::Path::new("."))),
             refresh_pending: AtomicBool::new(false),
             tx: Mutex::new(None),
             ui,
             cache_path,
+            db: Mutex::new(db),
         })
     }
 
@@ -170,10 +177,7 @@ impl Shared {
         if !self.dirty.swap(false, Ordering::AcqRel) {
             return;
         }
-        let data = self.data.lock().unwrap();
-        if let Err(e) = data.save(&self.cache_path) {
-            log::warn!("cache save failed: {e}");
-        }
+        self.write_cache();
     }
 
     pub fn ui_do(&self, f: impl FnOnce(AppWindow) + Send + 'static) {
