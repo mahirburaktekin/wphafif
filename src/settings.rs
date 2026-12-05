@@ -25,6 +25,8 @@ pub struct Settings {
     pub stealth_read: bool,
     pub stealth_typing: bool,
     pub stealth_online: bool,
+    /// Play moving stickers (off saves a little CPU).
+    pub animate_stickers: bool,
 }
 
 impl Default for Settings {
@@ -40,6 +42,7 @@ impl Default for Settings {
             stealth_read: false,
             stealth_typing: false,
             stealth_online: false,
+            animate_stickers: true,
         }
     }
 }

@@ -441,4 +441,11 @@ fn demo_stickers(shared: &Arc<Shared>, now: i64) {
     m.media = "sticker".into();
     m.has_thumb = true;
     data.add_msg(GROUP, m);
+    // A moving sticker with a sound, as the newest message of the group.
+    let _ = std::fs::write(dir.join("stanim.webp"), include_bytes!("../assets/demo-anim.webp"));
+    let mut m = msg("st-anim", false, "Mert", "Çıkartma", now - 900);
+    m.media = "sticker".into();
+    m.has_thumb = true;
+    m.sticker_sound = true;
+    data.add_msg(GROUP, m);
 }
