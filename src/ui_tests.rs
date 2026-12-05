@@ -1006,3 +1006,47 @@ fn missed_plans_wait_for_the_user() {
     assert!(planned(&t).is_empty());
     assert_ne!(t.s.data.lock().unwrap().chats[DM].msgs.last().unwrap().text, "kaçtı 3");
 }
+
+#[test]
+fn mentions_show_names_and_mark_the_chat() {
+    let t = setup("group");
+    let m = t.msg("g8");
+    assert_eq!(m.text, "@Sen sen kaleye geç, @Can forvet".replace("@Sen", &format!("@{}", crate::backend::fallback_name(&t.s.data.lock().unwrap(), demo::ME))));
+    assert!(m.mentions_me);
+    assert!(!t.msg("g6").mentions_me);
+    // Opening the group read it, so the "@" is gone; it shows on others.
+    let item = |id: &str| t.app.get_chats().iter().find(|c| c.id == id).unwrap();
+    assert!(!item(GROUP).mention);
+    t.s.data.lock().unwrap().chat_mut(BLOCK).mentioned = true;
+    t.refresh();
+    assert!(item(BLOCK).mention);
+}
+
+#[test]
+fn typing_at_picks_a_member_and_sends_the_mention() {
+    let t = setup("group");
+    let ms = t.app.global::<crate::MentionState>();
+    t.app.set_draft("Bence @me".into());
+    t.app.invoke_typed(GROUP.into());
+    assert!(ms.get_open());
+    let names: Vec<String> = ms.get_items().iter().map(|i| i.name.to_string()).collect();
+    assert_eq!(names, ["Mert"]);
+    t.click("@Mert");
+    assert!(!ms.get_open());
+    assert_eq!(t.app.get_draft(), "Bence @Mert ");
+    t.app.set_draft("Bence @Mert gelir".into());
+    t.app.invoke_send_text(GROUP.into(), "Bence @Mert gelir".into());
+    let data = t.s.data.lock().unwrap();
+    let last = data.chats[GROUP].msgs.last().unwrap();
+    assert_eq!(last.text, "Bence @mert gelir");
+    assert_eq!(last.mentions, ["mert@s.whatsapp.net"]);
+    drop(data);
+    t.refresh();
+    assert_eq!(t.app.get_messages().iter().last().unwrap().text, "Bence @Mert gelir");
+    // Not in direct chats.
+    t.app.invoke_open_chat(DM.into());
+    t.app.set_current_chat_id(DM.into());
+    t.app.set_draft("@".into());
+    t.app.invoke_typed(DM.into());
+    assert!(!ms.get_open());
+}

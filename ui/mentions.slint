@@ -1,0 +1,47 @@
+// "@" in a group: the members to pick from, above the input box. Rust fills
+// MentionState (see src/mentions.rs).
+
+import { Theme } from "theme.slint";
+
+export struct MentionItem {
+    jid: string,
+    name: string,
+}
+
+export global MentionState {
+    in-out property <bool> open;
+    in property <[MentionItem]> items;
+    callback pick(string, string);
+}
+
+export component MentionRow inherits Rectangle {
+    in property <MentionItem> item;
+    height: 36px;
+    border-radius: 11px;
+    background: ta.has-hover ? #ffffff1f : transparent;
+    accessible-role: button;
+    accessible-label: "@" + item.name;
+    accessible-action-default => { MentionState.pick(item.jid, item.name); }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 6px;
+        Text { text: "@"; color: Theme.accent; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+        Text { text: item.name; color: Theme.text; font-size: 14px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; horizontal-alignment: left; }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { MentionState.pick(item.jid, item.name); }
+    }
+}
+
+// A round "@" next to the unread count of a chat that mentions the user.
+export component MentionBadge inherits Rectangle {
+    width: 20px;
+    height: 20px;
+    border-radius: 10px;
+    background: Theme.accent;
+    accessible-role: text;
+    accessible-label: "Senden bahsedildi";
+    Text { text: "@"; color: white; font-size: 12px; font-weight: 700; }
+}

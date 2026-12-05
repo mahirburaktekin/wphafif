@@ -238,6 +238,9 @@ pub struct Msg {
     /// passed on), at least 1; 0 when it was written by its sender.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub forwarded: u8,
+    /// People mentioned with "@" (JIDs); the text holds their numbers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<String>,
     /// Disappearing message: when it goes away (unix seconds), 0 for never.
     #[serde(default, skip_serializing_if = "is_zero_i64")]
     pub expires: i64,
@@ -326,6 +329,9 @@ pub struct Chat {
     /// Incoming messages are translated as they arrive.
     #[serde(default)]
     pub auto_translate: bool,
+    /// An unread message here mentions the user.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mentioned: bool,
     /// Stealth mode for this chat only: no read receipts, no "typing…".
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stealth: bool,
@@ -440,6 +446,12 @@ pub struct Data {
     /// by either, so chats are kept under the phone number.
     #[serde(default)]
     pub lid_to_pn: HashMap<String, String>,
+    /// The user's own JIDs (phone number and LID), for mentions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub me: Vec<String>,
+    /// Members of each group, as the group addresses them.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub members: HashMap<String, Vec<String>>,
     /// Chats (phone-number JIDs where known) the user blocked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked: Vec<String>,
@@ -820,6 +832,7 @@ impl Data {
     pub fn mark_read(&mut self, chat_id: &str) -> Vec<(String, String)> {
         let Some(chat) = self.chats.get_mut(chat_id) else { return Vec::new() };
         chat.unread = 0;
+        chat.mentioned = false;
         chat.msgs
             .iter_mut()
             .filter(|m| !m.from_me && !m.seen)

@@ -8,6 +8,7 @@ mod db;
 mod demo;
 mod forward;
 mod media;
+mod mentions;
 mod notify;
 mod platform;
 mod schedule;

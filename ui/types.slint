@@ -23,6 +23,8 @@ export struct ChatItem {
     // Stealth mode for this chat only (no read receipts or typing).
     stealth: bool,
     blocked: bool,
+    // An unread message mentions the user: "@" next to the count.
+    mention: bool,
     // Disappearing messages timer: "24 saat", "7 gün", "90 gün" or "".
     ephemeral: string,
 }
@@ -47,6 +49,8 @@ export struct PollOption {
 export struct MsgItem {
     id: string,
     text: string,
+    // Someone mentions the user here.
+    mentions-me: bool,
     time: string,
     mine: bool,
     sender: string,

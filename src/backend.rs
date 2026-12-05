@@ -499,6 +499,12 @@ async fn send_text(s: Arc<Shared>, client: Arc<Client>, chat: String, text: Stri
             m.from_me,
         ))
     });
+    let mentions = if chat.ends_with("@g.us") {
+        let data = s.data.lock().unwrap();
+        crate::mentions::outgoing(&text, data.members.get(&chat).map(Vec::as_slice).unwrap_or(&[]))
+    } else {
+        Vec::new()
+    };
     {
         let mut data = s.data.lock().unwrap();
         data.add_msg(
@@ -512,6 +518,7 @@ async fn send_text(s: Arc<Shared>, client: Arc<Client>, chat: String, text: Stri
                 ack: store::ACK_PENDING,
                 seen: true,
                 quote: quote.as_ref().map(|q| q.0.clone()),
+                mentions: mentions.clone(),
                 ..Default::default()
             },
         );
@@ -519,8 +526,14 @@ async fn send_text(s: Arc<Shared>, client: Arc<Client>, chat: String, text: Stri
     s.changed();
 
     let message = match &quote {
+        None if !mentions.is_empty() => {
+            let mut ctx = wa::ContextInfo::default();
+            ctx.mentioned_jid = mentions;
+            wa::Message::text_with_context(text, ctx)
+        }
         Some((q, sender, _from_me)) => {
             let mut ctx = wa::ContextInfo::default();
+            ctx.mentioned_jid = mentions;
             ctx.stanza_id = Some(q.id.clone());
             ctx.participant = sender.clone().filter(|p| !p.is_empty()).or_else(|| {
                 // Quoting ourselves: WhatsApp wants our own JID.
@@ -592,6 +605,10 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
                 // "available"; stealth mode gives that up to look offline.
                 if let Err(e) = set_presence(&client, !crate::settings::get().stealth_online).await {
                     log::warn!("presence failed: {e}");
+                }
+                {
+                    let me: Vec<String> = [client.pn(), client.lid()].into_iter().flatten().map(|j| j.to_non_ad_string()).collect();
+                    s.data.lock().unwrap().me = me;
                 }
                 load_groups(s.clone(), client.clone()).await;
                 crate::account::load_blocklist(&s, &client).await;
@@ -1027,7 +1044,7 @@ pub fn forward_score(msg: &wa::Message) -> u8 {
     }
 }
 
-fn context_info(base: &wa::Message) -> Option<&wa::ContextInfo> {
+pub fn context_info(base: &wa::Message) -> Option<&wa::ContextInfo> {
     let candidates = [
         base.extended_text_message.as_option().and_then(|m| m.context_info.as_option()),
         base.image_message.as_option().and_then(|m| m.context_info.as_option()),
@@ -1429,6 +1446,9 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch, client: &Arc<Client>) {
                 }
                 let ts = info.timestamp.as_secs();
                 let open_and_seen = chat_id == current && focused;
+                let mentions = crate::mentions::mentioned(&m.message);
+                let for_me = !from_me && crate::mentions::mentions_me(&data, &mentions);
+                let shown = if mentions.is_empty() { text.clone() } else { crate::mentions::render(&data, &text, &mentions) };
                 let added = data.add_msg(
                     &chat_id,
                     Msg {
@@ -1445,6 +1465,7 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch, client: &Arc<Client>) {
                         media: media.to_string(),
                         has_thumb,
                         forwarded: forward_score(&m.message),
+                        mentions: mentions.clone(),
                         poll: poll_of(&m.message).map(|mut p| {
                             p.creator = sender_id.clone();
                             Box::new(p)
@@ -1460,6 +1481,7 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch, client: &Arc<Client>) {
                 }
                 if added && !from_me && live && !open_and_seen {
                     chat.unread += 1;
+                    chat.mentioned |= for_me;
                 }
                 if added && media == "sticker" && live {
                     s.send(Cmd::FetchSticker { chat: chat_id.clone(), id: id.clone() });
@@ -1482,13 +1504,16 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch, client: &Arc<Client>) {
                 if added && !from_me && live && open_and_seen {
                     read_now.push((id, sender_id.clone()));
                 }
-                if added && !from_me && live && !open_and_seen && !chat.is_muted(now) {
-                    let title = if chat.is_group() {
+                // Being mentioned gets through a muted group too.
+                if added && !from_me && live && !open_and_seen && (!chat.is_muted(now) || for_me) {
+                    let title = if for_me {
+                        format!("@ {} · {}", chat.display_name(), sender)
+                    } else if chat.is_group() {
                         format!("{} · {}", chat.display_name(), sender)
                     } else {
                         chat.display_name()
                     };
-                    notify.push((chat_id.clone(), title, text));
+                    notify.push((chat_id.clone(), title, shown));
                 }
             }
         }
@@ -1684,6 +1709,7 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync, own: Option<String>) {
                                 media: media.to_string(),
                                 has_thumb,
                                 forwarded: forward_score(msg),
+                                mentions: crate::mentions::mentioned(msg),
                                 ..if media == "view-once" { Msg::default() } else { media_fields(msg) }
                             },
                         );
@@ -1859,6 +1885,8 @@ async fn learn_members(s: &Arc<Shared>, client: &Client, group: &Jid) {
     let mut learned = false;
     {
         let mut data = s.data.lock().unwrap();
+        let members = meta.participants.iter().map(|p| p.jid.to_non_ad_string()).collect();
+        data.members.insert(group.to_non_ad_string(), members);
         for p in &meta.participants {
             let lid = p.lid.as_ref().or(Some(&p.jid).filter(|j| j.is_lid()));
             let pn = p.phone_number.as_ref().or(Some(&p.jid).filter(|j| j.is_pn()));
