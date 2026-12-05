@@ -739,6 +739,89 @@ pub fn poll_of(msg: &wa::Message) -> Option<store::Poll> {
     })
 }
 
+/// Map link for a place. OpenStreetMap, so no account or tracking is needed.
+pub fn map_url(lat: f64, lon: f64) -> String {
+    format!("https://www.openstreetmap.org/?mlat={lat:.6}&mlon={lon:.6}#map=16/{lat:.6}/{lon:.6}")
+}
+
+/// Phone number and WhatsApp JID from a vCard's first TEL line
+/// ("TEL;type=CELL;waid=905551112233:+90 555 111 22 33").
+pub fn vcard_phone(vcard: &str) -> (String, String) {
+    for line in vcard.lines() {
+        let line = line.trim();
+        if !line.to_ascii_uppercase().starts_with("TEL") && !line.contains(".TEL") {
+            continue;
+        }
+        let Some((params, number)) = line.split_once(':') else { continue };
+        let waid = params
+            .split(';')
+            .find_map(|p| p.trim().strip_prefix("waid=").or_else(|| p.trim().strip_prefix("WAID=")))
+            .filter(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_digit()));
+        let jid = waid.map(|w| format!("{w}@s.whatsapp.net")).unwrap_or_default();
+        return (number.trim().to_string(), jid);
+    }
+    (String::new(), String::new())
+}
+
+/// Link preview, place or contact in a message, and the small picture that
+/// came with it.
+pub fn card_of(msg: &wa::Message) -> Option<(store::Card, Option<Vec<u8>>)> {
+    let base = msg.get_base_message();
+    let s = |v: &Option<String>| v.clone().unwrap_or_default().trim().to_string();
+    if let Some(e) = base.extended_text_message.as_option() {
+        let url = s(&e.matched_text);
+        let title = s(&e.title);
+        let thumb = e.jpeg_thumbnail.clone().filter(|t| !t.is_empty());
+        if url.is_empty() || (title.is_empty() && thumb.is_none()) {
+            return None;
+        }
+        let url = if url.contains("://") { url } else { format!("https://{url}") };
+        return Some((store::Card { kind: "link".into(), title, body: s(&e.description), url, ..Default::default() }, thumb));
+    }
+    if let Some(l) = base.location_message.as_option() {
+        let (lat, lon) = (l.degrees_latitude.unwrap_or(0.0), l.degrees_longitude.unwrap_or(0.0));
+        let name = s(&l.name);
+        let address = s(&l.address);
+        let card = store::Card {
+            kind: "location".into(),
+            title: if name.is_empty() { "Konum".into() } else { name },
+            body: if address.is_empty() { format!("{lat:.5}, {lon:.5}") } else { address },
+            url: map_url(lat, lon),
+            ..Default::default()
+        };
+        return Some((card, l.jpeg_thumbnail.clone().filter(|t| !t.is_empty())));
+    }
+    if let Some(l) = base.live_location_message.as_option() {
+        let (lat, lon) = (l.degrees_latitude.unwrap_or(0.0), l.degrees_longitude.unwrap_or(0.0));
+        let card = store::Card {
+            kind: "location".into(),
+            title: "Canlı konum".into(),
+            body: s(&l.caption),
+            url: map_url(lat, lon),
+            ..Default::default()
+        };
+        return Some((card, l.jpeg_thumbnail.clone().filter(|t| !t.is_empty())));
+    }
+    let contacts: Vec<&wa::message::ContactMessage> = match (base.contact_message.as_option(), base.contacts_array_message.as_option()) {
+        (Some(c), _) => vec![c],
+        (None, Some(a)) => a.contacts.iter().collect(),
+        _ => Vec::new(),
+    };
+    let first = contacts.first()?;
+    let (phone, jid) = vcard_phone(first.vcard.as_deref().unwrap_or(""));
+    Some((
+        store::Card {
+            kind: "contact".into(),
+            title: s(&first.display_name),
+            body: phone,
+            jid,
+            more: contacts.len().saturating_sub(1) as u32,
+            ..Default::default()
+        },
+        None,
+    ))
+}
+
 /// Option names whose hashes a decrypted vote lists.
 pub fn options_for_hashes(options: &[String], hashes: &[Vec<u8>]) -> Vec<String> {
     options
@@ -873,8 +956,15 @@ pub fn describe(msg: &wa::Message) -> Option<String> {
     if base.sticker_message.is_set() {
         return Some("Çıkartma".into());
     }
-    if base.location_message.is_set() || base.live_location_message.is_set() {
-        return Some("📍 Konum".into());
+    if let Some(l) = base.location_message.as_option() {
+        let name = l.name.clone().or_else(|| l.address.clone()).filter(|n| !n.trim().is_empty());
+        return Some(name.map_or_else(|| "📍 Konum".into(), |n| format!("📍 {}", n.trim())));
+    }
+    if base.live_location_message.is_set() {
+        return Some("📍 Canlı konum".into());
+    }
+    if let Some(a) = base.contacts_array_message.as_option() {
+        return Some(format!("👤 {} kişi", a.contacts.len()));
     }
     if let Some(c) = base.contact_message.as_option() {
         let name = c.display_name.clone().unwrap_or_default();
@@ -937,6 +1027,20 @@ pub fn chat_key(src: &MessageSource) -> String {
 /// File-name-safe form of a message id.
 pub fn media_stem(id: &str) -> String {
     id.chars().filter(|c| c.is_ascii_alphanumeric()).take(64).collect()
+}
+
+/// The message's card, with its picture saved as `<id>.card.jpg`.
+fn card_with_thumb(s: &Shared, id: &str, msg: &wa::Message) -> Option<Box<store::Card>> {
+    let (card, thumb) = card_of(msg)?;
+    if let Some(t) = thumb {
+        let stem = media_stem(id);
+        if !stem.is_empty() {
+            let dir = s.media_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join(format!("{stem}.card.jpg")), t);
+        }
+    }
+    Some(Box::new(card))
 }
 
 fn save_media(s: &Shared, id: &str, msg: &wa::Message, thumb: Option<&[u8]>) -> bool {
@@ -1199,6 +1303,7 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch, client: &Arc<Client>) {
                 });
                 let id = info.id.to_string();
                 let has_thumb = if media.is_empty() { false } else { save_media(s, &id, &m.message, thumb.as_deref()) };
+                let card = card_with_thumb(s, &id, &m.message);
                 let open_and_seen = chat_id == current && focused;
                 let added = data.add_msg(
                     &chat_id,
@@ -1219,6 +1324,7 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch, client: &Arc<Client>) {
                             p.creator = sender_id.clone();
                             Box::new(p)
                         }),
+                        card,
                         ..media_fields(&m.message)
                     },
                 );
@@ -1402,6 +1508,7 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync, own: Option<String>) {
                             incoming_seen > unread
                         };
                         let has_thumb = !media.is_empty() && save_media(s, &msg_id, msg, thumb.as_deref());
+                        let card = card_with_thumb(s, &msg_id, msg);
                         let quote = quote.map(|(qid, p, qtext)| Quote {
                             id: qid,
                             sender: data.names.get(&p).cloned().unwrap_or_else(|| "Mesaj".into()),
@@ -1437,6 +1544,7 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync, own: Option<String>) {
                             Msg {
                                 id: msg_id,
                                 poll,
+                                card,
                                 from_me,
                                 sender,
                                 sender_id: participant,
@@ -1860,6 +1968,58 @@ mod tests {
         u.vote = MessageField::some(enc);
         v.poll_update_message = MessageField::some(u);
         assert_eq!(classify(&v), Inbound::Vote { target: "POLL1".into(), payload: vec![1, 2], iv: vec![3] });
+    }
+
+    #[test]
+    fn cards_for_links_places_and_contacts() {
+        let mut e = wa::message::ExtendedTextMessage::default();
+        e.text = Some("bak github.com/x".into());
+        e.matched_text = Some("github.com/x".into());
+        e.title = Some("X projesi".into());
+        e.description = Some("açıklama".into());
+        e.jpeg_thumbnail = Some(vec![1, 2, 3]);
+        let mut m = wa::Message::default();
+        m.extended_text_message = MessageField::some(e);
+        let (card, thumb) = card_of(&m).unwrap();
+        assert_eq!((card.kind.as_str(), card.title.as_str(), card.url.as_str()), ("link", "X projesi", "https://github.com/x"));
+        assert_eq!(thumb.unwrap(), [1, 2, 3]);
+        assert_eq!(describe(&m).unwrap(), "bak github.com/x");
+        // Plain text without a preview has no card.
+        assert!(card_of(&text("merhaba")).is_none());
+
+        let mut l = wa::message::LocationMessage::default();
+        l.degrees_latitude = Some(41.0);
+        l.degrees_longitude = Some(29.0);
+        l.name = Some("Moda".into());
+        let mut m = wa::Message::default();
+        m.location_message = MessageField::some(l);
+        let (card, _) = card_of(&m).unwrap();
+        assert_eq!(card.kind, "location");
+        assert_eq!(card.title, "Moda");
+        assert!(card.url.starts_with("https://www.openstreetmap.org/?mlat=41.000000&mlon=29.000000"));
+        assert_eq!(describe(&m).unwrap(), "📍 Moda");
+
+        let mut c = wa::message::ContactMessage::default();
+        c.display_name = Some("Mert".into());
+        c.vcard = Some("BEGIN:VCARD\nVERSION:3.0\nFN:Mert\nitem1.TEL;waid=905551234567:+90 555 123 45 67\nEND:VCARD".into());
+        let mut m = wa::Message::default();
+        m.contact_message = MessageField::some(c.clone());
+        let (card, _) = card_of(&m).unwrap();
+        assert_eq!(card.title, "Mert");
+        assert_eq!(card.body, "+90 555 123 45 67");
+        assert_eq!(card.jid, "905551234567@s.whatsapp.net");
+        let mut a = wa::message::ContactsArrayMessage::default();
+        a.contacts = vec![c.clone(), c];
+        let mut m = wa::Message::default();
+        m.contacts_array_message = MessageField::some(a);
+        assert_eq!(card_of(&m).unwrap().0.more, 1);
+        assert_eq!(describe(&m).unwrap(), "👤 2 kişi");
+    }
+
+    #[test]
+    fn vcard_without_whatsapp_number() {
+        assert_eq!(vcard_phone("TEL;TYPE=CELL:+49 151 1234"), ("+49 151 1234".into(), String::new()));
+        assert_eq!(vcard_phone("FN:x"), (String::new(), String::new()));
     }
 
     #[test]

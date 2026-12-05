@@ -403,6 +403,27 @@ fn poll_shows_votes_and_takes_ours() {
 }
 
 #[test]
+fn cards_show_link_place_and_contact() {
+    let t = setup("cards");
+    let link = t.msg("k1");
+    assert_eq!(link.card_kind, "link");
+    assert_eq!(link.card_title, "wphafif: Hafif WhatsApp istemcisi");
+    // The previewed link is not repeated as a chip; the other one is.
+    let chips: Vec<String> = link.links.iter().map(|l| l.to_string()).collect();
+    assert_eq!(chips, ["example.org"]);
+    let place = t.msg("k2");
+    assert_eq!(place.card_kind, "location");
+    assert_eq!(place.text, "", "the card says it all");
+    assert!(place.card_url.contains("openstreetmap.org"));
+    // "Sohbet başlat" opens a chat with the person on the card.
+    ui::msg_action(&t.app, &t.s, "start-chat", "k3", "");
+    assert_eq!(t.app.get_current_chat_id(), "905551234567@s.whatsapp.net");
+    t.refresh();
+    assert_eq!(t.app.get_current_chat().name, "Mert Kaya");
+    assert!(t.chat_names().contains(&"Mert Kaya".to_string()));
+}
+
+#[test]
 fn compose_bar_has_tools_and_title_bar_controls() {
     let t = setup("main");
     for label in ["Ekle", "Çıkartmalar", "Gönder", "Küçült", "Büyüt", "Kapat"] {
