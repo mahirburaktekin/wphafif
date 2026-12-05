@@ -711,8 +711,10 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
                 _ => return,
             };
             let ids: Vec<String> = r.message_ids.iter().map(|i| i.to_string()).collect();
+            let id = s.data.lock().unwrap().chat_id(&chat_key(&r.source));
+            // Not while holding the data: saving locks the database first.
+            crate::receipts::record(s, &id, &ids, &r.source.sender.to_non_ad_string(), ack, r.timestamp.as_secs());
             let mut data = s.data.lock().unwrap();
-            let id = data.chat_id(&chat_key(&r.source));
             if data.apply_receipt(&id, &ids, ack) {
                 drop(data);
                 s.changed();

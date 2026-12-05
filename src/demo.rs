@@ -1,6 +1,6 @@
 //! Sample data for `HAFIF_DEMO`, so the UI can be checked without an account.
 //! Modes: login, main, group, community, long, extras, empty, ai, ai-settings,
-//! voice, voice-live, forward, account, schedule, mention.
+//! voice, voice-live, forward, account, schedule, mention, info.
 
 use std::sync::Arc;
 
@@ -147,11 +147,12 @@ pub fn sample(data: &mut Data, now: i64, mode: &str) {
     data.add_msg(GROUP, poll);
     data.names.insert("mert@s.whatsapp.net".into(), "Mert".into());
     data.names.insert("can@s.whatsapp.net".into(), "Can".into());
+    data.names.insert("selin@s.whatsapp.net".into(), "Selin".into());
     // Mentions: the user is mentioned once, Can too.
     data.me = vec![ME.into()];
     data.members.insert(
         GROUP.into(),
-        vec!["mert@s.whatsapp.net".into(), "can@s.whatsapp.net".into(), ME.into()],
+        vec!["mert@s.whatsapp.net".into(), "can@s.whatsapp.net".into(), "selin@s.whatsapp.net".into(), ME.into()],
     );
     data.names.insert("mert@s.whatsapp.net".into(), "Mert".into());
     data.names.insert("can@s.whatsapp.net".into(), "Can".into());
@@ -290,7 +291,7 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
     }
     let open = match mode {
         "voice" | "voice-live" => FRIEND,
-        "group" | "mention" => GROUP,
+        "group" | "mention" | "info" => GROUP,
         "community" => BLOCK,
         _ => DM,
     };
@@ -328,6 +329,17 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
         ui::refresh(app, shared);
         app.set_draft("Toplantıyı unutma, 10'da".into());
         app.global::<crate::ScheduleState>().invoke_open_new();
+    }
+    if mode == "group" || mode == "info" {
+        // Who got and read "Ben de".
+        if let Some(db) = shared.db.lock().unwrap().as_ref() {
+            let _ = db.receipt_add(GROUP, "g3", "mert@s.whatsapp.net", store::ACK_DELIVERED, now - 3500);
+            let _ = db.receipt_add(GROUP, "g3", "mert@s.whatsapp.net", store::ACK_READ, now - 3000);
+            let _ = db.receipt_add(GROUP, "g3", "can@s.whatsapp.net", store::ACK_DELIVERED, now - 3400);
+        }
+    }
+    if mode == "info" {
+        ui::msg_action(app, shared, "info", "g3", "");
     }
     if mode == "mention" {
         app.set_draft("Maçtan sonra @".into());

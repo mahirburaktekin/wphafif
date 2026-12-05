@@ -807,6 +807,7 @@ pub fn msg_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str, extr
             }
         }
         "forward" => crate::forward::start(app, s, &chat, vec![id]),
+        "info" => crate::receipts::show(app, s, &chat, &id),
         _ => log::warn!("unknown message action {action}"),
     }
 }
