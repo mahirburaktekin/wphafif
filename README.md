@@ -9,16 +9,23 @@ WhatsApp bağlantısı [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust
 ## Şu an neler var
 
 - QR kodla ya da telefon numarasıyla (8 haneli kod) bağlanma, oturum kaydı
-- Sohbet listesi, arama, okunmamış sayısı
-- Yazılı mesaj gönderme ve alma (gruplar dahil), medya mesajları yazı olarak görünür (`[Fotoğraf]` gibi)
-- İlk bağlanmada geçmiş sohbetlerin yüklenmesi
-- Masaüstü bildirimleri, pencere başlığında okunmamış sayısı
-- Mesaj durumu: gönderiliyor, gönderildi, gönderilemedi
-- Mesaja çift tıklayınca kopyalama
-- Sohbetler arasında geçerken yarım kalan mesaj (taslak) korunur
-- Yukarıdaki eski mesajları okurken yeni mesaj gelirse sayfa kaymaz, "en alta in" butonu çıkar
+- Profil ve grup fotoğrafları
+- Sohbet listesi, arama, filtreler: Tümü, Okunmamış, Gruplar, Topluluklar, Arşiv
+- Topluluklar: topluluğa bağlı gruplar ve duyuru kanalı etiketli görünür
+- Okundu bilgisi: tek tik, çift tik, mavi tik; açtığın sohbetteki mesajlar karşıya okundu gider
+- Yanıtlama (alıntılı), tepki verme, mesaj düzenleme (15 dk), kopyalama
+- Mesaj silme: benden sil ve herkesten sil
+- Mesaj sabitleme (üstte sabitli mesaj şeridi) ve sohbet sabitleme
+- Sohbeti sessize alma, arşivleme, okunmadı işaretleme, silme
+- "yazıyor…", çevrimiçi ve son görülme
+- Fotoğraf/video önizlemesi, tıklayınca indirip açma
+- Masaüstü bildirimleri (sessize alınanlar hariç), başlıkta okunmamış sohbet sayısı
+- Sohbetler arasında geçerken taslak korunur, yukarıyı okurken sayfa kaymaz
 
-Henüz yok: medya gösterme/gönderme, okundu bilgisi gönderme, yanıtlama, tepkiler, aramalar.
+Mesajlarda ve sohbetlerde sağ tık ya da üzerine gelince çıkan **⌄** butonu bütün işlemleri açar.
+Mesaja çift tıklamak yanıtlar.
+
+Henüz yok: medya gönderme, sesli mesaj kaydı, aramalar.
 
 ## Çalıştırma (Windows)
 
@@ -36,8 +43,13 @@ telefondan bağlı cihazı kaldırman yeterli.
 
 ## Geliştirme
 
-`HAFIF_DEMO` değişkenine `main`, `group`, `long`, `extras`, `empty` ya da `login` vererek uygulama örnek verilerle, internete bağlanmadan açılır.
+`HAFIF_DEMO` değişkenine `main`, `group`, `community`, `long`, `extras`, `empty` ya da `login` vererek uygulama örnek verilerle, internete bağlanmadan açılır.
 Tasarım üzerinde çalışırken işe yarar.
+
+Arayüzü canlı önizlemek için VS Code'a **Slint** eklentisini kur ve `ui/app.slint` dosyasında
+"Show Preview"a bas; kaydettikçe önizleme anında güncellenir.
+
+Testler: `cargo test` (veri katmanı, WhatsApp mesaj çözümleme ve gerçek pencere üzerinde arayüz testleri).
 
 - `ui/app.slint`: bütün arayüz
 - `src/backend.rs`: WhatsApp bağlantısı ve olaylar

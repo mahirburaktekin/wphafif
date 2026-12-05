@@ -13,11 +13,10 @@ const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 /// start; failures only mean plainer notifications.
 pub fn register(data_dir: &Path) {
     let icon = data_dir.join("icon.png");
-    if std::fs::read(&icon).ok().as_deref() != Some(ICON_PNG) {
-        if let Err(e) = std::fs::write(&icon, ICON_PNG) {
+    if std::fs::read(&icon).ok().as_deref() != Some(ICON_PNG)
+        && let Err(e) = std::fs::write(&icon, ICON_PNG) {
             log::warn!("icon write failed: {e}");
         }
-    }
     #[cfg(windows)]
     register_aumid(&icon);
 }

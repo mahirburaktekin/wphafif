@@ -6,8 +6,12 @@ mod demo;
 mod platform;
 mod store;
 mod ui;
+#[cfg(test)]
+mod ui_tests;
 
 use std::time::Duration;
+
+use slint::ComponentHandle;
 
 slint::include_modules!();
 
@@ -35,20 +39,29 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     let (tx, done) = backend::spawn(shared.clone(), dir.join("session.db"));
+    shared.connect(tx.clone());
     {
-        let tx = tx.clone();
-        app.on_request_pair_code(move |phone| {
-            let _ = tx.send(backend::Cmd::PairPhone(phone.to_string()));
-        });
+        let s = shared.clone();
+        app.on_request_pair_code(move |phone| s.send(backend::Cmd::PairPhone(phone.to_string())));
     }
     {
-        let tx = tx.clone();
-        app.on_send_text(move |chat, text| {
-            let text = text.trim().to_string();
-            if !chat.is_empty() && !text.is_empty() {
-                let _ = tx.send(backend::Cmd::Send { chat: chat.to_string(), text });
+        // Read receipts only go out while the window is in front.
+        let s = shared.clone();
+        let weak = app.as_weak();
+        let timer = slint::Timer::default();
+        timer.start(slint::TimerMode::Repeated, Duration::from_millis(700), move || {
+            if let Some(app) = weak.upgrade() {
+                let active = app.window().is_visible() && !app.window().is_minimized();
+                let was = s.focused.swap(active, std::sync::atomic::Ordering::Relaxed);
+                if active && !was {
+                    let chat = app.get_current_chat_id().to_string();
+                    if !chat.is_empty() {
+                        ui::open_chat(&app, &s, &chat);
+                    }
+                }
             }
         });
+        std::mem::forget(timer);
     }
 
     app.run()?;

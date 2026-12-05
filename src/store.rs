@@ -1,5 +1,9 @@
 //! Local chat cache. WhatsApp only sends history once (right after linking),
 //! so every message we see is kept here and written to disk as JSON.
+//!
+//! Everything in this module is plain data plus pure functions, so the
+//! behaviour of receipts, deletes, edits, pins and so on is unit tested
+//! without a network connection.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -8,9 +12,37 @@ use serde::{Deserialize, Serialize};
 
 /// Messages kept per chat. Older ones are dropped to keep memory and the
 /// cache file small.
-const MAX_MESSAGES_PER_CHAT: usize = 400;
+pub const MAX_MESSAGES_PER_CHAT: usize = 400;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// Delivery state of an own message. Values only ever go up.
+pub const ACK_PENDING: u8 = 0;
+pub const ACK_SENT: u8 = 1;
+pub const ACK_DELIVERED: u8 = 2;
+pub const ACK_READ: u8 = 3;
+
+fn ack_sent() -> u8 {
+    ACK_SENT
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Reaction {
+    /// JID of whoever reacted ("" for us).
+    pub by: String,
+    pub emoji: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Quote {
+    pub id: String,
+    pub sender: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Msg {
     pub id: String,
     pub from_me: bool,
@@ -23,13 +55,67 @@ pub struct Msg {
     /// Own message the server did not accept.
     #[serde(default)]
     pub failed: bool,
+    /// Own messages: one of the `ACK_*` values.
+    #[serde(default = "ack_sent")]
+    pub ack: u8,
+    /// Incoming messages: whether we already sent a read receipt.
+    #[serde(default = "yes")]
+    pub seen: bool,
+    /// Deleted for everyone by its sender (or a group admin).
+    #[serde(default)]
+    pub deleted: bool,
+    #[serde(default)]
+    pub edited: bool,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub reactions: Vec<Reaction>,
+    #[serde(default)]
+    pub quote: Option<Quote>,
+    /// "image", "video", "audio", "document", "sticker" or "" for text.
+    #[serde(default)]
+    pub media: String,
+    /// A small preview picture was saved next to the cache.
+    #[serde(default)]
+    pub has_thumb: bool,
 }
 
 impl Msg {
     /// Own message still on its way to the server.
     pub fn pending(&self) -> bool {
-        self.from_me && !self.failed && self.id.starts_with("local-")
+        self.from_me && !self.failed && (self.ack == ACK_PENDING || self.id.starts_with("local-"))
     }
+
+    /// Reactions grouped as "👍 2  ❤️" for display.
+    pub fn reaction_summary(&self) -> String {
+        let mut counts: Vec<(&str, usize)> = Vec::new();
+        for r in &self.reactions {
+            match counts.iter_mut().find(|(e, _)| *e == r.emoji) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((&r.emoji, 1)),
+            }
+        }
+        counts
+            .iter()
+            .map(|(e, n)| if *n > 1 { format!("{e} {n}") } else { (*e).to_string() })
+            .collect::<Vec<_>>()
+            .join("  ")
+    }
+
+    /// One line describing the message, for chat previews and quotes.
+    pub fn preview(&self) -> String {
+        if self.deleted {
+            return "Bu mesaj silindi".into();
+        }
+        self.text.lines().next().unwrap_or("").to_string()
+    }
+}
+
+/// Someone typing in a chat; never written to disk.
+#[derive(Clone, Debug)]
+pub struct Typing {
+    pub who: String,
+    pub until: i64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -42,11 +128,30 @@ pub struct Chat {
     /// Name saved in the phone's address book; wins over the push name.
     #[serde(default)]
     pub contact_name: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    /// Unix seconds until which the chat is muted; `i64::MAX` is "always".
+    #[serde(default)]
+    pub muted_until: i64,
+    #[serde(default)]
+    pub archived: bool,
+    /// JID of the community this group belongs to.
+    #[serde(default)]
+    pub community: Option<String>,
+    /// This group is the community's announcement group.
+    #[serde(default)]
+    pub announcement: bool,
+    #[serde(skip)]
+    pub typing: Option<Typing>,
 }
 
 impl Chat {
     pub fn is_group(&self) -> bool {
         self.id.ends_with("@g.us")
+    }
+
+    pub fn is_muted(&self, now: i64) -> bool {
+        self.muted_until > now
     }
 
     pub fn display_name(&self) -> String {
@@ -63,6 +168,46 @@ impl Chat {
             user.to_string()
         }
     }
+
+    pub fn typing_now(&self, now: i64) -> Option<&str> {
+        self.typing.as_ref().filter(|t| t.until > now).map(|t| t.who.as_str())
+    }
+
+    fn find_mut(&mut self, id: &str) -> Option<&mut Msg> {
+        self.msgs.iter_mut().rev().find(|m| m.id == id)
+    }
+}
+
+/// Which chats the list shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Filter {
+    All,
+    Unread,
+    Groups,
+    Communities,
+    Archived,
+}
+
+impl Filter {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "unread" => Self::Unread,
+            "groups" => Self::Groups,
+            "communities" => Self::Communities,
+            "archived" => Self::Archived,
+            _ => Self::All,
+        }
+    }
+
+    fn accepts(self, c: &Chat) -> bool {
+        match self {
+            Self::All => !c.archived,
+            Self::Unread => !c.archived && c.unread > 0,
+            Self::Groups => !c.archived && c.is_group(),
+            Self::Communities => !c.archived && c.community.is_some(),
+            Self::Archived => c.archived,
+        }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -77,6 +222,18 @@ pub struct Data {
     /// Whether the address book was fetched once after linking.
     #[serde(default)]
     pub contacts_synced: bool,
+    /// Community names by community JID.
+    #[serde(default)]
+    pub communities: HashMap<String, String>,
+    /// Community JID by group JID, for groups whose chat does not exist yet.
+    #[serde(default)]
+    pub group_parent: HashMap<String, String>,
+    /// Profile picture id by chat JID ("" when the chat has none).
+    #[serde(default)]
+    pub avatars: HashMap<String, String>,
+    /// When each chat's picture was last asked for (unix seconds).
+    #[serde(default)]
+    pub avatar_checked: HashMap<String, i64>,
 }
 
 impl Data {
@@ -96,10 +253,12 @@ impl Data {
     pub fn chat_mut(&mut self, id: &str) -> &mut Chat {
         let names = &self.names;
         let contacts = &self.contacts;
+        let parent = self.group_parent.get(id).cloned();
         self.chats.entry(id.to_string()).or_insert_with(|| Chat {
             id: id.to_string(),
             name: names.get(id).cloned(),
             contact_name: contacts.get(id).cloned(),
+            community: parent,
             ..Default::default()
         })
     }
@@ -112,6 +271,20 @@ impl Data {
                 chat.contact_name = Some(name.to_string());
             }
         }
+    }
+
+    /// Records that `group` belongs to `community` (named `community_name`
+    /// when known).
+    pub fn set_community(&mut self, group: &str, community: &str, announcement: bool) {
+        self.group_parent.insert(group.to_string(), community.to_string());
+        if let Some(chat) = self.chats.get_mut(group) {
+            chat.community = Some(community.to_string());
+            chat.announcement = announcement;
+        }
+    }
+
+    pub fn community_name(&self, chat: &Chat) -> Option<&str> {
+        chat.community.as_ref().and_then(|c| self.communities.get(c)).map(String::as_str)
     }
 
     /// Name to show for the sender of a group message.
@@ -140,5 +313,494 @@ impl Data {
             chat.msgs.drain(..extra);
         }
         true
+    }
+
+    /// Finds a message by id, first in `chat_id`, then in every chat (a
+    /// receipt or reaction may name the chat by its other JID form).
+    pub fn msg_mut(&mut self, chat_id: &str, id: &str) -> Option<&mut Msg> {
+        let in_chat = self.chats.get(chat_id).is_some_and(|c| c.msgs.iter().any(|m| m.id == id));
+        if in_chat {
+            return self.chats.get_mut(chat_id).and_then(|c| c.find_mut(id));
+        }
+        self.chats.values_mut().find_map(|c| c.find_mut(id))
+    }
+
+    /// Raises the delivery state of own messages. Returns whether anything
+    /// changed.
+    pub fn apply_receipt(&mut self, chat_id: &str, ids: &[String], ack: u8) -> bool {
+        let mut changed = false;
+        for id in ids {
+            if let Some(m) = self.msg_mut(chat_id, id).filter(|m| m.from_me)
+                && m.ack < ack {
+                    m.ack = ack;
+                    m.failed = false;
+                    changed = true;
+                }
+        }
+        changed
+    }
+
+    /// Replaces a local placeholder id with the server's id after sending.
+    pub fn confirm_sent(&mut self, chat_id: &str, local_id: &str, server_id: &str) {
+        if let Some(m) = self.msg_mut(chat_id, local_id) {
+            m.id = server_id.to_string();
+            m.ack = m.ack.max(ACK_SENT);
+        }
+    }
+
+    pub fn mark_failed(&mut self, chat_id: &str, id: &str) {
+        if let Some(m) = self.msg_mut(chat_id, id) {
+            m.failed = true;
+        }
+    }
+
+    /// "Delete for everyone": keeps a placeholder, like WhatsApp.
+    pub fn revoke(&mut self, chat_id: &str, id: &str) -> bool {
+        let Some(m) = self.msg_mut(chat_id, id) else { return false };
+        m.deleted = true;
+        m.text.clear();
+        m.reactions.clear();
+        m.quote = None;
+        m.pinned = false;
+        m.media.clear();
+        m.has_thumb = false;
+        true
+    }
+
+    /// "Delete for me": the message is gone from this device.
+    pub fn delete_for_me(&mut self, chat_id: &str, id: &str) -> bool {
+        let Some(chat) = self.chats.get_mut(chat_id) else { return false };
+        let before = chat.msgs.len();
+        chat.msgs.retain(|m| m.id != id);
+        before != chat.msgs.len()
+    }
+
+    pub fn edit(&mut self, chat_id: &str, id: &str, text: &str) -> bool {
+        match self.msg_mut(chat_id, id) {
+            Some(m) if !m.deleted => {
+                m.text = text.to_string();
+                m.edited = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Sets or (with an empty emoji) removes `by`'s reaction.
+    pub fn react(&mut self, chat_id: &str, id: &str, by: &str, emoji: &str) -> bool {
+        let Some(m) = self.msg_mut(chat_id, id).filter(|m| !m.deleted) else { return false };
+        m.reactions.retain(|r| r.by != by);
+        if !emoji.is_empty() {
+            m.reactions.push(Reaction { by: by.to_string(), emoji: emoji.to_string() });
+        }
+        true
+    }
+
+    pub fn pin_msg(&mut self, chat_id: &str, id: &str, pinned: bool) -> bool {
+        match self.msg_mut(chat_id, id) {
+            Some(m) if !m.deleted || !pinned => {
+                m.pinned = pinned;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Clears the unread state and returns the incoming messages that still
+    /// need a read receipt, as (message id, sender JID) pairs.
+    pub fn mark_read(&mut self, chat_id: &str) -> Vec<(String, String)> {
+        let Some(chat) = self.chats.get_mut(chat_id) else { return Vec::new() };
+        chat.unread = 0;
+        chat.msgs
+            .iter_mut()
+            .filter(|m| !m.from_me && !m.seen)
+            .map(|m| {
+                m.seen = true;
+                (m.id.clone(), m.sender_id.clone())
+            })
+            .collect()
+    }
+
+    pub fn delete_chat(&mut self, chat_id: &str) -> bool {
+        self.chats.remove(chat_id).is_some()
+    }
+
+    /// Chats for the list: pinned first, then newest first.
+    pub fn visible_chats(&self, filter: Filter, search: &str) -> Vec<&Chat> {
+        let search = search.to_lowercase();
+        let mut out: Vec<&Chat> = self
+            .chats
+            .values()
+            .filter(|c| !c.msgs.is_empty() || c.last_ts > 0)
+            .filter(|c| filter.accepts(c))
+            .filter(|c| {
+                search.is_empty()
+                    || c.display_name().to_lowercase().contains(&search)
+                    || self
+                        .community_name(c)
+                        .is_some_and(|n| n.to_lowercase().contains(&search))
+            })
+            .collect();
+        out.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.last_ts.cmp(&a.last_ts)).then(a.id.cmp(&b.id)));
+        out
+    }
+
+    /// Number of chats with unread messages, like WhatsApp's own badge.
+    /// Archived and muted chats do not count.
+    pub fn total_unread(&self, now: i64) -> u32 {
+        self.chats
+            .values()
+            .filter(|c| c.unread > 0 && !c.archived && !c.is_muted(now))
+            .count() as u32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn msg(id: &str, from_me: bool, ts: i64) -> Msg {
+        Msg {
+            id: id.into(),
+            from_me,
+            sender: if from_me { "Sen".into() } else { "Ali".into() },
+            sender_id: if from_me { String::new() } else { "905551@s.whatsapp.net".into() },
+            text: format!("text {id}"),
+            ts,
+            ack: ACK_SENT,
+            seen: true,
+            ..Default::default()
+        }
+    }
+
+    const DM: &str = "905551@s.whatsapp.net";
+    const GROUP: &str = "1203@g.us";
+
+    #[test]
+    fn add_msg_ignores_duplicates() {
+        let mut d = Data::default();
+        assert!(d.add_msg(DM, msg("a", false, 1)));
+        assert!(!d.add_msg(DM, msg("a", false, 1)));
+        assert_eq!(d.chats[DM].msgs.len(), 1);
+    }
+
+    #[test]
+    fn add_msg_keeps_time_order() {
+        let mut d = Data::default();
+        d.add_msg(DM, msg("b", false, 20));
+        d.add_msg(DM, msg("a", false, 10));
+        d.add_msg(DM, msg("c", false, 30));
+        let ids: Vec<_> = d.chats[DM].msgs.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert_eq!(d.chats[DM].last_ts, 30);
+    }
+
+    #[test]
+    fn add_msg_caps_history() {
+        let mut d = Data::default();
+        for i in 0..(MAX_MESSAGES_PER_CHAT + 25) {
+            d.add_msg(DM, msg(&i.to_string(), false, i as i64));
+        }
+        let msgs = &d.chats[DM].msgs;
+        assert_eq!(msgs.len(), MAX_MESSAGES_PER_CHAT);
+        assert_eq!(msgs[0].id, "25");
+    }
+
+    #[test]
+    fn new_chat_picks_up_known_names() {
+        let mut d = Data::default();
+        d.names.insert(DM.into(), "Push".into());
+        d.contacts.insert(DM.into(), "Rehber".into());
+        let c = d.chat_mut(DM);
+        assert_eq!(c.display_name(), "Rehber");
+    }
+
+    #[test]
+    fn display_name_fallbacks() {
+        let pn = Chat { id: "905551@s.whatsapp.net".into(), ..Default::default() };
+        assert_eq!(pn.display_name(), "+905551");
+        let g = Chat { id: GROUP.into(), ..Default::default() };
+        assert_eq!(g.display_name(), "Grup");
+        let lid = Chat { id: "12345@lid".into(), ..Default::default() };
+        assert_eq!(lid.display_name(), "12345");
+        let blank = Chat { id: DM.into(), name: Some("  ".into()), ..Default::default() };
+        assert_eq!(blank.display_name(), "+905551");
+    }
+
+    #[test]
+    fn groups_ignore_contact_name() {
+        let g = Chat {
+            id: GROUP.into(),
+            name: Some("Halı saha".into()),
+            contact_name: Some("yanlış".into()),
+            ..Default::default()
+        };
+        assert_eq!(g.display_name(), "Halı saha");
+    }
+
+    #[test]
+    fn set_contact_updates_all_jid_forms() {
+        let mut d = Data::default();
+        d.add_msg(DM, msg("a", false, 1));
+        d.add_msg("777@lid", msg("b", false, 1));
+        d.set_contact(&[DM.into(), "777@lid".into(), String::new()], "Ayşe");
+        assert_eq!(d.chats[DM].display_name(), "Ayşe");
+        assert_eq!(d.chats["777@lid"].display_name(), "Ayşe");
+        assert!(!d.contacts.contains_key(""));
+    }
+
+    #[test]
+    fn sender_name_prefers_contacts() {
+        let mut d = Data::default();
+        let m = msg("a", false, 1);
+        assert_eq!(d.sender_name(&m), "Ali");
+        d.contacts.insert(m.sender_id.clone(), "Ali Veli".into());
+        assert_eq!(d.sender_name(&m), "Ali Veli");
+        assert_eq!(d.sender_name(&msg("b", true, 1)), "Sen");
+    }
+
+    #[test]
+    fn receipts_only_raise_own_messages() {
+        let mut d = Data::default();
+        d.add_msg(DM, msg("mine", true, 1));
+        d.add_msg(DM, msg("theirs", false, 2));
+        assert!(d.apply_receipt(DM, &["mine".into(), "theirs".into()], ACK_READ));
+        assert_eq!(d.chats[DM].msgs[0].ack, ACK_READ);
+        assert_eq!(d.chats[DM].msgs[1].ack, ACK_SENT);
+        // A late "delivered" must not downgrade "read".
+        assert!(!d.apply_receipt(DM, &["mine".into()], ACK_DELIVERED));
+        assert_eq!(d.chats[DM].msgs[0].ack, ACK_READ);
+    }
+
+    #[test]
+    fn receipt_finds_message_in_other_jid_form() {
+        let mut d = Data::default();
+        d.add_msg(DM, msg("x", true, 1));
+        assert!(d.apply_receipt("777@lid", &["x".into()], ACK_DELIVERED));
+        assert_eq!(d.chats[DM].msgs[0].ack, ACK_DELIVERED);
+    }
+
+    #[test]
+    fn confirm_and_fail_sent_messages() {
+        let mut d = Data::default();
+        let mut m = msg("local-1", true, 1);
+        m.ack = ACK_PENDING;
+        d.add_msg(DM, m);
+        assert!(d.chats[DM].msgs[0].pending());
+        d.confirm_sent(DM, "local-1", "3EB0AA");
+        let m = &d.chats[DM].msgs[0];
+        assert_eq!(m.id, "3EB0AA");
+        assert_eq!(m.ack, ACK_SENT);
+        assert!(!m.pending());
+        d.mark_failed(DM, "3EB0AA");
+        assert!(d.chats[DM].msgs[0].failed);
+        assert!(!d.chats[DM].msgs[0].pending());
+    }
+
+    #[test]
+    fn revoke_leaves_placeholder() {
+        let mut d = Data::default();
+        let mut m = msg("a", false, 1);
+        m.reactions.push(Reaction { by: "x".into(), emoji: "👍".into() });
+        m.pinned = true;
+        m.media = "image".into();
+        d.add_msg(DM, m);
+        assert!(d.revoke(DM, "a"));
+        let m = &d.chats[DM].msgs[0];
+        assert!(m.deleted && m.text.is_empty() && m.reactions.is_empty() && !m.pinned);
+        assert!(m.media.is_empty());
+        assert_eq!(m.preview(), "Bu mesaj silindi");
+        assert!(!d.revoke(DM, "missing"));
+    }
+
+    #[test]
+    fn delete_for_me_removes_message() {
+        let mut d = Data::default();
+        d.add_msg(DM, msg("a", false, 1));
+        d.add_msg(DM, msg("b", false, 2));
+        assert!(d.delete_for_me(DM, "a"));
+        assert!(!d.delete_for_me(DM, "a"));
+        assert_eq!(d.chats[DM].msgs.len(), 1);
+    }
+
+    #[test]
+    fn edit_updates_text_but_not_deleted() {
+        let mut d = Data::default();
+        d.add_msg(DM, msg("a", true, 1));
+        assert!(d.edit(DM, "a", "düzeltildi"));
+        assert_eq!(d.chats[DM].msgs[0].text, "düzeltildi");
+        assert!(d.chats[DM].msgs[0].edited);
+        d.revoke(DM, "a");
+        assert!(!d.edit(DM, "a", "geri gel"));
+    }
+
+    #[test]
+    fn reactions_replace_and_remove() {
+        let mut d = Data::default();
+        d.add_msg(GROUP, msg("a", false, 1));
+        d.react(GROUP, "a", "u1", "👍");
+        d.react(GROUP, "a", "u2", "👍");
+        d.react(GROUP, "a", "u3", "❤️");
+        assert_eq!(d.chats[GROUP].msgs[0].reaction_summary(), "👍 2  ❤️");
+        d.react(GROUP, "a", "u1", "😂");
+        assert_eq!(d.chats[GROUP].msgs[0].reactions.len(), 3);
+        d.react(GROUP, "a", "u3", "");
+        d.react(GROUP, "a", "u2", "");
+        assert_eq!(d.chats[GROUP].msgs[0].reaction_summary(), "😂");
+    }
+
+    #[test]
+    fn pins_messages() {
+        let mut d = Data::default();
+        d.add_msg(DM, msg("a", false, 1));
+        assert!(d.pin_msg(DM, "a", true));
+        assert!(d.chats[DM].msgs[0].pinned);
+        assert!(d.pin_msg(DM, "a", false));
+        assert!(!d.chats[DM].msgs[0].pinned);
+        assert!(!d.pin_msg(DM, "zzz", true));
+    }
+
+    #[test]
+    fn mark_read_returns_unseen_once() {
+        let mut d = Data::default();
+        let mut a = msg("a", false, 1);
+        a.seen = false;
+        let mut b = msg("b", false, 2);
+        b.seen = false;
+        d.add_msg(GROUP, a);
+        d.add_msg(GROUP, b);
+        d.add_msg(GROUP, msg("c", true, 3));
+        d.chat_mut(GROUP).unread = 2;
+        let r = d.mark_read(GROUP);
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].1, "905551@s.whatsapp.net");
+        assert_eq!(d.chats[GROUP].unread, 0);
+        assert!(d.mark_read(GROUP).is_empty());
+        assert!(d.mark_read("nope@g.us").is_empty());
+    }
+
+    #[test]
+    fn list_puts_pinned_first_then_newest() {
+        let mut d = Data::default();
+        d.add_msg("a@s.whatsapp.net", msg("1", false, 10));
+        d.add_msg("b@s.whatsapp.net", msg("2", false, 30));
+        d.add_msg("c@s.whatsapp.net", msg("3", false, 20));
+        d.chat_mut("a@s.whatsapp.net").pinned = true;
+        let ids: Vec<_> = d.visible_chats(Filter::All, "").iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["a@s.whatsapp.net", "b@s.whatsapp.net", "c@s.whatsapp.net"]);
+    }
+
+    #[test]
+    fn filters_select_the_right_chats() {
+        let mut d = Data::default();
+        d.add_msg(DM, msg("1", false, 1));
+        d.add_msg(GROUP, msg("2", false, 2));
+        d.add_msg("arch@s.whatsapp.net", msg("3", false, 3));
+        d.add_msg("sub@g.us", msg("4", false, 4));
+        d.chat_mut("arch@s.whatsapp.net").archived = true;
+        d.chat_mut(DM).unread = 3;
+        d.set_community("sub@g.us", "comm@g.us", false);
+        let ids = |f| -> Vec<String> {
+            let mut v: Vec<String> = d.visible_chats(f, "").iter().map(|c| c.id.clone()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(ids(Filter::All).len(), 3);
+        assert_eq!(ids(Filter::Unread), [DM]);
+        assert_eq!(ids(Filter::Groups), [GROUP, "sub@g.us"]);
+        assert_eq!(ids(Filter::Communities), ["sub@g.us"]);
+        assert_eq!(ids(Filter::Archived), ["arch@s.whatsapp.net"]);
+    }
+
+    #[test]
+    fn search_matches_names_and_communities() {
+        let mut d = Data::default();
+        d.add_msg(DM, msg("1", false, 1));
+        d.chat_mut(DM).contact_name = Some("Ayşe Yılmaz".into());
+        d.add_msg("sub@g.us", msg("2", false, 2));
+        d.communities.insert("comm@g.us".into(), "Mahalle".into());
+        d.set_community("sub@g.us", "comm@g.us", true);
+        assert_eq!(d.visible_chats(Filter::All, "ayşe").len(), 1);
+        assert_eq!(d.visible_chats(Filter::All, "MAHALLE")[0].id, "sub@g.us");
+        assert!(d.visible_chats(Filter::All, "yok").is_empty());
+    }
+
+    #[test]
+    fn community_known_before_chat_exists() {
+        let mut d = Data::default();
+        d.set_community("sub@g.us", "comm@g.us", false);
+        d.add_msg("sub@g.us", msg("1", false, 1));
+        assert_eq!(d.chats["sub@g.us"].community.as_deref(), Some("comm@g.us"));
+    }
+
+    #[test]
+    fn total_unread_skips_archived() {
+        let mut d = Data::default();
+        d.chat_mut(DM).unread = 2;
+        d.chat_mut(GROUP).unread = 5;
+        d.chat_mut(GROUP).archived = true;
+        assert_eq!(d.total_unread(0), 1);
+        d.chat_mut(GROUP).archived = false;
+        assert_eq!(d.total_unread(0), 2);
+        d.chat_mut(GROUP).muted_until = i64::MAX;
+        assert_eq!(d.total_unread(0), 1);
+    }
+
+    #[test]
+    fn mute_and_typing_expire() {
+        let mut c = Chat { muted_until: 100, ..Default::default() };
+        assert!(c.is_muted(99));
+        assert!(!c.is_muted(100));
+        c.typing = Some(Typing { who: "Ali".into(), until: 50 });
+        assert_eq!(c.typing_now(49), Some("Ali"));
+        assert_eq!(c.typing_now(50), None);
+    }
+
+    #[test]
+    fn filter_parse() {
+        assert_eq!(Filter::parse("unread"), Filter::Unread);
+        assert_eq!(Filter::parse("communities"), Filter::Communities);
+        assert_eq!(Filter::parse("whatever"), Filter::All);
+    }
+
+    #[test]
+    fn save_and_load_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("hafif-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("chats.json");
+        let mut d = Data::default();
+        let mut m = msg("a", true, 5);
+        m.quote = Some(Quote { id: "q".into(), sender: "Ali".into(), text: "selam".into() });
+        d.add_msg(DM, m);
+        d.chat_mut(DM).pinned = true;
+        d.save(&path).unwrap();
+        let back = Data::load(&path);
+        assert!(back.chats[DM].pinned);
+        assert_eq!(back.chats[DM].msgs[0].quote.as_ref().unwrap().text, "selam");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn loads_cache_written_by_older_versions() {
+        // Shape of chats.json before receipts, pins and reactions existed.
+        let old = r#"{"chats":{"905551@s.whatsapp.net":{"id":"905551@s.whatsapp.net","name":"Ali",
+            "msgs":[{"id":"a","from_me":true,"sender":"Sen","text":"hi","ts":1}],
+            "unread":0,"last_ts":1}},"names":{}}"#;
+        let d: Data = serde_json::from_str(old).unwrap();
+        let m = &d.chats[DM].msgs[0];
+        assert_eq!(m.ack, ACK_SENT);
+        assert!(m.seen && !m.deleted && m.reactions.is_empty());
+        assert!(!d.contacts_synced);
+    }
+
+    #[test]
+    fn corrupt_cache_starts_empty() {
+        let dir = std::env::temp_dir().join(format!("hafif-bad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("chats.json");
+        std::fs::write(&path, b"{not json").unwrap();
+        assert!(Data::load(&path).chats.is_empty());
+        assert!(Data::load(&dir.join("missing.json")).chats.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

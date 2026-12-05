@@ -1,12 +1,119 @@
 //! Sample data for `HAFIF_DEMO`, so the UI can be checked without an account.
+//! Modes: login, main, group, community, long, extras, empty.
 
 use std::sync::Arc;
 
 use slint::ComponentHandle;
 
 use crate::AppWindow;
-use crate::store::Msg;
+use crate::store::{self, Data, Msg, Quote, Reaction, Typing};
 use crate::ui::{self, Shared};
+
+pub const DM: &str = "905551112233@s.whatsapp.net";
+pub const GROUP: &str = "120363000000000001@g.us";
+pub const COMMUNITY: &str = "120363000000000099@g.us";
+pub const ANNOUNCE: &str = "120363000000000100@g.us";
+pub const BLOCK: &str = "120363000000000101@g.us";
+
+fn msg(id: &str, me: bool, sender: &str, text: &str, ts: i64) -> Msg {
+    Msg {
+        id: id.into(),
+        from_me: me,
+        sender: if me { "Sen".into() } else { sender.into() },
+        sender_id: if me { String::new() } else { format!("{}@s.whatsapp.net", sender.to_lowercase()) },
+        text: text.into(),
+        ts,
+        ack: store::ACK_READ,
+        seen: true,
+        ..Default::default()
+    }
+}
+
+/// Fills `data` with chats that show every kind of message and chat state.
+pub fn sample(data: &mut Data, now: i64, mode: &str) {
+    // Direct chat: ticks, reply, reaction, pinned and deleted messages.
+    let mut m = vec![
+        msg("a1", false, "Ayşe", "Akşam geliyor musun?", now - 7200),
+        msg("a2", true, "", "Evet 8 gibi oradayım", now - 7000),
+        msg("a3", false, "Ayşe", "Adres: Moda Cad. No 12, zil 3", now - 6800),
+        msg("a4", false, "Ayşe", "", now - 6000),
+        msg("a5", true, "", "Bu fotoğraf nerede çekildi?", now - 5000),
+        msg("a6", false, "Ayşe", "Süper, pizza söyleriz o zaman. Bir de şu Rust projesi ne oldu, uygulama hızlı çalışıyor mu artık?", now - 300),
+        msg("a7", true, "", "Uçuyor 🚀 RAM 30 MB", now - 240),
+        msg("a8", true, "", "Bir de mesaj silme geldi", now - 120),
+        msg("a9", true, "", "Yolda", now - 60),
+    ];
+    m[2].pinned = true;
+    m[3].media = "image".into();
+    m[3].text = "📷 Fotoğraf".into();
+    m[4].quote = Some(Quote { id: "a4".into(), sender: "Ayşe".into(), text: "📷 Fotoğraf".into() });
+    m[4].ack = store::ACK_DELIVERED;
+    m[5].reactions = vec![Reaction { by: String::new(), emoji: "❤️".into() }];
+    m[6].reactions = vec![
+        Reaction { by: "ayse@s.whatsapp.net".into(), emoji: "😂".into() },
+        Reaction { by: String::new(), emoji: "😂".into() },
+    ];
+    m[6].edited = true;
+    m[7].deleted = true;
+    m[8].ack = store::ACK_SENT;
+    if mode == "extras" {
+        m[8].failed = true;
+    }
+    for x in m {
+        data.add_msg(DM, x);
+    }
+    if mode == "long" {
+        for k in 0..40 {
+            data.add_msg(DM, msg(&format!("long-{k}"), k % 3 == 0, "Ayşe", &format!("Uzun sohbet mesajı {k}"), now - 30 + k));
+        }
+    }
+    let c = data.chat_mut(DM);
+    c.name = Some("Ayşe".into());
+    c.pinned = true;
+
+    // Group with several senders and unread messages.
+    for x in [
+        msg("g1", false, "Mert", "Bu hafta kim var?", now - 90000),
+        msg("g2", false, "Can", "Ben varım", now - 86000),
+        msg("g3", true, "", "Ben de", now - 3600),
+        msg("g4", false, "Mert", "Tamam 10 kişi olduk", now - 1300),
+        msg("g5", false, "Can", "Kaleci kim?", now - 1250),
+        msg("g6", false, "Mert", "Saat 21:00, sahayı ayırttım", now - 1200),
+    ] {
+        data.add_msg(GROUP, x);
+    }
+    let g = data.chat_mut(GROUP);
+    g.name = Some("Halı saha".into());
+    g.unread = 3;
+    g.typing = Some(Typing { who: "Mert".into(), until: i64::MAX });
+
+    // A community with its announcement group and one more group.
+    data.communities.insert(COMMUNITY.into(), "Site Sakinleri".into());
+    data.add_msg(ANNOUNCE, msg("c1", false, "Yönetim", "Yarın 10:00-12:00 arası su kesintisi var.", now - 20000));
+    data.add_msg(BLOCK, msg("c2", false, "Selin", "Otopark kapısı yine bozuk", now - 15000));
+    data.chat_mut(ANNOUNCE).name = Some("Duyurular".into());
+    data.chat_mut(BLOCK).name = Some("B Blok".into());
+    data.chat_mut(BLOCK).unread = 1;
+    data.set_community(ANNOUNCE, COMMUNITY, true);
+    data.set_community(BLOCK, COMMUNITY, false);
+
+    data.add_msg("905553334455@s.whatsapp.net", msg("m1", false, "Annem", "Yemek yedin mi oğlum", now - 20000));
+    data.chat_mut("905553334455@s.whatsapp.net").name = Some("Annem".into());
+
+    data.add_msg("905556667788@s.whatsapp.net", msg("e1", true, "", "Dosyayı attım", now - 200000));
+    let e = data.chat_mut("905556667788@s.whatsapp.net");
+    e.name = Some("Emre".into());
+    e.muted_until = i64::MAX;
+
+    let mut photo = msg("p1", false, "", "📷 Fotoğraf", now - 400000);
+    photo.media = "image".into();
+    data.add_msg("905559990011@s.whatsapp.net", photo);
+
+    data.add_msg("905557778899@s.whatsapp.net", msg("o1", false, "Kargo", "Siparişiniz yola çıktı", now - 900000));
+    let o = data.chat_mut("905557778899@s.whatsapp.net");
+    o.name = Some("Kargo".into());
+    o.archived = true;
+}
 
 pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
     if mode == "login" {
@@ -17,69 +124,25 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
         return;
     }
     let now = chrono::Utc::now().timestamp();
-    let chats: [(&str, &str, &[(bool, &str, &str, i64)]); 5] = [
-        ("905551112233@s.whatsapp.net", "Ayşe", &[
-            (false, "Ayşe", "Akşam geliyor musun?", 7200),
-            (true, "Sen", "Evet 8 gibi oradayım", 7000),
-            (false, "Ayşe", "Süper, pizza söyleriz o zaman. Bir de şu Rust projesi ne oldu, uygulama hızlı çalışıyor mu artık?", 300),
-        ]),
-        ("120363000000000001@g.us", "Halı saha", &[
-            (false, "Mert", "Bu hafta kim var?", 90000),
-            (false, "Can", "Ben varım", 86000),
-            (true, "Sen", "Ben de", 3600),
-            (false, "Mert", "Tamam 10 kişi olduk", 1200),
-        ]),
-        ("905553334455@s.whatsapp.net", "Annem", &[(false, "Annem", "Yemek yedin mi oğlum", 20000)]),
-        ("905556667788@s.whatsapp.net", "Emre", &[(true, "Sen", "Dosyayı attım", 200000)]),
-        ("905559990011@s.whatsapp.net", "", &[(false, "", "[Fotoğraf]", 400000)]),
-    ];
     {
         let mut data = shared.data.lock().unwrap();
-        for (i, (id, name, msgs)) in chats.iter().enumerate() {
-            for (j, (me, sender, text, ago)) in msgs.iter().enumerate() {
-                data.add_msg(id, Msg {
-                    id: format!("{i}-{j}"),
-                    from_me: *me,
-                    sender: sender.to_string(),
-                    sender_id: String::new(),
-                    text: text.to_string(),
-                    ts: now - ago,
-                    failed: mode == "extras" && *me && i == 0 && j == 1,
-                });
-            }
-            if mode == "long" && i == 0 {
-                for k in 0..40 {
-                    data.add_msg(id, Msg {
-                        id: format!("long-{k}"),
-                        from_me: k % 3 == 0,
-                        sender: "Ayşe".into(),
-                        sender_id: String::new(),
-                        text: format!("Uzun sohbet mesajı {k}"),
-                        ts: now - 9000 + k * 60,
-                        failed: false,
-                    });
-                }
-            }
-            let chat = data.chat_mut(id);
-            if !name.is_empty() {
-                chat.name = Some(name.to_string());
-            }
-            chat.unread = if i == 1 { 3 } else { 0 };
+        *data = Data::default();
+        if mode != "empty" {
+            sample(&mut data, now, mode);
         }
     }
+    shared.presence.lock().unwrap().insert(DM.into(), "çevrimiçi".into());
+    app.set_view("main".into());
     if mode == "empty" {
-        shared.data.lock().unwrap().chats.clear();
         app.set_connection_status("Bağlantı koptu, tekrar deneniyor…".into());
         app.set_online(false);
-        app.set_view("main".into());
         ui::refresh(app, shared);
         return;
     }
     app.set_connection_status("Çevrimiçi".into());
     app.set_online(true);
-    app.set_view("main".into());
     if mode == "extras" {
-        // Shows the jump button and the copy toast together.
+        // Shows the jump button, a reply bar and the copy toast together.
         app.set_toast("Kopyalandı".into());
         let weak = app.as_weak();
         slint::Timer::single_shot(std::time::Duration::from_millis(300), move || {
@@ -87,9 +150,18 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
                 app.set_show_jump(true);
             }
         });
+    }
+    let open = match mode {
+        "group" => GROUP,
+        "community" => BLOCK,
+        _ => DM,
+    };
+    if mode == "community" {
+        app.set_filter("communities".into());
+    }
+    ui::open_chat(app, shared, open);
+    if mode == "extras" {
+        ui::msg_action(app, shared, "reply", "a6", "");
         app.set_draft("Yarın görüşürüz".into());
     }
-    let open = if mode == "group" { "120363000000000001@g.us" } else { "905551112233@s.whatsapp.net" };
-    app.set_current_chat_id(open.into());
-    ui::refresh(app, shared);
 }
