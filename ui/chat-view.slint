@@ -9,6 +9,7 @@ import { AttachRow, Icons, MenuDivider, MenuPanel, MenuRow, MenuTitle, MoreButto
 import { VoiceState, VoicePlayer, VoiceAurora, NoteText, TextChip } from "voice.slint";
 import { AiHeaderBadge } from "ai.slint";
 import { ScheduleState, ScheduledBubble, ClockIcon } from "schedule.slint";
+import { MentionState, MentionRow } from "mentions.slint";
 
 // Small "gizli" pill in the chat's title bar while stealth mode hides
 // receipts or typing there.
@@ -440,8 +441,8 @@ component Bubble inherits VerticalLayout {
             max-width: root.max-bubble-width;
             background: root.sticker ? transparent : msg.deleted ? #ffffff10 : msg.mine ? Theme.bubble-out : Theme.bubble-in;
             border-radius: Theme.radius;
-            border-width: root.sticker ? 0px : 1px;
-            border-color: msg.mine ? #ffffff33 : #ffffff1f;
+            border-width: root.sticker ? 0px : msg.mentions-me ? 1.5px : 1px;
+            border-color: msg.mentions-me ? Theme.accent : msg.mine ? #ffffff33 : #ffffff1f;
             drop-shadow-blur: msg.mine && !root.sticker && !msg.deleted ? 14px : 0px;
             drop-shadow-color: Theme.accent.darker(40%).with-alpha(0.25);
             accessible-role: text;
@@ -1165,6 +1166,23 @@ export component ChatView inherits VerticalLayout {
                         clicked => { root.cancel-compose(); }
                     }
                 }
+            }
+        }
+
+        // Group members to mention, while a word starting with "@" is typed.
+        if MentionState.open: Glass {
+            x: 18px;
+            width: min(320px, parent.width - 36px);
+            height: mention-list.preferred-height;
+            y: parent.height - 60px - 18px - self.height - 8px - (root.composing ? 56px : 0px);
+            radius: 18px;
+            film: Theme.glass-strong;
+            opaque: true;
+            lifted: false;
+            mention-list := VerticalLayout {
+                padding: 6px;
+                spacing: 2px;
+                for m in MentionState.items: MentionRow { item: m; }
             }
         }
 

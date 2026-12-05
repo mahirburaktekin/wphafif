@@ -80,9 +80,15 @@ impl Shared {
                     Some(Quote { id: m.id.clone(), sender: data.sender_name(m).into(), text: m.preview() })
                 });
                 let now = chrono::Utc::now();
+                let mentions = if chat.ends_with("@g.us") {
+                    crate::mentions::outgoing(&text, data.members.get(&chat).map(Vec::as_slice).unwrap_or(&[]))
+                } else {
+                    Vec::new()
+                };
                 data.add_msg(
                     &chat,
                     Msg {
+                        mentions,
                         id: format!("demo-{}", now.timestamp_nanos_opt().unwrap_or_default()),
                         from_me: true,
                         sender: "Sen".into(),
@@ -453,9 +459,10 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
             if !editing.is_empty() {
                 s.send(Cmd::Edit { chat: chat.to_string(), id: editing, text });
             } else {
+                app.global::<crate::MentionState>().set_open(false);
                 s.send(Cmd::Send {
                     chat: chat.to_string(),
-                    text,
+                    text: crate::mentions::take_encoded(&text),
                     reply_to: (!reply.is_empty()).then_some(reply),
                 });
             }
@@ -475,7 +482,11 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     }
     {
         let s = shared.clone();
+        let weak = app.as_weak();
         app.on_typed(move |chat| {
+            if let Some(app) = weak.upgrade() {
+                crate::mentions::on_draft(&app, &s);
+            }
             if !chat.is_empty() {
                 s.send(Cmd::Typing { chat: chat.to_string() });
             }
@@ -504,6 +515,7 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     crate::forward::install(app, shared);
     crate::account::install(app, shared);
     crate::schedule::install(app, shared);
+    crate::mentions::install(app, shared);
 
     // "typing…" fades out by itself after a few seconds.
     let s = shared.clone();
@@ -1120,6 +1132,7 @@ pub fn chat_item(data: &Data, c: &Chat, now: i64) -> ChatItem {
     let preview = last
         .map(|m| {
             let line = m.preview();
+            let line = if m.mentions.is_empty() || m.deleted { line } else { crate::mentions::render(data, &line, &m.mentions) };
             if c.is_group() && !m.from_me && !m.deleted {
                 format!("{}: {line}", data.sender_name(m))
             } else {
@@ -1144,6 +1157,7 @@ pub fn chat_item(data: &Data, c: &Chat, now: i64) -> ChatItem {
         last_ack: last.map(ack_level).unwrap_or(0),
         auto_translate: c.auto_translate,
         stealth: c.stealth,
+        mention: c.mentioned && c.unread > 0,
         blocked: data.is_blocked(&c.id),
         ephemeral: store::ephemeral_label(c.ephemeral).into(),
         ..Default::default()
@@ -1204,6 +1218,13 @@ pub fn message_items(
         let image = shown.picture.clone();
         let quote = m.quote.as_ref().filter(|_| !m.deleted);
         let (label, text) = media_text(&m.media, &m.text);
+        let rendered;
+        let text = if m.mentions.is_empty() {
+            text
+        } else {
+            rendered = crate::mentions::render(data, text, &m.mentions);
+            rendered.as_str()
+        };
         let file_label = if shown.file_label.is_empty() { label.to_string() } else { shown.file_label.clone() };
         let card = m.card.as_deref().filter(|_| !m.deleted);
         let card_pic = card.and_then(|_| card_thumb(m));
@@ -1218,6 +1239,7 @@ pub fn message_items(
         out.push(MsgItem {
             id: m.id.clone().into(),
             text: text.into(),
+            mentions_me: !m.from_me && !m.deleted && crate::mentions::mentions_me(data, &m.mentions),
             time: dt.map(|d| d.format("%H:%M").to_string()).unwrap_or_default().into(),
             mine: m.from_me,
             sender: sender.into(),

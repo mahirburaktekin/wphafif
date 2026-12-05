@@ -1,6 +1,6 @@
 //! Sample data for `HAFIF_DEMO`, so the UI can be checked without an account.
 //! Modes: login, main, group, community, long, extras, empty, ai, ai-settings,
-//! voice, voice-live, forward, account, schedule.
+//! voice, voice-live, forward, account, schedule, mention.
 
 use std::sync::Arc;
 
@@ -15,6 +15,8 @@ pub const GROUP: &str = "120363000000000001@g.us";
 pub const COMMUNITY: &str = "120363000000000099@g.us";
 pub const ANNOUNCE: &str = "120363000000000100@g.us";
 pub const BLOCK: &str = "120363000000000101@g.us";
+/// The user's own number in the samples.
+pub const ME: &str = "905550000000@s.whatsapp.net";
 pub const FRIEND: &str = "4915112345678@s.whatsapp.net";
 
 fn msg(id: &str, me: bool, sender: &str, text: &str, ts: i64) -> Msg {
@@ -145,7 +147,23 @@ pub fn sample(data: &mut Data, now: i64, mode: &str) {
     data.add_msg(GROUP, poll);
     data.names.insert("mert@s.whatsapp.net".into(), "Mert".into());
     data.names.insert("can@s.whatsapp.net".into(), "Can".into());
+    // Mentions: the user is mentioned once, Can too.
+    data.me = vec![ME.into()];
+    data.members.insert(
+        GROUP.into(),
+        vec!["mert@s.whatsapp.net".into(), "can@s.whatsapp.net".into(), ME.into()],
+    );
+    data.names.insert("mert@s.whatsapp.net".into(), "Mert".into());
+    data.names.insert("can@s.whatsapp.net".into(), "Can".into());
+    data.add_msg(
+        GROUP,
+        Msg {
+            mentions: vec![ME.into(), "can@s.whatsapp.net".into()],
+            ..msg("g8", false, "Mert", "@905550000000 sen kaleye geç, @can forvet", now - 1000)
+        },
+    );
     let g = data.chat_mut(GROUP);
+    g.mentioned = true;
     g.name = Some("Halı saha".into());
     g.unread = 3;
     g.typing = Some(Typing { who: "Mert".into(), until: i64::MAX });
@@ -272,7 +290,7 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
     }
     let open = match mode {
         "voice" | "voice-live" => FRIEND,
-        "group" => GROUP,
+        "group" | "mention" => GROUP,
         "community" => BLOCK,
         _ => DM,
     };
@@ -310,6 +328,10 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
         ui::refresh(app, shared);
         app.set_draft("Toplantıyı unutma, 10'da".into());
         app.global::<crate::ScheduleState>().invoke_open_new();
+    }
+    if mode == "mention" {
+        app.set_draft("Maçtan sonra @".into());
+        crate::mentions::on_draft(app, shared);
     }
     if mode == "forward" {
         ui::msg_action(app, shared, "forward", "a3", "");
