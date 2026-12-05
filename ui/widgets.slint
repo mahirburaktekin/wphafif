@@ -86,8 +86,13 @@ export component GlassField inherits Rectangle {
     in property <bool> bare;
     callback accepted(string);
     callback edited(string);
+    out property <bool> has-focus: input.has-focus;
     height: 40px;
     border-radius: self.height / 2;
+    accessible-role: text-input;
+    accessible-value <=> text;
+    accessible-placeholder-text: placeholder;
+    accessible-action-set-value(v) => { text = v; edited(v); }
     background: bare ? transparent : Theme.field;
     border-width: bare ? 0px : 1px;
     border-color: input.has-focus ? #ffffff66 : #ffffff1f;
@@ -132,6 +137,7 @@ export component GlassField inherits Rectangle {
                 single-line: true;
                 selection-background-color: Theme.accent.with-alpha(0.5);
                 selection-foreground-color: white;
+                accessible-role: none;
                 accepted => { root.accepted(self.text); }
                 edited => { root.edited(self.text); }
             }
@@ -159,10 +165,15 @@ export component PrimaryButton inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
 }
 
 export component SendButton inherits Rectangle {
     in property <bool> enabled;
+    // Editing a message: a check mark instead of the arrow.
+    in property <bool> editing;
     callback clicked;
     width: 40px;
     height: 40px;
@@ -176,7 +187,7 @@ export component SendButton inherits Rectangle {
         height: 16px;
         viewbox-width: 16;
         viewbox-height: 16;
-        commands: "M 8 14 L 8 2 M 3 7 L 8 2 L 13 7";
+        commands: root.editing ? "M 2 8.5 L 6 12.5 L 14 3.5" : "M 8 14 L 8 2 M 3 7 L 8 2 L 13 7";
         stroke: root.enabled ? white : Theme.faint;
         stroke-width: 2px;
     }
@@ -185,6 +196,9 @@ export component SendButton inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+    accessible-role: button;
+    accessible-label: "Gönder";
+    accessible-action-default => { root.clicked(); }
 }
 
 // Round glass button with a down arrow and a dot: "jump to newest".

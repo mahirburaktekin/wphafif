@@ -2,4 +2,6 @@
 *.db
 *.db-*
 chats.json
+ai.json
 .DS_Store
+.claude/

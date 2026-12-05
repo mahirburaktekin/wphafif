@@ -1,10 +1,11 @@
-// Right-hand panel: title, search, pinned chats as tiles, and the list,
-// where communities fold open to show their groups.
+// Right-hand panel: title, search, pinned chats as tiles, and the list.
+// Groups of a community carry its name as a small tag.
 
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ChatAction, ChatItem, ListFilter, RowKind } from "types.slint";
-import { Avatar, Chevron, Glass, GlassField, MutedIcon } from "widgets.slint";
+import { ChatItem } from "types.slint";
+import { Avatar, Glass, GlassField, MutedIcon } from "widgets.slint";
+import { MenuDivider, MenuPanel, MenuRow, MoreButton, PinIcon, Ticks } from "controls.slint";
 
 component Badge inherits Rectangle {
     in property <int> count;
@@ -21,56 +22,35 @@ component Badge inherits Rectangle {
     }
 }
 
-// Right-click menu of a chat in the list or a pinned tile.
-component ChatMenu inherits ContextMenuArea {
+// Menu of a chat in the list or a pinned tile.
+component ChatMenu inherits MenuPanel {
     in property <ChatItem> chat;
-    callback open();
-    callback action(ChatAction);
-    callback copy(string);
-    property <bool> community: chat.kind == RowKind.community;
-
-    Menu {
-        MenuItem {
-            title: root.community ? (chat.expanded ? "Grupları gizle" : "Grupları göster") : "Sohbeti aç";
-            activated => { root.open(); }
-        }
-        MenuSeparator { }
-        MenuItem {
-            title: chat.pinned ? "Sabitlemeyi kaldır" : "Sabitle";
-            enabled: !root.community;
-            activated => { root.action(chat.pinned ? ChatAction.unpin : ChatAction.pin); }
-        }
-        MenuItem {
-            title: chat.unread > 0 ? "Okundu olarak işaretle" : "Okunmadı olarak işaretle";
-            enabled: !root.community;
-            activated => { root.action(chat.unread > 0 ? ChatAction.mark-read : ChatAction.mark-unread); }
-        }
-        if chat.muted: MenuItem {
-            title: "Sesi aç";
-            enabled: !root.community;
-            activated => { root.action(ChatAction.unmute); }
-        }
-        if !chat.muted: Menu {
-            title: "Sessize al";
-            enabled: !root.community;
-            MenuItem { title: "8 saat"; activated => { root.action(ChatAction.mute-8h); } }
-            MenuItem { title: "1 hafta"; activated => { root.action(ChatAction.mute-week); } }
-            MenuItem { title: "Her zaman"; activated => { root.action(ChatAction.mute); } }
-        }
-        MenuItem {
-            title: chat.archived ? "Arşivden çıkar" : "Arşivle";
-            enabled: !root.community;
-            activated => { root.action(chat.archived ? ChatAction.unarchive : ChatAction.archive); }
-        }
-        MenuSeparator { }
-        MenuItem {
-            title: "Adı kopyala";
-            activated => { root.copy(chat.name); }
-        }
-        if chat.phone != "": MenuItem {
-            title: "Numarayı kopyala";
-            activated => { root.copy(chat.phone); }
-        }
+    callback action(string);
+    MenuRow {
+        label: chat.pinned ? "Sabitlemeyi kaldır" : "Sohbeti sabitle";
+        clicked => { root.action(chat.pinned ? "unpin" : "pin"); }
+    }
+    MenuRow {
+        label: chat.muted ? "Sesi aç" : "Sessize al";
+        clicked => { root.action(chat.muted ? "unmute" : "mute"); }
+    }
+    MenuRow {
+        label: chat.archived ? "Arşivden çıkar" : "Arşivle";
+        clicked => { root.action(chat.archived ? "unarchive" : "archive"); }
+    }
+    MenuRow {
+        label: chat.unread > 0 ? "Okundu olarak işaretle" : "Okunmadı olarak işaretle";
+        clicked => { root.action(chat.unread > 0 ? "read" : "unread"); }
+    }
+    MenuRow {
+        label: chat.auto-translate ? "Otomatik çeviriyi kapat" : "Otomatik çeviriyi aç";
+        clicked => { root.action(chat.auto-translate ? "translate-off" : "translate-on"); }
+    }
+    MenuDivider { }
+    MenuRow {
+        label: "Sohbeti sil";
+        danger: true;
+        clicked => { root.action("delete"); }
     }
 }
 
@@ -79,10 +59,12 @@ component Tile inherits Rectangle {
     in property <ChatItem> chat;
     in property <bool> active;
     callback clicked;
-    callback action(ChatAction);
-    callback copy(string);
+    callback action(string);
     border-radius: 18px;
     background: active ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: chat.name;
+    accessible-action-default => { root.clicked(); }
     animate background { duration: 120ms; }
     VerticalLayout {
         alignment: center;
@@ -93,8 +75,8 @@ component Tile inherits Rectangle {
             Avatar {
                 initial: chat.initial;
                 tint: chat.tint;
-                picture: chat.avatar;
-                has-picture: chat.has-avatar;
+                picture: chat.photo;
+                has-picture: chat.has-photo;
                 size: 54px;
             }
         }
@@ -112,14 +94,22 @@ component Tile inherits Rectangle {
         count: chat.unread;
         muted: chat.muted;
     }
-    ChatMenu {
-        chat: root.chat;
-        open => { root.clicked(); }
-        action(a) => { root.action(a); }
-        copy(t) => { root.copy(t); }
-        ta := TouchArea {
-            mouse-cursor: pointer;
-            clicked => { root.clicked(); }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        pointer-event(ev) => {
+            if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up {
+                menu.show();
+            }
+        }
+    }
+    menu := PopupWindow {
+        x: 0;
+        y: parent.height;
+        width: 236px;
+        ChatMenu {
+            chat: root.chat;
+            action(a) => { root.action(a); }
         }
     }
 }
@@ -128,16 +118,18 @@ component ChatRow inherits Rectangle {
     in property <ChatItem> chat;
     in property <bool> active;
     callback clicked;
-    callback action(ChatAction);
-    callback copy(string);
-    property <bool> member: chat.kind == RowKind.member;
-    property <bool> community: chat.kind == RowKind.community;
-    height: member ? 62px : 72px;
+    callback action(string);
+    property <length> menu-x;
+    property <length> menu-y;
+    height: 74px;
+    accessible-role: button;
+    accessible-label: chat.name;
+    accessible-action-default => { root.clicked(); }
 
     // Rounded highlight inset from the panel edges.
     Rectangle {
-        x: root.member ? 34px : 8px;
-        width: parent.width - self.x - 8px;
+        x: 8px;
+        width: parent.width - 16px;
         y: 2px;
         height: parent.height - 4px;
         border-radius: 18px;
@@ -147,15 +139,8 @@ component ChatRow inherits Rectangle {
         animate background { duration: 120ms; }
     }
 
-    // Guide line tying a group to its community above.
-    if root.member: Rectangle {
-        x: 26px;
-        width: 2px;
-        background: Theme.line;
-    }
-
     HorizontalLayout {
-        padding-left: root.member ? 46px : 18px;
+        padding-left: 18px;
         padding-right: 20px;
         spacing: 12px;
         VerticalLayout {
@@ -163,10 +148,9 @@ component ChatRow inherits Rectangle {
             Avatar {
                 initial: chat.initial;
                 tint: chat.tint;
-                picture: chat.avatar;
-                has-picture: chat.has-avatar;
-                square: root.community;
-                size: root.member ? 38px : 46px;
+                picture: chat.photo;
+                has-picture: chat.has-photo;
+                size: 46px;
             }
         }
         VerticalLayout {
@@ -177,46 +161,87 @@ component ChatRow inherits Rectangle {
                 Text {
                     text: chat.name;
                     color: Theme.text;
-                    font-size: root.member ? 14px : 15px;
+                    font-size: 15px;
                     font-weight: 600;
                     overflow: elide;
                     horizontal-stretch: 1;
                 }
-                if !root.community || !chat.expanded: Text {
+                Text {
                     text: chat.time;
                     color: chat.unread > 0 && !chat.muted ? Theme.accent.brighter(20%) : Theme.faint;
                     font-size: 12px;
                 }
-                if root.community: VerticalLayout {
-                    alignment: center;
-                    Chevron { open: chat.expanded; stroke: Theme.muted; }
-                }
             }
             HorizontalLayout {
                 spacing: 6px;
+                if chat.community != "": Rectangle {
+                    width: min(110px, ct.preferred-width + 14px);
+                    height: 18px;
+                    border-radius: 9px;
+                    background: Theme.accent.with-alpha(0.22);
+                    border-width: 1px;
+                    border-color: Theme.accent.with-alpha(0.4);
+                    ct := Text {
+                        x: 7px;
+                        width: parent.width - 14px;
+                        text: chat.community;
+                        color: Theme.text;
+                        font-size: 10px;
+                        overflow: elide;
+                    }
+                }
+                if chat.last-ack > 0 && !chat.typing: VerticalLayout {
+                    alignment: center;
+                    Ticks { level: chat.last-ack; base-color: Theme.muted; }
+                }
                 Text {
-                    text: chat.preview;
-                    color: Theme.muted;
+                    text: chat.typing ? "yazıyor…" : chat.preview;
+                    color: chat.typing ? Theme.online : Theme.muted;
                     font-size: 13px;
                     overflow: elide;
                     horizontal-stretch: 1;
+                    vertical-alignment: center;
                 }
                 if chat.muted: VerticalLayout {
                     alignment: center;
                     MutedIcon { stroke: Theme.faint; }
                 }
+                if chat.pinned: VerticalLayout {
+                    alignment: center;
+                    PinIcon { tint: Theme.faint; }
+                }
                 if chat.unread > 0: Badge { count: chat.unread; muted: chat.muted; }
             }
         }
     }
-    ChatMenu {
-        chat: root.chat;
-        open => { root.clicked(); }
-        action(a) => { root.action(a); }
-        copy(t) => { root.copy(t); }
-        ta := TouchArea {
-            mouse-cursor: pointer;
-            clicked => { root.clicked(); }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        pointer-event(ev) => {
+            if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up {
+                root.menu-x = min(self.mouse-x, parent.width - 244px);
+                root.menu-y = self.mouse-y;
+                menu.show();
+            }
+        }
+    }
+    MoreButton {
+        x: parent.width - self.width - 20px;
+        y: parent.height - self.height - 8px;
+        shown: ta.has-hover;
+        clicked => {
+            root.menu-x = parent.width - 244px;
+            root.menu-y = self.y + self.height + 4px;
+            menu.show();
+        }
+    }
+    menu := PopupWindow {
+        x: root.menu-x;
+        y: root.menu-y;
+        width: 236px;
+        ChatMenu {
+            chat: root.chat;
+            action(a) => { root.action(a); }
         }
     }
 }
@@ -225,15 +250,14 @@ export component ChatsPanel inherits Glass {
     in property <[ChatItem]> chats;
     in property <[ChatItem]> pinned;
     in property <string> current-chat-id;
-    in property <ListFilter> filter;
+    // "all", "unread", "groups", "communities" or "archived"
+    in property <string> filter;
     in property <bool> online;
     in property <string> connection-status;
     in-out property <string> search;
     callback open-chat(string);
-    callback toggle-community(string);
     callback search-changed(string);
-    callback chat-action(string, ChatAction);
-    callback copy-text(string);
+    callback chat-action(string, string);
 
     property <length> tile-width: (self.width - 32px) / 3;
     property <int> tiles: min(root.pinned.length, 6);
@@ -251,9 +275,10 @@ export component ChatsPanel inherits Glass {
                 alignment: center;
                 spacing: 2px;
                 Text {
-                    text: root.filter == ListFilter.archived ? "Arşiv"
-                        : root.filter == ListFilter.unread ? "Okunmamış"
-                        : root.filter == ListFilter.groups ? "Gruplar" : "Sohbetler";
+                    text: root.filter == "archived" ? "Arşiv"
+                        : root.filter == "unread" ? "Okunmamış"
+                        : root.filter == "groups" ? "Gruplar"
+                        : root.filter == "communities" ? "Topluluklar" : "Sohbetler";
                     color: Theme.text;
                     font-size: 24px;
                     font-weight: 700;
@@ -279,7 +304,7 @@ export component ChatsPanel inherits Glass {
         }
 
         // Pinned chats, three to a row, only in the full list.
-        if root.tiles > 0 && root.filter == ListFilter.all && root.search == "": Rectangle {
+        if root.tiles > 0 && root.filter == "all" && root.search == "": Rectangle {
             height: ceil(root.tiles / 3) * 96px;
             for t[i] in root.pinned: Tile {
                 visible: i < 6;
@@ -290,8 +315,7 @@ export component ChatsPanel inherits Glass {
                 chat: t;
                 active: t.id == root.current-chat-id;
                 clicked => { root.open-chat(t.id); }
-                action(a) => { root.chat-action(t.id, a); }
-                copy(text) => { root.copy-text(text); }
+                action(a) => { root.chat-action(a, t.id); }
             }
         }
 
@@ -300,25 +324,20 @@ export component ChatsPanel inherits Glass {
             ListView {
                 for c in root.chats: ChatRow {
                     chat: c;
-                    active: c.kind != RowKind.community && c.id == root.current-chat-id;
-                    action(a) => { root.chat-action(c.id, a); }
-                    copy(t) => { root.copy-text(t); }
-                    clicked => {
-                        if c.kind == RowKind.community {
-                            root.toggle-community(c.id);
-                        } else {
-                            root.open-chat(c.id);
-                        }
-                    }
+                    active: c.id == root.current-chat-id;
+                    action(a) => { root.chat-action(a, c.id); }
+                    clicked => { root.open-chat(c.id); }
                 }
             }
             if root.chats.length == 0: Text {
                 y: 40px;
                 height: 20px;
                 text: root.search != "" ? "Sonuç yok"
-                    : root.filter == ListFilter.archived ? "Arşivde sohbet yok"
-                    : root.filter == ListFilter.unread ? "Okunmamış mesaj yok"
-                    : root.filter == ListFilter.groups ? "Grup yok" : "Sohbetler yükleniyor…";
+                    : root.filter == "unread" ? "Okunmamış sohbet yok"
+                    : root.filter == "archived" ? "Arşiv boş"
+                    : root.filter == "communities" ? "Topluluk sohbeti yok"
+                    : root.filter == "groups" ? "Grup yok"
+                    : "Sohbetler yükleniyor…";
                 color: Theme.muted;
                 horizontal-alignment: center;
             }

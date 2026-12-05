@@ -3,8 +3,11 @@
 
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ChatAction, ChatItem, MediaKind, MediaState, MsgItem, MsgStatus } from "types.slint";
-import { Avatar, Glass, GlassField, JumpButton, SendButton, Toast } from "widgets.slint";
+import { ChatItem, MsgItem, StickerItem } from "types.slint";
+import { Avatar, Glass, GlassField, JumpButton, PrimaryButton, SendButton, Toast } from "widgets.slint";
+import { AttachRow, Icons, MenuDivider, MenuPanel, MenuRow, MenuTitle, MoreButton, PinIcon, ReactionBar, Ticks, ToolButton } from "controls.slint";
+import { VoiceState, VoicePlayer, RecordingBar, NoteText, TextChip } from "voice.slint";
+import { AiHeaderBadge } from "ai.slint";
 
 component DayLabel inherits HorizontalLayout {
     in property <string> text;
@@ -36,16 +39,16 @@ component Shimmer inherits Rectangle {
     }
 }
 
-// Round icon next to a file or voice message: download, progress or play.
+// Round icon next to a document or audio file: download, progress or open.
 component FileBadge inherits Rectangle {
-    in property <MediaKind> kind;
-    in property <MediaState> state;
+    in property <string> kind;
+    in property <bool> loading;
     in property <bool> mine;
     width: 42px;
     height: 42px;
     border-radius: 21px;
     background: mine ? #ffffff33 : Theme.accent.with-alpha(0.35);
-    if root.state == MediaState.loading: Shimmer { border-radius: 21px; }
+    if root.loading: Shimmer { border-radius: 21px; }
     Path {
         width: 18px;
         height: 18px;
@@ -53,303 +56,373 @@ component FileBadge inherits Rectangle {
         viewbox-height: 24;
         stroke: white;
         stroke-width: 2px;
-        commands: root.state == MediaState.remote || root.state == MediaState.failed
-            ? "M 12 4 L 12 16 M 6.5 11 L 12 16.5 L 17.5 11 M 5 20 L 19 20"
-            : root.kind == MediaKind.document
-            ? "M 6 3 L 14 3 L 19 8 L 19 21 L 6 21 Z M 14 3 L 14 8 L 19 8"
-            : "M 8 5 L 19 12 L 8 19 Z";
+        commands: root.kind == "audio"
+            ? "M 9 18 L 9 6 L 19 4 L 19 16 M 9 18 A 2.5 2.5 0 1 1 4 18 A 2.5 2.5 0 1 1 9 18 M 19 16 A 2.5 2.5 0 1 1 14 16 A 2.5 2.5 0 1 1 19 16"
+            : "M 6 3 L 14 3 L 19 8 L 19 21 L 6 21 Z M 14 3 L 14 8 L 19 8";
     }
 }
 
-// Paper clip left of the input: pick files to send.
-component AttachButton inherits Rectangle {
-    callback clicked;
-    width: 36px;
-    height: 40px;
-    border-radius: 18px;
-    background: ta.has-hover ? Theme.hover : transparent;
-    Path {
-        width: 20px;
-        height: 20px;
-        viewbox-width: 24;
-        viewbox-height: 24;
-        stroke: Theme.muted;
-        stroke-width: 1.7px;
-        commands: "M 20 11.5 L 12.2 19.3 A 5 5 0 0 1 5.1 12.2 L 13 4.3 A 3.3 3.3 0 0 1 17.7 9 L 9.9 16.8 A 1.6 1.6 0 0 1 7.6 14.5 L 14.7 7.4";
-    }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-component Bubble inherits HorizontalLayout {
+component Bubble inherits VerticalLayout {
     in property <MsgItem> msg;
     in property <length> max-bubble-width;
-    callback copy(string);
-    callback retry(string);
-    callback open-media(string);
-    alignment: msg.mine ? LayoutAlignment.end : LayoutAlignment.start;
+    callback action(string, string);
+    property <length> menu-x;
+    property <length> menu-y;
     padding-left: 22px;
     padding-right: 22px;
-    property <bool> sticker: msg.media == MediaKind.sticker;
-    property <bool> visual: msg.media == MediaKind.image || msg.media == MediaKind.video
-        || msg.media == MediaKind.gif || sticker;
-    property <bool> file: msg.media == MediaKind.document || msg.media == MediaKind.audio
-        || msg.media == MediaKind.voice;
-    property <length> frame-width: sticker ? 150px : min(root.max-bubble-width - 16px, 300px);
-    property <length> frame-height: sticker ? 150px : clamp(frame-width * msg.ratio, 90px, 380px);
+    spacing: -6px;
 
-    Rectangle {
-        max-width: root.max-bubble-width;
-        // Stickers float without a bubble, like in WhatsApp.
-        background: root.sticker ? transparent : msg.mine ? Theme.bubble-out : Theme.bubble-in;
-        border-radius: Theme.radius;
-        border-width: root.sticker ? 0px : 1px;
-        border-color: msg.mine ? #ffffff33 : #ffffff1f;
-        drop-shadow-blur: msg.mine && !root.sticker ? 14px : 0px;
-        drop-shadow-color: Theme.accent.darker(40%).with-alpha(0.25);
-        Rectangle {
+    // Stickers float without a bubble, like in WhatsApp.
+    property <bool> sticker: msg.media == "sticker" && msg.has-thumb && !msg.deleted;
+    property <bool> visual: !msg.deleted && msg.has-thumb && (sticker || msg.media == "image" || msg.media == "video");
+    property <bool> file: !msg.deleted && !msg.voice && !visual
+        && (msg.media == "document" || msg.media == "audio" || msg.media == "image" || msg.media == "video");
+    property <length> frame-width: sticker ? 150px : min(root.max-bubble-width - 16px, 300px);
+    property <length> frame-height: sticker ? 150px
+        : clamp(frame-width * (msg.ratio > 0 ? msg.ratio : 0.75), 90px, 380px);
+
+    HorizontalLayout {
+        alignment: msg.mine ? LayoutAlignment.end : LayoutAlignment.start;
+        bubble := Rectangle {
+            max-width: root.max-bubble-width;
+            background: root.sticker ? transparent : msg.deleted ? #ffffff10 : msg.mine ? Theme.bubble-out : Theme.bubble-in;
             border-radius: Theme.radius;
-            background: touch.has-hover ? #ffffff0f : transparent;
-        }
-        ContextMenuArea {
-            Menu {
-                MenuItem {
-                    title: "Kopyala";
-                    activated => { root.copy(msg.text); }
-                }
-                if msg.mine && msg.status == MsgStatus.failed: MenuItem {
-                    title: "Tekrar gönder";
-                    activated => { root.retry(msg.id); }
-                }
-                if !msg.mine && msg.sender != "": MenuItem {
-                    title: "Gönderenin adını kopyala";
-                    activated => { root.copy(msg.sender); }
-                }
-                MenuSeparator { }
-                MenuItem {
-                    title: msg.stamp;
-                    enabled: false;
-                }
+            border-width: root.sticker ? 0px : 1px;
+            border-color: msg.mine ? #ffffff33 : #ffffff1f;
+            drop-shadow-blur: msg.mine && !root.sticker && !msg.deleted ? 14px : 0px;
+            drop-shadow-color: Theme.accent.darker(40%).with-alpha(0.25);
+            accessible-role: text;
+            accessible-label: msg.text;
+            accessible-description: msg.status;
+            Rectangle {
+                border-radius: Theme.radius;
+                background: touch.has-hover && !root.sticker ? #ffffff0f : transparent;
             }
             touch := TouchArea {
-                double-clicked => { root.copy(msg.text); }
-            }
-        }
-        VerticalLayout {
-            padding-left: root.visual ? 6px : 14px;
-            padding-right: root.visual ? 6px : 14px;
-            padding-top: root.visual ? 6px : 8px;
-            padding-bottom: 7px;
-            spacing: 4px;
-            if msg.show-sender: HorizontalLayout {
-                padding-left: root.visual ? 8px : 0px;
-                Text {
-                    text: msg.sender;
-                    color: #a9c2ff;
-                    font-size: 12px;
-                    font-weight: 600;
-                }
-            }
-            // Photo, video, GIF or sticker.
-            if root.visual: Rectangle {
-                width: root.frame-width;
-                height: root.frame-height;
-                border-radius: root.sticker ? 0px : Theme.radius - 6px;
-                clip: true;
-                background: root.sticker || msg.has-picture ? transparent : #ffffff14;
-                if msg.has-picture: Image {
-                    width: parent.width;
-                    height: parent.height;
-                    source: msg.picture;
-                    image-fit: root.sticker ? contain : cover;
-                }
-                if msg.media-state == MediaState.loading: Shimmer { }
-                if msg.media-state != MediaState.loading && (msg.media == MediaKind.video
-                    || msg.media == MediaKind.gif || (!root.sticker && msg.media-state != MediaState.ready)): Rectangle {
-                    width: 52px;
-                    height: 52px;
-                    border-radius: 26px;
-                    background: #00000070;
-                    border-width: 1px;
-                    border-color: #ffffff40;
-                    Path {
-                        width: 20px;
-                        height: 20px;
-                        viewbox-width: 24;
-                        viewbox-height: 24;
-                        stroke: white;
-                        stroke-width: 2px;
-                        fill: msg.media-state == MediaState.ready ? white : transparent;
-                        commands: msg.media-state == MediaState.ready
-                            ? "M 8 5 L 19 12 L 8 19 Z"
-                            : "M 12 4 L 12 16 M 6.5 11 L 12 16.5 L 17.5 11 M 5 20 L 19 20";
+                double-clicked => { root.action("reply", ""); }
+                pointer-event(ev) => {
+                    if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up {
+                        root.menu-x = self.mouse-x;
+                        root.menu-y = self.mouse-y;
+                        menu.show();
                     }
                 }
-                if msg.file-info != "" && !root.sticker: Rectangle {
-                    x: 8px;
-                    y: parent.height - self.height - 8px;
-                    width: info.preferred-width + 14px;
-                    height: 20px;
-                    border-radius: 10px;
-                    background: #00000080;
-                    info := Text { text: msg.file-info; color: white; font-size: 11px; }
-                }
-                if msg.sound: Rectangle {
-                    x: parent.width - self.width - 6px;
-                    y: 6px;
-                    width: 26px;
-                    height: 26px;
-                    border-radius: 13px;
-                    background: #000000a0;
-                    Text { text: "🔊"; font-size: 13px; }
-                }
-                TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.open-media(msg.id); }
+            }
+            MoreButton {
+                x: parent.width - self.width - 4px;
+                y: 4px;
+                z: 5;
+                shown: touch.has-hover;
+                clicked => {
+                    root.menu-x = msg.mine ? parent.width - 248px : self.x;
+                    root.menu-y = self.y + self.height + 4px;
+                    menu.show();
                 }
             }
-            // Document, audio file or voice message.
-            if root.file: HorizontalLayout {
-                spacing: 10px;
-                padding-top: 2px;
-                min-width: 220px;
-                VerticalLayout {
-                    alignment: center;
-                    FileBadge {
-                        kind: msg.media;
-                        state: msg.media-state;
-                        mine: msg.mine;
-                        TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.open-media(msg.id); }
+            menu := PopupWindow {
+                x: root.menu-x;
+                y: root.menu-y;
+                width: 248px;
+                MenuPanel {
+                    if !msg.deleted: ReactionBar {
+                        picked(e) => { root.action("react", e); }
+                    }
+                    if !msg.deleted: MenuDivider { }
+                    if !msg.deleted: MenuRow {
+                        label: "Yanıtla";
+                        clicked => { root.action("reply", ""); }
+                    }
+                    if !msg.deleted && msg.text != "" && !msg.voice: MenuRow {
+                        label: "Kopyala";
+                        clicked => { root.action("copy", ""); }
+                    }
+                    if msg.voice: MenuRow {
+                        label: msg.transcript == "" ? "Yazıya dök" : "Yeniden yazıya dök";
+                        clicked => { root.action("transcribe", ""); }
+                    }
+                    if !msg.deleted && ((msg.media == "" && msg.text != "") || (msg.voice && msg.transcript != "")): MenuRow {
+                        label: msg.translation == "" ? "Türkçeye çevir" : "Yeniden çevir";
+                        clicked => { root.action("translate", ""); }
+                    }
+                    if msg.media != "" && msg.media != "poll" && !msg.deleted && !msg.voice: MenuRow {
+                        label: "Aç / indir";
+                        clicked => { root.action("open", ""); }
+                    }
+                    if msg.can-edit: MenuRow {
+                        label: "Düzenle";
+                        clicked => { root.action("edit", ""); }
+                    }
+                    if !msg.deleted: MenuRow {
+                        label: msg.pinned ? "Sabitlemeyi kaldır" : "Sabitle";
+                        clicked => { root.action(msg.pinned ? "unpin" : "pin", ""); }
+                    }
+                    if msg.reactions != "" && !msg.deleted: MenuRow {
+                        label: "Tepkimi kaldır";
+                        clicked => { root.action("react", ""); }
+                    }
+                    MenuDivider { }
+                    MenuRow {
+                        label: "Benden sil";
+                        danger: true;
+                        clicked => { root.action("delete-me", ""); }
+                    }
+                    if msg.mine && !msg.deleted: MenuRow {
+                        label: "Herkesten sil";
+                        danger: true;
+                        clicked => { root.action("revoke", ""); }
+                    }
+                }
+            }
+            VerticalLayout {
+                padding-left: root.visual ? 6px : 14px;
+                padding-right: root.visual ? 6px : 14px;
+                padding-top: root.visual ? 6px : 8px;
+                padding-bottom: 7px;
+                spacing: 4px;
+                if msg.show-sender: HorizontalLayout {
+                    padding-left: root.visual ? 8px : 0px;
+                    Text {
+                        text: msg.sender;
+                        color: #a9c2ff;
+                        font-size: 12px;
+                        font-weight: 600;
+                    }
+                }
+                if msg.has-quote: Rectangle {
+                    border-radius: 11px;
+                    background: #00000033;
+                    clip: true;
+                    HorizontalLayout {
+                        Rectangle { width: 3px; background: msg.mine ? #ffffffc0 : Theme.accent; }
+                        VerticalLayout {
+                            padding: 6px;
+                            padding-left: 9px;
+                            spacing: 1px;
+                            Text { text: msg.quote-sender; color: msg.mine ? white : #a9c2ff; font-size: 11px; font-weight: 600; }
+                            Text { text: msg.quote-text; color: Theme.muted; font-size: 12px; overflow: elide; }
                         }
                     }
                 }
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 2px;
-                    Text {
-                        text: msg.file-label;
-                        color: Theme.text;
-                        font-size: 14px;
-                        font-weight: 600;
-                        overflow: elide;
+                // Photo, video frame or sticker.
+                if root.visual: Rectangle {
+                    width: root.frame-width;
+                    height: root.frame-height;
+                    border-radius: root.sticker ? 0px : Theme.radius - 6px;
+                    clip: true;
+                    Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: msg.thumb;
+                        image-fit: root.sticker ? contain : cover;
                     }
-                    Text {
-                        text: msg.media-state == MediaState.failed ? "İndirilemedi · tekrar dene" : msg.file-info;
-                        color: msg.media-state == MediaState.failed ? Theme.danger
-                            : msg.mine ? Theme.bubble-out-meta : Theme.faint;
-                        font-size: 11px;
+                    if msg.loading: Shimmer { }
+                    if !msg.loading && !root.sticker && (msg.media == "video" || msg.ratio <= 0): Rectangle {
+                        width: 52px;
+                        height: 52px;
+                        border-radius: 26px;
+                        background: #00000070;
+                        border-width: 1px;
+                        border-color: #ffffff40;
+                        Path {
+                            width: 20px;
+                            height: 20px;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            stroke: white;
+                            stroke-width: 2px;
+                            fill: msg.media == "video" ? white : transparent;
+                            commands: msg.media == "video"
+                                ? "M 8 5 L 19 12 L 8 19 Z"
+                                : "M 12 4 L 12 16 M 6.5 11 L 12 16.5 L 17.5 11 M 5 20 L 19 20";
+                        }
                     }
-                }
-            }
-            if msg.text != "": HorizontalLayout {
-                padding-left: root.visual ? 8px : 0px;
-                padding-right: root.visual ? 8px : 0px;
-                Text {
-                    text: msg.text;
-                    color: Theme.text;
-                    font-size: 14px;
-                    wrap: word-wrap;
-                }
-            }
-            HorizontalLayout {
-                alignment: end;
-                spacing: 4px;
-                padding-right: root.visual ? 8px : 0px;
-                if msg.mine && msg.status == MsgStatus.failed: Text {
-                    text: retry-ta.has-hover ? "Tekrar dene" : "Gönderilemedi · tekrar dene";
-                    color: Theme.danger;
-                    font-size: 10px;
-                    vertical-alignment: center;
-                    retry-ta := TouchArea {
+                    if msg.file-info != "" && !root.sticker: Rectangle {
+                        x: 8px;
+                        y: parent.height - self.height - 8px;
+                        width: info.preferred-width + 14px;
+                        height: 20px;
+                        border-radius: 10px;
+                        background: #00000080;
+                        info := Text { text: msg.file-info; color: white; font-size: 11px; }
+                    }
+                    TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { root.retry(msg.id); }
+                        clicked => { root.action("open", ""); }
+                        double-clicked => { root.action("reply", ""); }
                     }
                 }
-                Text {
-                    text: msg.time;
-                    color: msg.mine ? Theme.bubble-out-meta : Theme.faint;
-                    font-size: 10px;
-                    vertical-alignment: center;
+                if msg.voice && !msg.deleted: VoicePlayer {
+                    msg-id: msg.id;
+                    bars: msg.wave;
+                    duration: msg.duration;
+                    mine: msg.mine;
                 }
-                // Sent: a check mark. Sending: a hollow dot.
-                if msg.mine && msg.status == MsgStatus.sent: Path {
-                    width: 11px;
-                    height: 8px;
-                    viewbox-width: 11;
-                    viewbox-height: 8;
-                    commands: "M 1 4 L 4 7 L 10 1";
-                    stroke: Theme.bubble-out-meta;
-                    stroke-width: 1.4px;
+                // Document, audio file, or a picture without a preview yet.
+                if root.file: HorizontalLayout {
+                    spacing: 10px;
+                    padding-top: 2px;
+                    min-width: 220px;
+                    VerticalLayout {
+                        alignment: center;
+                        FileBadge {
+                            kind: msg.media;
+                            loading: msg.loading;
+                            mine: msg.mine;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: msg.file-label != "" ? msg.file-label
+                                : msg.media == "audio" ? "Ses dosyası"
+                                : msg.media == "image" ? "Fotoğraf"
+                                : msg.media == "video" ? "Video" : "Belge";
+                            color: Theme.text;
+                            font-size: 14px;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: msg.file-info != "" ? msg.file-info : "Açmak için dokun";
+                            color: msg.mine ? Theme.bubble-out-meta : Theme.faint;
+                            font-size: 11px;
+                        }
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.action("open", ""); }
+                    }
                 }
-                if msg.mine && msg.status == MsgStatus.pending: VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: 7px;
-                        height: 7px;
-                        border-radius: 3.5px;
-                        border-width: 1.2px;
-                        border-color: Theme.bubble-out-meta;
+                if !root.sticker && !msg.voice && (msg.deleted || msg.text != ""): HorizontalLayout {
+                    padding-left: root.visual ? 8px : 0px;
+                    padding-right: root.visual ? 8px : 0px;
+                    Text {
+                        text: msg.deleted ? (msg.mine ? "Bu mesajı sildin" : "Bu mesaj silindi") : msg.text;
+                        color: msg.deleted ? Theme.muted : Theme.text;
+                        font-italic: msg.deleted;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                    }
+                }
+                if msg.voice && msg.transcript != "": NoteText {
+                    title: "Yazıya döküldü";
+                    body: msg.transcript;
+                    mine: msg.mine;
+                }
+                if msg.translation != "" && !msg.deleted: NoteText {
+                    title: msg.translation-label;
+                    body: msg.translation;
+                    mine: msg.mine;
+                }
+                if msg.busy != "": Text {
+                    text: msg.busy;
+                    color: Theme.faint;
+                    font-size: 11px;
+                    font-italic: true;
+                }
+                if msg.voice && msg.transcript == "" && msg.busy == "": HorizontalLayout {
+                    alignment: start;
+                    TextChip {
+                        label: "Yazıya dök";
+                        clicked => { root.action("transcribe", ""); }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 4px;
+                    padding-right: root.visual ? 8px : 0px;
+                    if msg.status == "failed": Text {
+                        text: "Gönderilemedi";
+                        color: Theme.danger;
+                        font-size: 10px;
+                        vertical-alignment: center;
+                    }
+                    if msg.pinned: VerticalLayout {
+                        alignment: center;
+                        PinIcon { tint: Theme.faint; height: 10px; width: 9px; }
+                    }
+                    if msg.edited && !msg.deleted: Text {
+                        text: "düzenlendi";
+                        color: msg.mine ? Theme.bubble-out-meta : Theme.faint;
+                        font-size: 10px;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: msg.time;
+                        color: msg.mine ? Theme.bubble-out-meta : Theme.faint;
+                        font-size: 10px;
+                        vertical-alignment: center;
+                    }
+                    if msg.mine && !msg.deleted && (msg.status == "sent" || msg.status == "delivered" || msg.status == "read"): VerticalLayout {
+                        alignment: center;
+                        Ticks {
+                            level: msg.status == "read" ? 3 : msg.status == "delivered" ? 2 : 1;
+                            base-color: Theme.bubble-out-meta;
+                        }
+                    }
+                    if msg.mine && msg.status == "pending": VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 7px;
+                            height: 7px;
+                            border-radius: 3.5px;
+                            border-width: 1.2px;
+                            border-color: Theme.bubble-out-meta;
+                        }
                     }
                 }
             }
         }
     }
-}
-
-
-component IconButton inherits Rectangle {
-    in property <string> icon;
-    in property <bool> filled;
-    callback clicked;
-    width: 40px;
-    height: 40px;
-    border-radius: 20px;
-    background: ta.pressed ? #ffffff38 : ta.has-hover ? #ffffff26 : #ffffff14;
-    border-width: 1px;
-    border-color: #ffffff1f;
-    Path {
-        width: 18px;
-        height: 18px;
-        viewbox-width: 24;
-        viewbox-height: 24;
-        commands: root.icon;
-        stroke: root.filled ? transparent : Theme.text;
-        fill: root.filled ? Theme.text : transparent;
-        stroke-width: 1.8px;
-    }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+    if msg.reactions != "": HorizontalLayout {
+        alignment: msg.mine ? LayoutAlignment.end : LayoutAlignment.start;
+        padding-left: 10px;
+        padding-right: 10px;
+        Rectangle {
+            height: 24px;
+            width: rt.preferred-width + 16px;
+            border-radius: 12px;
+            background: #16224ae8;
+            border-width: 1px;
+            border-color: Theme.edge;
+            rt := Text { text: msg.reactions; color: Theme.text; font-size: 13px; font-family: "Segoe UI Emoji"; }
+        }
     }
 }
 
 export component ChatView inherits VerticalLayout {
     in property <ChatItem> chat;
     in property <string> subtitle;
+    in property <bool> subtitle-live;
     in property <[MsgItem]> messages;
+    in property <string> pinned-text;
+    in property <int> pinned-count;
+    in property <string> reply-sender;
+    in property <string> reply-text;
+    in property <bool> editing;
     in-out property <string> draft;
     in-out property <bool> show-jump;
     in property <string> toast;
-    // Only admins may write in this chat.
-    in property <bool> read-only;
-    in property <bool> pinned;
-    in property <bool> muted;
-    in property <bool> archived;
-    callback send(string);
-    callback copy(string);
-    callback retry(string);
-    callback action(ChatAction);
-    // Scrolled to the top: older messages are wanted.
-    callback load-older();
-    callback open-media(string);
-    callback attach();
+    in property <[StickerItem]> stickers;
+    in property <bool> show-mic;
     // Files are being dragged over the window.
     in property <bool> drop-hover;
+    callback send(string);
+    callback typed();
+    callback msg-action(string, string, string);
+    callback chat-action(string);
+    callback cancel-compose();
+    // "document" | "media" | "audio" | "sticker-file"
+    callback attach(string);
+    callback send-sticker(string);
+    callback send-poll(string, string, string, string, string);
+    callback mic-pressed();
+    // Scrolled to the top: older messages are wanted.
+    callback load-older();
     spacing: Theme.gap;
+    property <bool> poll-open;
+    property <bool> composing: root.reply-text != "" || root.editing;
 
     out property <bool> at-bottom: scroller.content-y <= scroller.visible-height - scroller.content-height + 48px;
     changed at-bottom => {
@@ -400,6 +473,7 @@ export component ChatView inherits VerticalLayout {
         }
         root.send(root.draft);
         root.draft = "";
+        root.scroll-to-bottom();
         input.focus-text();
     }
 
@@ -407,53 +481,24 @@ export component ChatView inherits VerticalLayout {
     header := Glass {
         height: Theme.bar-height;
         radius: Theme.bar-height / 2;
-        // Opened by the ··· button or a right click on the bar.
-        header-menu := ContextMenuArea {
-            Menu {
-                MenuItem {
-                    title: root.pinned ? "Sabitlemeyi kaldır" : "Sabitle";
-                    activated => { root.action(root.pinned ? ChatAction.unpin : ChatAction.pin); }
-                }
-                MenuItem {
-                    title: "Okunmadı olarak işaretle";
-                    activated => { root.action(ChatAction.mark-unread); }
-                }
-                if root.muted: MenuItem {
-                    title: "Sesi aç";
-                    activated => { root.action(ChatAction.unmute); }
-                }
-                if !root.muted: Menu {
-                    title: "Sessize al";
-                    MenuItem { title: "8 saat"; activated => { root.action(ChatAction.mute-8h); } }
-                    MenuItem { title: "1 hafta"; activated => { root.action(ChatAction.mute-week); } }
-                    MenuItem { title: "Her zaman"; activated => { root.action(ChatAction.mute); } }
-                }
-                MenuItem {
-                    title: root.archived ? "Arşivden çıkar" : "Arşivle";
-                    activated => { root.action(root.archived ? ChatAction.unarchive : ChatAction.archive); }
-                }
-                MenuSeparator { }
-                MenuItem {
-                    title: "Adı kopyala";
-                    activated => { root.copy(root.chat.name); }
-                }
-                if root.chat.phone != "": MenuItem {
-                    title: "Numarayı kopyala";
-                    activated => { root.copy(root.chat.phone); }
+        TouchArea {
+            pointer-event(ev) => {
+                if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up {
+                    chat-menu.show();
                 }
             }
         }
         HorizontalLayout {
             padding-left: 12px;
-            padding-right: 14px;
-            spacing: 12px;
+            padding-right: 12px;
+            spacing: 10px;
             VerticalLayout {
                 alignment: center;
                 Avatar {
                     initial: chat.initial;
                     tint: chat.tint;
-                    picture: chat.avatar;
-                    has-picture: chat.has-avatar;
+                    picture: chat.photo;
+                    has-picture: chat.has-photo;
                     size: 46px;
                 }
             }
@@ -462,14 +507,59 @@ export component ChatView inherits VerticalLayout {
                 horizontal-stretch: 1;
                 spacing: 1px;
                 Text { text: root.chat.name; color: Theme.text; font-size: 17px; font-weight: 600; overflow: elide; }
-                Text { text: root.subtitle; color: Theme.muted; font-size: 12px; overflow: elide; }
+                if root.subtitle != "": Text {
+                    text: root.subtitle;
+                    color: root.subtitle-live ? Theme.online : Theme.muted;
+                    font-size: 12px;
+                    overflow: elide;
+                }
+            }
+            AiHeaderBadge { }
+            VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    icon: Icons.globe;
+                    active: chat.auto-translate;
+                    label: chat.auto-translate ? "Otomatik çeviriyi kapat" : "Otomatik çeviriyi aç";
+                    clicked => { VoiceState.set-auto-translate(!chat.auto-translate); }
+                }
             }
             VerticalLayout {
                 alignment: center;
-                IconButton {
-                    filled: true;
-                    icon: "M 3.4 12 A 1.8 1.8 0 1 0 7 12 A 1.8 1.8 0 1 0 3.4 12 Z M 10.2 12 A 1.8 1.8 0 1 0 13.8 12 A 1.8 1.8 0 1 0 10.2 12 Z M 17 12 A 1.8 1.8 0 1 0 20.6 12 A 1.8 1.8 0 1 0 17 12 Z";
-                    clicked => { header-menu.show({ x: header.width - 240px, y: header.height + 6px }); }
+                ToolButton {
+                    icon: Icons.dots;
+                    weight: 3px;
+                    label: "Sohbet seçenekleri";
+                    clicked => { chat-menu.show(); }
+                }
+            }
+        }
+        chat-menu := PopupWindow {
+            x: parent.width - 252px;
+            y: parent.height + 6px;
+            width: 240px;
+            MenuPanel {
+                MenuRow {
+                    label: chat.pinned ? "Sabitlemeyi kaldır" : "Sohbeti sabitle";
+                    clicked => { root.chat-action(chat.pinned ? "unpin" : "pin"); }
+                }
+                MenuRow {
+                    label: chat.muted ? "Sesi aç" : "Sessize al";
+                    clicked => { root.chat-action(chat.muted ? "unmute" : "mute"); }
+                }
+                MenuRow {
+                    label: chat.archived ? "Arşivden çıkar" : "Arşivle";
+                    clicked => { root.chat-action(chat.archived ? "unarchive" : "archive"); }
+                }
+                MenuRow {
+                    label: "Okunmadı olarak işaretle";
+                    clicked => { root.chat-action("unread"); }
+                }
+                MenuDivider { }
+                MenuRow {
+                    label: "Sohbeti sil";
+                    danger: true;
+                    clicked => { root.chat-action("delete"); }
                 }
             }
         }
@@ -491,26 +581,104 @@ export component ChatView inherits VerticalLayout {
             msgs := VerticalLayout {
                 alignment: end;
                 height: scroller.content-height;
-                padding-top: 16px;
-                // Room for the input capsule floating over the bottom.
-                padding-bottom: 96px;
-                spacing: 4px;
+                padding-top: root.pinned-text != "" ? 58px : 16px;
+                // Room for the input capsule (and the reply strip) floating
+                // over the bottom.
+                padding-bottom: root.composing ? 150px : 96px;
+                spacing: 6px;
                 for m in root.messages: VerticalLayout {
-                    spacing: 4px;
+                    spacing: 6px;
                     if m.day-label != "": DayLabel { text: m.day-label; }
                     Bubble {
                         msg: m;
                         max-bubble-width: scroller.visible-width * 0.66;
-                        copy(t) => { root.copy(t); }
-                        retry(id) => { root.retry(id); }
-                        open-media(id) => { root.open-media(id); }
+                        action(a, extra) => { root.msg-action(a, m.id, extra); }
                     }
                 }
             }
         }
 
-        // Input capsule, or a note where only admins may write.
-        Glass {
+        // Pinned messages, floating at the top.
+        if root.pinned-text != "": Glass {
+            x: 16px;
+            y: 12px;
+            width: parent.width - 32px;
+            height: 36px;
+            radius: 18px;
+            film: Theme.glass-strong;
+            opaque: true;
+            lifted: false;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                spacing: 8px;
+                VerticalLayout { alignment: center; PinIcon { tint: Theme.accent; } }
+                Text {
+                    text: root.pinned-text;
+                    color: Theme.text;
+                    font-size: 12px;
+                    overflow: elide;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                if root.pinned-count > 1: Text {
+                    text: root.pinned-count + " sabit";
+                    color: Theme.muted;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // What the next message answers, or the one being edited.
+        if root.composing: Glass {
+            x: 18px;
+            y: parent.height - 60px - 18px - self.height - 8px;
+            width: parent.width - 36px;
+            height: 48px;
+            radius: 16px;
+            film: Theme.glass-strong;
+            opaque: true;
+            lifted: false;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 6px;
+                spacing: 10px;
+                VerticalLayout {
+                    padding-top: 9px;
+                    padding-bottom: 9px;
+                    Rectangle { width: 3px; border-radius: 1.5px; background: Theme.accent; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: root.editing ? "Mesajı düzenle" : root.reply-sender;
+                        color: #a9c2ff;
+                        font-size: 12px;
+                        font-weight: 600;
+                    }
+                    Text {
+                        text: root.reply-text;
+                        color: Theme.muted;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    ToolButton {
+                        size: 32px;
+                        icon: "M 4 4 L 12 12 M 12 4 L 4 12";
+                        label: "Vazgeç";
+                        clicked => { root.cancel-compose(); }
+                    }
+                }
+            }
+        }
+
+        // Input capsule.
+        capsule := Glass {
             x: 18px;
             y: parent.height - self.height - 18px;
             width: parent.width - 36px;
@@ -519,7 +687,7 @@ export component ChatView inherits VerticalLayout {
             opaque: true;
             film: Theme.glass-strong;
             // A light running along the edge while typing.
-            if !root.read-only && root.draft != "": Rectangle {
+            if root.draft != "": Rectangle {
                 property <angle> beam: mod(animation-tick() / 1ms, 2600) / 2600 * 360deg;
                 border-radius: 30px;
                 border-width: 1.5px;
@@ -530,32 +698,108 @@ export component ChatView inherits VerticalLayout {
                     #ffffff 350deg,
                     Theme.accent.with-alpha(0) 360deg);
             }
-            if root.read-only: Text {
-                text: "Bu grupta yalnızca yöneticiler mesaj gönderebilir.";
-                color: Theme.muted;
-                font-size: 13px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
             HorizontalLayout {
-                visible: !root.read-only;
-                padding-left: 18px;
+                padding-left: 10px;
                 padding-right: 10px;
                 padding-top: 10px;
                 padding-bottom: 10px;
-                spacing: 10px;
-                AttachButton {
-                    clicked => { root.attach(); }
+                spacing: 4px;
+                VerticalLayout {
+                    alignment: center;
+                    ToolButton {
+                        icon: Icons.clip;
+                        label: "Ekle";
+                        clicked => { attach-menu.show(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    ToolButton {
+                        icon: Icons.sticker;
+                        label: "Çıkartmalar";
+                        clicked => { sticker-menu.show(); }
+                    }
                 }
                 input := GlassField {
                     bare: true;
-                    placeholder: "Mesaj yaz";
+                    placeholder: root.editing ? "Yeni metin" : "Mesaj yaz";
                     text <=> root.draft;
+                    edited => { root.typed(); }
                     accepted => { root.submit(); }
                 }
+                if root.show-mic && root.draft == "": VerticalLayout {
+                    alignment: center;
+                    ToolButton {
+                        icon: Icons.mic;
+                        label: "Sesli mesaj";
+                        clicked => { root.mic-pressed(); }
+                    }
+                }
                 SendButton {
-                    enabled: !root.draft.is-empty;
+                    enabled: root.draft != "";
+                    editing: root.editing;
                     clicked => { root.submit(); }
+                }
+            }
+            if VoiceState.recording: Rectangle {
+                border-radius: 30px;
+                background: #0b1433f5;
+                RecordingBar {
+                    x: 14px;
+                    y: 9px;
+                    width: parent.width - 28px;
+                    height: 42px;
+                }
+            }
+            attach-menu := PopupWindow {
+                x: 6px;
+                y: -self.height - 8px;
+                width: 240px;
+                MenuPanel {
+                    AttachRow { label: "Belge"; icon: Icons.doc; tint: #a9b8ff; clicked => { root.attach("document"); } }
+                    AttachRow { label: "Fotoğraflar ve videolar"; icon: Icons.photo; tint: #8fc8ff; clicked => { root.attach("media"); } }
+                    AttachRow { label: "Ses"; icon: Icons.audio; tint: #f0b48c; clicked => { root.attach("audio"); } }
+                    AttachRow { label: "Anket"; icon: Icons.poll; tint: #e8d38c; clicked => { root.poll-open = true; } }
+                    AttachRow { label: "Yeni çıkartma"; icon: Icons.sticker; tint: #8fd6b4; clicked => { root.attach("sticker-file"); } }
+                }
+            }
+            sticker-menu := PopupWindow {
+                x: 46px;
+                y: -self.height - 8px;
+                width: 320px;
+                MenuPanel {
+                    MenuTitle { text: "Çıkartmalar"; }
+                    if root.stickers.length == 0: HorizontalLayout {
+                        padding: 10px;
+                        Text {
+                            text: "Henüz çıkartma yok. Gelen çıkartmalar burada birikir; dosyadan eklemek için 📎 > Yeni çıkartma.";
+                            color: Theme.faint;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if root.stickers.length > 0: Flickable {
+                        height: min(300px, ceil(root.stickers.length / 4) * 74px);
+                        content-height: ceil(root.stickers.length / 4) * 74px;
+                        for st[i] in root.stickers: Rectangle {
+                            x: mod(i, 4) * 76px;
+                            y: floor(i / 4) * 74px;
+                            width: 70px;
+                            height: 70px;
+                            border-radius: 14px;
+                            background: sta.has-hover ? #ffffff1c : transparent;
+                            Image {
+                                width: 60px;
+                                height: 60px;
+                                source: st.image;
+                                image-fit: contain;
+                            }
+                            sta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.send-sticker(st.id); }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -563,17 +807,17 @@ export component ChatView inherits VerticalLayout {
         // Shown when new messages arrive while scrolled up.
         if root.show-jump: JumpButton {
             x: parent.width - self.width - 26px;
-            y: parent.height - 60px - 18px - self.height - 14px;
+            y: parent.height - 60px - 18px - self.height - 14px - (root.composing ? 56px : 0px);
             clicked => { root.scroll-to-bottom(); }
         }
 
         if root.toast != "": Toast {
             x: (parent.width - self.width) / 2;
-            y: 16px;
+            y: root.pinned-text != "" ? 58px : 16px;
             text: root.toast;
         }
 
-        if root.drop-hover && !root.read-only: Rectangle {
+        if root.drop-hover: Rectangle {
             border-radius: Theme.panel-radius;
             background: Theme.accent.with-alpha(0.18);
             border-width: 2px;
@@ -583,6 +827,54 @@ export component ChatView inherits VerticalLayout {
                 color: Theme.text;
                 font-size: 20px;
                 font-weight: 600;
+            }
+        }
+
+        // Poll composer, opened from the attach menu.
+        if root.poll-open: Rectangle {
+            border-radius: Theme.panel-radius;
+            background: #00000066;
+            TouchArea { clicked => { root.poll-open = false; } }
+            Glass {
+                width: min(420px, parent.width - 40px);
+                height: poll-box.preferred-height;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                radius: 26px;
+                film: Theme.glass-strong;
+                opaque: true;
+                TouchArea { }
+                poll-box := VerticalLayout {
+                    padding: 20px;
+                    spacing: 8px;
+                    Text { text: "Anket oluştur"; color: Theme.text; font-size: 17px; font-weight: 600; }
+                    Rectangle { height: 6px; }
+                    pq := GlassField { placeholder: "Soru"; }
+                    Rectangle { height: 6px; }
+                    p1 := GlassField { placeholder: "Seçenek 1"; }
+                    p2 := GlassField { placeholder: "Seçenek 2"; }
+                    p3 := GlassField { placeholder: "Seçenek 3 (isteğe bağlı)"; }
+                    p4 := GlassField { placeholder: "Seçenek 4 (isteğe bağlı)"; }
+                    Rectangle { height: 8px; }
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 8px;
+                        MenuRow {
+                            width: 90px;
+                            label: "Vazgeç";
+                            clicked => { root.poll-open = false; }
+                        }
+                        PrimaryButton {
+                            width: 110px;
+                            label: "Gönder";
+                            enabled: pq.text != "" && p1.text != "" && p2.text != "";
+                            clicked => {
+                                root.send-poll(pq.text, p1.text, p2.text, p3.text, p4.text);
+                                root.poll-open = false;
+                            }
+                        }
+                    }
+                }
             }
         }
     }

@@ -1,6 +1,6 @@
-// Appearance settings, shown over the main view.
+// Settings page: appearance of the glass and notifications.
 
-import { Slider, Switch } from "std-widgets.slint";
+import { ScrollView, Slider, Switch } from "std-widgets.slint";
 import { Theme, Settings } from "theme.slint";
 import { Glass } from "widgets.slint";
 
@@ -44,31 +44,19 @@ component Swatch inherits Rectangle {
     }
 }
 
-export component SettingsPanel inherits Rectangle {
+// A page of its own, opened from the rail.
+export component SettingsPage inherits Glass {
     callback close();
 
-    // Dark veil; clicking it closes the panel.
-    Rectangle {
-        background: #00000040;
-        TouchArea { clicked => { root.close(); } }
-    }
-
-    HorizontalLayout {
-        alignment: center;
-        VerticalLayout {
-            alignment: center;
-            Glass {
-                width: 460px;
-                height: content.preferred-height;
-                // Nearly opaque, so the chat behind does not show through.
-                film: @linear-gradient(165deg, #2a3c74f2 0%, #131d44f2 100%);
-                // Swallows clicks so they do not reach the veil.
-                TouchArea { }
+    scroll := ScrollView {
+        content-height: content.preferred-height;
                 content := VerticalLayout {
-                    padding: 26px;
+                    x: max(0px, (scroll.visible-width - self.width) / 2);
+                    width: min(scroll.visible-width, 620px);
+                    padding: 32px;
                     spacing: 14px;
                     HorizontalLayout {
-                        Text { text: "Ayarlar"; color: Theme.text; font-size: 24px; font-weight: 700; horizontal-stretch: 1; }
+                        Text { text: "Ayarlar"; color: Theme.text; font-size: 26px; font-weight: 700; horizontal-stretch: 1; }
                         Rectangle {
                             width: 34px;
                             height: 34px;
@@ -90,6 +78,7 @@ export component SettingsPanel inherits Rectangle {
                         }
                     }
 
+                    Text { text: "Görünüm"; color: Theme.text; font-size: 18px; font-weight: 700; }
                     HorizontalLayout {
                         Text {
                             text: "Arka plan resmi";
@@ -202,7 +191,5 @@ export component SettingsPanel inherits Rectangle {
                         }
                     }
                 }
-            }
-        }
     }
 }

@@ -1,3 +1,5 @@
+import { Theme } from "theme.slint";
+
 // Voice notes: the player inside a message bubble, the mic button and the
 // recording bar of the input row. State lives in the VoiceState global so
 // the rest of the UI only has to place these components.
@@ -22,15 +24,14 @@ export global VoiceState {
     callback set-auto-translate(bool);
 }
 
-// Mirrors the main Theme (grey glass, steel-blue accent); app.slint
-// imports this file, so it cannot import Theme back.
+// The app's glass theme, under the names this file uses.
 global VoiceTheme {
-    out property <color> text: #eceef2;
-    out property <color> muted: #a2a7b1;
-    out property <color> faint: #ffffff80;
-    out property <color> accent: #9db4d6;
-    out property <brush> accent-fill: @linear-gradient(160deg, #a9bcd8 0%, #8597b3 100%);
-    out property <color> rec: #f0959c;
+    out property <color> text: Theme.text;
+    out property <color> muted: Theme.muted;
+    out property <color> faint: Theme.faint;
+    out property <color> accent: Theme.accent;
+    out property <brush> accent-fill: @linear-gradient(160deg, Theme.accent 0%, Theme.accent.darker(25%) 100%);
+    out property <color> rec: Theme.danger;
 }
 
 component RoundIcon inherits Rectangle {

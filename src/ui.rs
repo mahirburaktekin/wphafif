@@ -199,6 +199,8 @@ impl Shared {
 #[derive(Default)]
 struct Models {
     chats: Rc<VecModel<ChatItem>>,
+    /// Pinned chats shown as tiles above the list.
+    pinned: Rc<VecModel<ChatItem>>,
     messages: Rc<VecModel<MsgItem>>,
     /// (chat id, message count, last message id) of what is on screen.
     shown: (String, usize, String),
@@ -244,6 +246,7 @@ fn clear_compose(app: &AppWindow) {
 pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     MODELS.with_borrow(|m| {
         app.set_chats(ModelRc::from(m.chats.clone()));
+        app.set_pinned(ModelRc::from(m.pinned.clone()));
         app.set_messages(ModelRc::from(m.messages.clone()));
         app.set_stickers(ModelRc::from(m.stickers.clone()));
     });
@@ -623,12 +626,32 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
         .collect();
     app.set_total_unread(data.total_unread(now).min(i32::MAX as u32) as i32);
 
+    // Tiles of the pinned chats, and the counts on the rail.
+    let mut pinned: Vec<&Chat> = data.chats.values().filter(|c| c.pinned && !c.archived).collect();
+    pinned.sort_by(|a, b| b.last_ts.cmp(&a.last_ts).then_with(|| a.id.cmp(&b.id)));
+    let tiles: Vec<ChatItem> = pinned
+        .into_iter()
+        .take(6)
+        .map(|c| {
+            let mut item = chat_item(&data, c, now);
+            set_photo(&mut item, &data, &media_dir);
+            item
+        })
+        .collect();
+    let unread_chats = data.chats.values().filter(|c| !c.archived && c.unread > 0 && !c.is_muted(now)).count();
+    let archived_chats = data.chats.values().filter(|c| c.archived).count();
+    app.set_unread_chats(unread_chats.min(i32::MAX as usize) as i32);
+    app.set_archived_chats(archived_chats.min(i32::MAX as usize) as i32);
+
     let open = data.chats.get(&current);
     // Read before the message list changes: were we following the newest?
     let was_at_bottom = app.invoke_at_bottom();
     let scroll = MODELS.with_borrow_mut(|m| {
         if !same_items(&m.chats, &items) {
             m.chats.set_vec(items);
+        }
+        if !same_items(&m.pinned, &tiles) {
+            m.pinned.set_vec(tiles);
         }
         let Some(chat) = open else {
             if m.messages.row_count() > 0 {
@@ -865,9 +888,10 @@ pub fn message_items(
         prev_sender = Some(sender);
         let image = if m.has_thumb && !m.deleted { thumb(&m.id) } else { None };
         let quote = m.quote.as_ref().filter(|_| !m.deleted);
+        let (file_label, text) = media_text(&m.media, &m.text);
         out.push(MsgItem {
             id: m.id.clone().into(),
-            text: m.text.clone().into(),
+            text: text.into(),
             time: dt.map(|d| d.format("%H:%M").to_string()).unwrap_or_default().into(),
             mine: m.from_me,
             sender: sender.into(),
@@ -883,7 +907,14 @@ pub fn message_items(
             quote_text: quote.map(|q| q.text.clone()).unwrap_or_default().into(),
             media: m.media.clone().into(),
             has_thumb: image.is_some(),
+            ratio: image.as_ref().map_or(0.0, |i| {
+                let size = i.size();
+                size.height as f32 / size.width.max(1) as f32
+            }),
             thumb: image.unwrap_or_default(),
+            file_label: file_label.into(),
+            file_info: SharedString::default(),
+            loading: false,
             can_edit: can_edit(m, now),
             voice: m.voice && !m.deleted,
             duration: crate::voice::clock(m.seconds).into(),
@@ -895,6 +926,21 @@ pub fn message_items(
         });
     }
     out
+}
+
+/// Splits the text stored for a media message ("📷 Fotoğraf caption",
+/// "📄 rapor.pdf") into the file's name and the caption under it, since the
+/// bubble already shows what kind of file it is. A document's text is all
+/// name: a caption cannot be told apart from a name with spaces.
+pub fn media_text<'a>(media: &str, text: &'a str) -> (&'a str, &'a str) {
+    let label = match media {
+        "image" => "📷 Fotoğraf",
+        "video" => "🎥 Video",
+        "audio" => "🎤 Ses kaydı",
+        "document" => return text.strip_prefix("📄 ").map_or(("", text), |name| (name, "")),
+        _ => return ("", text),
+    };
+    text.strip_prefix(label).map_or(("", text), |rest| ("", rest.trim_start()))
 }
 
 pub fn status_name(m: &Msg) -> &'static str {

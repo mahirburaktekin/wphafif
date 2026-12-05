@@ -1,0 +1,262 @@
+// Small controls for chats and messages: icons, ticks, tool buttons and
+// the popup menus opened by a right click or the hover "⌄" button.
+
+import { Theme } from "theme.slint";
+
+export global Icons {
+    out property <string> clip: "M 11 5 L 5.5 10.5 A 1.6 1.6 0 0 0 7.8 12.8 L 13 7.5 A 3 3 0 0 0 8.8 3.2 L 3.5 8.5 A 4.3 4.3 0 0 0 9.6 14.6 L 14 10";
+    out property <string> sticker: "M 2 2 L 14 2 L 14 9 L 9 14 L 2 14 Z M 14 9 L 9 9 L 9 14 M 5.5 5.5 L 5.5 6.5 M 10.5 5.5 L 10.5 6.5";
+    out property <string> doc: "M 4 1.5 L 10 1.5 L 13 4.5 L 13 14.5 L 4 14.5 Z M 10 1.5 L 10 4.5 L 13 4.5 M 6 8 L 11 8 M 6 11 L 11 11";
+    out property <string> photo: "M 1.5 3 L 14.5 3 L 14.5 13 L 1.5 13 Z M 1.5 11 L 5.5 7 L 9 10.5 L 11 8.5 L 14.5 12 M 11 5.5 L 11.5 5.5";
+    out property <string> audio: "M 2.5 11 L 2.5 8 A 5.5 5.5 0 0 1 13.5 8 L 13.5 11 M 2 10 L 4.5 10 L 4.5 14 L 2 14 Z M 11.5 10 L 14 10 L 14 14 L 11.5 14 Z";
+    out property <string> poll: "M 3 4 L 13 4 M 3 8 L 9 8 M 3 12 L 11 12";
+    out property <string> globe: "M 8 1.5 A 6.5 6.5 0 1 0 8 14.5 A 6.5 6.5 0 1 0 8 1.5 Z M 1.5 8 L 14.5 8 M 8 1.5 C 5.5 4 5.5 12 8 14.5 M 8 1.5 C 10.5 4 10.5 12 8 14.5";
+    out property <string> mic: "M 6 2.5 A 2 2 0 0 1 10 2.5 L 10 8 A 2 2 0 0 1 6 8 Z M 3.5 7.5 A 4.5 4.5 0 0 0 12.5 7.5 M 8 12 L 8 14.5";
+    out property <string> dots: "M 2.5 8 L 3.5 8 M 7.5 8 L 8.5 8 M 12.5 8 L 13.5 8";
+}
+
+export component PinIcon inherits Path {
+    in property <color> tint: Theme.muted;
+    width: 11px;
+    height: 13px;
+    viewbox-width: 11;
+    viewbox-height: 13;
+    commands: "M 3 1 L 8 1 M 4 1 L 3.5 5.5 L 1.5 7.5 L 9.5 7.5 L 7.5 5.5 L 7 1 M 5.5 7.5 L 5.5 12.5";
+    stroke: tint;
+    stroke-width: 1.3px;
+}
+
+// One tick for "sent", two for "delivered", two bright ones for "read".
+export component Ticks inherits Rectangle {
+    in property <int> level;
+    in property <color> base-color: Theme.faint;
+    width: level >= 2 ? 16px : 11px;
+    height: 9px;
+    Path {
+        x: 0px;
+        width: 11px;
+        height: 9px;
+        viewbox-width: 11;
+        viewbox-height: 9;
+        commands: "M 1 4.5 L 4 7.5 L 10 1";
+        stroke: root.level >= 3 ? Theme.read : root.base-color;
+        stroke-width: 1.4px;
+    }
+    if root.level >= 2: Path {
+        x: 5px;
+        width: 11px;
+        height: 9px;
+        viewbox-width: 11;
+        viewbox-height: 9;
+        commands: "M 4 7.5 L 10 1";
+        stroke: root.level >= 3 ? Theme.read : root.base-color;
+        stroke-width: 1.4px;
+    }
+}
+
+// Round icon button on glass, with its name for screen readers and tests.
+export component ToolButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> active;
+    in property <length> size: 38px;
+    in property <length> weight: 1.4px;
+    callback clicked;
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: active ? #ffffff2e : ta.has-hover ? Theme.hover : transparent;
+    animate background { duration: 120ms; }
+    Path {
+        width: root.size * 0.47;
+        height: root.size * 0.47;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: root.icon;
+        stroke: ta.has-hover || root.active ? Theme.text : Theme.muted;
+        stroke-width: root.weight;
+        stroke-line-cap: round;
+        fill: transparent;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
+}
+
+// Small "⌄" button that appears on hover and opens the item's menu.
+export component MoreButton inherits Rectangle {
+    in property <bool> shown;
+    callback clicked;
+    out property <bool> hovered: ma.has-hover;
+    width: 24px;
+    height: 24px;
+    border-radius: 12px;
+    background: ma.has-hover ? #2a3a6cf0 : #16224af0;
+    border-width: 1px;
+    border-color: Theme.edge;
+    opacity: shown || ma.has-hover ? 1 : 0;
+    animate opacity { duration: 120ms; }
+    Path {
+        width: 10px;
+        height: 6px;
+        viewbox-width: 10;
+        viewbox-height: 6;
+        commands: "M 1 1 L 5 5 L 9 1";
+        stroke: Theme.text;
+        stroke-width: 1.5px;
+    }
+    ma := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    accessible-role: button;
+    accessible-label: "Seçenekler";
+    accessible-action-default => { root.clicked(); }
+}
+
+// Frosted popup surface used by every menu.
+export component MenuPanel inherits Rectangle {
+    border-radius: 18px;
+    background: Theme.menu;
+    border-width: 1px;
+    border-color: Theme.edge;
+    drop-shadow-blur: 30px;
+    drop-shadow-offset-y: 10px;
+    drop-shadow-color: #00000077;
+    Rectangle {
+        x: 18px;
+        y: 1px;
+        width: parent.width - 36px;
+        height: 1px;
+        background: @linear-gradient(90deg, #ffffff00 0%, #ffffff80 50%, #ffffff00 100%);
+    }
+    VerticalLayout {
+        padding: 6px;
+        spacing: 1px;
+        @children
+    }
+}
+
+export component MenuRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> danger;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 34px;
+    border-radius: 11px;
+    background: ta.has-hover && enabled ? (danger ? #ff8a9224 : #ffffff1a) : transparent;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 16px;
+        Text {
+            text: root.label;
+            color: !root.enabled ? Theme.faint : root.danger ? Theme.danger : Theme.text;
+            font-size: 13px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+}
+
+export component MenuDivider inherits Rectangle {
+    height: 9px;
+    Rectangle {
+        x: 10px;
+        width: parent.width - 20px;
+        height: 1px;
+        background: Theme.edge-soft;
+    }
+}
+
+// Section title inside a menu.
+export component MenuTitle inherits HorizontalLayout {
+    in property <string> text;
+    padding-left: 12px;
+    padding-top: 4px;
+    padding-bottom: 2px;
+    Text { text: root.text; color: Theme.faint; font-size: 11px; font-weight: 600; }
+}
+
+// Quick reactions in one row, like WhatsApp.
+export component ReactionBar inherits HorizontalLayout {
+    callback picked(string);
+    padding: 2px;
+    spacing: 2px;
+    alignment: space-between;
+    for e in ["👍", "❤️", "😂", "😮", "😢", "🙏"]: Rectangle {
+        width: 34px;
+        height: 34px;
+        border-radius: 17px;
+        background: eta.has-hover ? #ffffff24 : transparent;
+        animate background { duration: 100ms; }
+        Text {
+            text: e;
+            font-family: "Segoe UI Emoji";
+            font-size: eta.has-hover ? 22px : 19px;
+            animate font-size { duration: 100ms; }
+        }
+        eta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.picked(e); }
+        }
+        accessible-role: button;
+        accessible-label: e;
+        accessible-action-default => { root.picked(e); }
+    }
+}
+
+// Row of the attach menu: tinted icon and a label.
+export component AttachRow inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    in property <color> tint;
+    callback clicked;
+    height: 40px;
+    border-radius: 11px;
+    background: ta.has-hover ? #ffffff1a : transparent;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 14px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: 9px;
+                background: root.tint.with-alpha(0.2);
+                border-width: 1px;
+                border-color: root.tint.with-alpha(0.35);
+                Path {
+                    width: 15px;
+                    height: 15px;
+                    viewbox-width: 16;
+                    viewbox-height: 16;
+                    commands: root.icon;
+                    stroke: root.tint;
+                    stroke-width: 1.4px;
+                }
+            }
+        }
+        Text { text: root.label; color: Theme.text; font-size: 13px; vertical-alignment: center; }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
+}

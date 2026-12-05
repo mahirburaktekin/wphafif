@@ -2,10 +2,10 @@
 // a chat and the auto-reply indicator in the chat header.
 //
 // Kept in its own file so the main window only needs a few lines to host
-// it. The colours mirror the grey `Theme` in app.slint (which this file cannot
-// import without a cycle).
+// it: the settings are a page of their own, opened from the rail.
 
 import { LineEdit, TextEdit, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
 
 export struct AiNote {
     // "you" | "ai" | "error"
@@ -49,21 +49,23 @@ export global AiState {
     callback clear-notes();
 }
 
+// The app's glass theme, under the names this file uses.
 global Look {
-    out property <color> text: #eceef2;
-    out property <color> muted: #a2a7b1;
-    out property <color> faint: #ffffff80;
-    out property <color> edge: #ffffff26;
-    out property <color> edge-soft: #ffffff12;
-    out property <color> hover: #ffffff10;
-    out property <color> selected: #ffffff1e;
-    out property <color> online: #8fd6b4;
-    out property <color> warn: #e6c28c;
-    out property <color> danger: #f0959c;
-    out property <brush> accent-fill: @linear-gradient(160deg, #a9bcd8 0%, #8597b3 100%);
-    out property <brush> glass: @linear-gradient(165deg, #ffffff17 0%, #ffffff08 100%);
-    out property <brush> ai-fill: @linear-gradient(160deg, #a9bcd840 0%, #8597b330 100%);
-    out property <brush> dialog: @linear-gradient(165deg, #3a3d45f5 0%, #26282df5 100%);
+    out property <color> text: Theme.text;
+    out property <color> muted: Theme.muted;
+    out property <color> faint: Theme.faint;
+    out property <color> edge: Theme.edge;
+    out property <color> edge-soft: Theme.edge-soft;
+    out property <color> hover: Theme.hover;
+    out property <color> selected: Theme.selected;
+    out property <color> online: Theme.online;
+    out property <color> warn: Theme.warn;
+    out property <color> danger: Theme.danger;
+    out property <brush> accent-fill: @linear-gradient(160deg, Theme.accent 0%, Theme.accent.darker(25%) 100%);
+    // Panes sit on the app's own glass, so they add only a faint film.
+    out property <brush> glass: #ffffff06;
+    out property <brush> ai-fill: Theme.accent.with-alpha(0.28);
+    out property <brush> dialog: #ffffff06;
 }
 
 component Pane inherits Rectangle {
@@ -353,15 +355,11 @@ export component AiPanel inherits Pane {
 }
 
 export component AiSettings inherits Rectangle {
-    background: #0b0c0fcc;
-    TouchArea { clicked => { AiState.settings-open = false; } }
-
     Pane {
-        width: min(parent.width - 60px, 620px);
-        height: min(parent.height - 60px, 700px);
+        width: min(parent.width - 48px, 680px);
+        height: parent.height - 48px;
         fill: Look.dialog;
-        drop-shadow-blur: 40px;
-        drop-shadow-color: #00000080;
+        border-width: 0px;
         accessible-role: groupbox;
         accessible-label: "Asistan ayarları";
         TouchArea { }
