@@ -948,18 +948,18 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
         }
     });
 
-    if MODELS.with_borrow(|m| m.sticker_ids != data.stickers) {
-        let items: Vec<StickerItem> = data
-            .stickers
+    let picker = data.picker_stickers();
+    if MODELS.with_borrow(|m| m.sticker_ids != picker) {
+        let items: Vec<StickerItem> = picker
             .iter()
             .filter_map(|id| {
                 let img = MODELS.with_borrow_mut(|m| thumb_for(&mut m.thumbs, &media_dir, id))?;
-                Some(StickerItem { id: id.clone().into(), image: img })
+                Some(StickerItem { id: id.clone().into(), image: img, favorite: data.favorite_stickers.contains(id) })
             })
             .collect();
         MODELS.with_borrow_mut(|m| {
             m.stickers.set_vec(items);
-            m.sticker_ids = data.stickers.clone();
+            m.sticker_ids = picker;
         });
     }
 

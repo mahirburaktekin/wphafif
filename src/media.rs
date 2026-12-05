@@ -419,6 +419,98 @@ pub async fn fetch_sticker(s: Arc<Shared>, client: Arc<Client>, chat: String, id
     }
 }
 
+/// Decodes standard or URL-safe base64 (padding optional).
+pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in s.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=') {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        } as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Id under which a favourite sticker is kept, from its file hash.
+pub fn favorite_id(filehash: &str) -> String {
+    let stem: String = filehash.chars().filter(|c| c.is_ascii_alphanumeric()).take(40).collect();
+    format!("fav-{stem}")
+}
+
+/// A sticker message that can be sent again, built from the phone's
+/// favourite-sticker entry.
+pub fn sticker_from_favorite(filehash: &str, a: &wa::sync_action_value::StickerAction) -> wa::Message {
+    let mut st = wa::message::StickerMessage::default();
+    st.url = a.url.clone();
+    st.direct_path = a.direct_path.clone();
+    st.media_key = a.media_key.clone();
+    st.file_enc_sha256 = a.file_enc_sha256.clone();
+    st.file_sha256 = base64_decode(filehash).filter(|h| h.len() == 32);
+    st.mimetype = a.mimetype.clone().or_else(|| Some("image/webp".into()));
+    st.width = a.width;
+    st.height = a.height;
+    st.file_length = a.file_length;
+    st.is_lottie = a.is_lottie;
+    st.is_avatar = a.is_avatar_sticker;
+    let mut msg = wa::Message::default();
+    msg.sticker_message = MessageField::some(st);
+    msg
+}
+
+/// A sticker was (un)favourited on the phone: keep its message and picture
+/// so the picker shows it and can send it.
+pub async fn favorite_sticker(
+    s: Arc<Shared>,
+    client: Arc<Client>,
+    filehash: String,
+    action: wa::sync_action_value::StickerAction,
+) {
+    let id = favorite_id(&filehash);
+    if action.is_favorite != Some(true) {
+        if s.data.lock().unwrap().set_favorite_sticker(&id, false) {
+            s.changed();
+        }
+        return;
+    }
+    let dir = s.media_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let stem = media_stem(&id);
+    let msg = sticker_from_favorite(&filehash, &action);
+    let _ = std::fs::write(dir.join(format!("{stem}.pb")), prost_encode(&msg));
+    let webp = dir.join(format!("{stem}.webp"));
+    if !webp.exists() {
+        if action.is_lottie == Some(true) {
+            log::debug!("favourite sticker {id} is a Lottie animation, not shown");
+            return;
+        }
+        let Some(st) = msg.sticker_message.as_option() else { return };
+        match client.download(st, Default::default()).await {
+            Ok(bytes) => {
+                if std::fs::write(&webp, bytes).is_err() {
+                    return;
+                }
+            }
+            Err(e) => {
+                log::debug!("favourite sticker download failed: {e}");
+                return;
+            }
+        }
+    }
+    s.data.lock().unwrap().set_favorite_sticker(&id, true);
+    s.changed();
+}
+
 /// Stickers of a chat that are not on disk yet, newest first.
 pub fn missing_stickers(s: &Shared, chat: &str, limit: usize) -> Vec<String> {
     let dir = s.media_dir();
@@ -730,6 +822,32 @@ pub fn human_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base64_both_alphabets() {
+        assert_eq!(base64_decode("aGFmaWY=").unwrap(), b"hafif");
+        assert_eq!(base64_decode("aGFmaWY").unwrap(), b"hafif");
+        assert_eq!(base64_decode("-_8").unwrap(), base64_decode("+/8=").unwrap());
+        assert!(base64_decode("a*b").is_none());
+    }
+
+    #[test]
+    fn favourite_becomes_sendable_sticker() {
+        let hash = "n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=";
+        let mut a = wa::sync_action_value::StickerAction::default();
+        a.direct_path = Some("/v/t62/abc".into());
+        a.media_key = Some(vec![1; 32]);
+        a.file_enc_sha256 = Some(vec![2; 32]);
+        a.width = Some(512);
+        a.is_favorite = Some(true);
+        let m = sticker_from_favorite(hash, &a);
+        let st = m.sticker_message.as_option().unwrap();
+        assert_eq!(st.direct_path.as_deref(), Some("/v/t62/abc"));
+        assert_eq!(st.file_sha256.as_ref().unwrap().len(), 32);
+        assert_eq!(st.mimetype.as_deref(), Some("image/webp"));
+        let id = favorite_id(hash);
+        assert!(id.starts_with("fav-n4bQ") && media_stem(&id).len() <= 64);
+    }
 
     #[test]
     fn kinds_follow_choice_and_extension() {
