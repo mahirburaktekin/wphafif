@@ -445,6 +445,50 @@ impl Ui {
     }
 }
 
+/// Streams "Akşam" and then keeps going until it is cancelled.
+struct EndlessLlm;
+
+impl ai::Llm for EndlessLlm {
+    fn generate(&self, _: &ai::Prompt) -> Result<String, String> {
+        Err("unused".into())
+    }
+    fn stream(&self, _: &ai::Prompt, on_text: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
+        for _ in 0..500 {
+            if !on_text("Akşam") {
+                return Err(ai::CANCELLED.into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Ok("Akşam".into())
+    }
+}
+
+#[test]
+fn ai_answer_streams_in_and_can_be_cancelled() {
+    let t = setup("main");
+    t.fake(&[]);
+    *t.s.ai.llm_override.lock().unwrap() = Some(Arc::new(EndlessLlm));
+    t.ai().set_panel_open(true);
+    t.refresh();
+    t.ai().invoke_quick("summary".into());
+    // Part of the answer shows while the request still runs.
+    t.wait(|| t.s.ai.notes.lock().unwrap().get(DM).is_some_and(|n| n.len() == 2));
+    assert!(t.ai().get_busy());
+    assert_eq!(t.ai().get_notes().row_data(1).unwrap().text, "Akşam");
+    assert!(!t.by_label("İptal").is_empty());
+    t.click("İptal");
+    assert!(!t.ai().get_busy());
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    t.refresh();
+    let notes: Vec<String> = t.ai().get_notes().iter().map(|n| format!("{}:{}", n.role, n.text)).collect();
+    assert_eq!(notes, vec!["you:Sohbeti özetle", "ai:Akşam", "info:İptal edildi"]);
+    // A new question works after cancelling.
+    t.fake(&["• Akşam 8"]);
+    t.ai().invoke_quick("summary".into());
+    t.wait(|| t.s.ai.busy.lock().unwrap().is_none() && t.s.ai.notes.lock().unwrap()[DM].len() == 5);
+    assert_eq!(t.ai().get_notes().row_data(4).unwrap().text, "• Akşam 8");
+}
+
 #[test]
 fn ai_panel_opens_and_summarises_chat() {
     let t = setup("main");

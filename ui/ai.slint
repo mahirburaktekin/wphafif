@@ -17,7 +17,7 @@ export global AiState {
     // ---- settings dialog
     in-out property <bool> settings-open;
     in-out property <string> api-key;
-    in-out property <string> model: "gemini-3.8-flash";
+    in-out property <string> model: "gemini-3.5-flash";
     in-out property <string> persona;
     in property <string> persona-status;
     in property <bool> persona-busy;
@@ -47,6 +47,7 @@ export global AiState {
     callback send-suggestion();
     callback dismiss-suggestion();
     callback clear-notes();
+    callback cancel();
 }
 
 // The app's glass theme, under the names this file uses.
@@ -322,7 +323,17 @@ export component AiPanel inherits Pane {
                     spacing: 8px;
                     alignment: start;
                     for n in AiState.notes: NoteBubble { note: n; max-w: sv.visible-width - 20px; }
-                    if AiState.busy: Text { text: "Gemini düşünüyor…"; color: Look.muted; font-size: 12px; }
+                    if AiState.busy: HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Text {
+                            text: AiState.notes.length > 0 && AiState.notes[AiState.notes.length - 1].role == "ai" ? "Gemini yazıyor…" : "Gemini düşünüyor…";
+                            color: Look.muted;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                        Pill { height: 28px; label: "İptal"; clicked => { AiState.cancel(); } }
+                    }
                 }
             }
             if AiState.notes.length == 0 && !AiState.busy: Text {
@@ -400,6 +411,13 @@ export component AiSettings inherits Rectangle {
                         }
                     }
                     Pill { height: 40px; label: "Dene"; clicked => { AiState.test-key(); } }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Text { text: "Hızlı seçim:"; color: Look.faint; font-size: 11px; vertical-alignment: center; }
+                    Pill { height: 28px; label: "3.5 Flash (önerilen)"; active: AiState.model == "gemini-3.5-flash"; clicked => { AiState.model = "gemini-3.5-flash"; } }
+                    Pill { height: 28px; label: "3.5 Flash-Lite (en hızlı)"; active: AiState.model == "gemini-3.5-flash-lite"; clicked => { AiState.model = "gemini-3.5-flash-lite"; } }
                 }
                 Text {
                     text: AiState.key-status != "" ? AiState.key-status : "aistudio.google.com/apikey adresinden ücretsiz alınır. Yalnızca bu bilgisayarda saklanır.";

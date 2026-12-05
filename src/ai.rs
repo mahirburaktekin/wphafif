@@ -22,7 +22,13 @@ use crate::store::{Chat, Data, Msg};
 use crate::ui::Shared;
 use crate::{AiNote, AiState, AppWindow};
 
-pub const DEFAULT_MODEL: &str = "gemini-3.8-flash";
+/// Measured on a real key (Dec 2026): gemini-3.5-flash answers in 4-8 s,
+/// gemini-3.8-flash took ~80 s and was often "high demand" (503).
+pub const DEFAULT_MODEL: &str = "gemini-3.5-flash";
+/// About 1 s; used when the chosen model is busy or too slow.
+pub const FALLBACK_MODEL: &str = "gemini-3.5-flash-lite";
+/// The old default; settings that still name it move to the new one.
+const OLD_DEFAULT_MODEL: &str = "gemini-3.8-flash";
 pub const API_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
 /// The model answers this when a message is better left to the user.
 pub const SKIP: &str = "[SKIP]";
@@ -113,7 +119,12 @@ impl Default for Config {
 
 impl Config {
     pub fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        let mut cfg: Self =
+            std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        if cfg.model.trim() == OLD_DEFAULT_MODEL {
+            cfg.model = DEFAULT_MODEL.into();
+        }
+        cfg
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -168,18 +179,20 @@ pub struct Prompt {
     pub temperature: f32,
     /// Seconds to wait for the whole answer; 0 means `SHORT_TIMEOUT_SECS`.
     pub timeout_secs: u64,
-    /// "low" keeps thinking models fast; `None` uses the model default.
+    /// "minimal" or "low" keep thinking models fast; `None` uses the
+    /// model default.
     pub thinking: Option<String>,
 }
 
 impl Prompt {
+    /// A short task (reply, question, key test): thinking kept minimal.
     pub fn new(system: impl Into<String>, user: impl Into<String>, temperature: f32) -> Self {
         Self {
             system: system.into(),
             user: user.into(),
             temperature,
             timeout_secs: SHORT_TIMEOUT_SECS,
-            thinking: Some("low".into()),
+            thinking: Some("minimal".into()),
         }
     }
 }
@@ -188,19 +201,36 @@ impl Prompt {
 pub const SHORT_TIMEOUT_SECS: u64 = 60;
 /// The persona reads a few hundred messages in one go.
 pub const PERSONA_TIMEOUT_SECS: u64 = 300;
+/// What a cancelled request answers.
+pub const CANCELLED: &str = "İptal edildi";
 
 /// What went wrong in one HTTP attempt.
 enum Attempt {
     Timeout,
     Net(String),
-    Status(u16, String),
+    /// A non-2xx answer: status and body.
+    Http(u16, String),
+    /// A 2xx answer without usable text, already worded for the user.
+    Empty(String),
+    Cancelled,
 }
 
 pub trait Llm: Send + Sync {
     fn generate(&self, prompt: &Prompt) -> Result<String, String>;
+
+    /// Like `generate`, but hands over the answer so far each time more of
+    /// it arrives. `on_text` returns false to cancel the request.
+    fn stream(&self, prompt: &Prompt, on_text: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
+        let text = self.generate(prompt)?;
+        if !on_text(&text) {
+            return Err(CANCELLED.into());
+        }
+        Ok(text)
+    }
 }
 
-/// Google's Gemini API, `models/{model}:generateContent`.
+/// Google's Gemini API, `models/{model}:generateContent`, or
+/// `:streamGenerateContent` (server-sent events) when streaming.
 pub struct Gemini {
     pub key: String,
     pub model: String,
@@ -217,8 +247,18 @@ impl Gemini {
         }
     }
 
+    #[cfg(test)]
     pub fn url(&self) -> String {
-        format!("{}/models/{}:generateContent", self.base.trim_end_matches('/'), self.model)
+        self.url_for(&self.model, false)
+    }
+
+    fn url_for(&self, model: &str, stream: bool) -> String {
+        let base = self.base.trim_end_matches('/');
+        if stream {
+            format!("{base}/models/{model}:streamGenerateContent?alt=sse")
+        } else {
+            format!("{base}/models/{model}:generateContent")
+        }
     }
 
     pub fn body(prompt: &Prompt) -> Value {
@@ -235,67 +275,175 @@ impl Gemini {
         body
     }
 
+    /// The answer text in one response (or one streamed chunk), thoughts
+    /// left out.
+    fn text_of(v: &Value) -> String {
+        v["candidates"][0]["content"]["parts"]
+            .as_array()
+            .map(|parts| {
+                parts
+                    .iter()
+                    .filter(|p| !p["thought"].as_bool().unwrap_or(false))
+                    .filter_map(|p| p["text"].as_str())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Why a 2xx response holds no answer.
+    fn empty_reason(v: &Value) -> String {
+        if let Some(reason) = v["promptFeedback"]["blockReason"].as_str() {
+            return format!("Gemini isteği engelledi ({reason})");
+        }
+        let reason = v["candidates"][0]["finishReason"].as_str().unwrap_or("boş yanıt");
+        format!("Gemini yanıt vermedi ({reason})")
+    }
+
+    fn error_for(status: u16, body: &str) -> String {
+        let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        let msg = v["error"]["message"].as_str().unwrap_or("").to_string();
+        match status {
+            400 if msg.to_lowercase().contains("api key") => "API anahtarı geçersiz".into(),
+            401 | 403 => "API anahtarı reddedildi".into(),
+            404 => "Model bulunamadı, ayarlardan model adını kontrol et".into(),
+            429 => "Gemini kotası doldu, biraz sonra tekrar dene".into(),
+            _ if msg.is_empty() => format!("Gemini hatası ({status})"),
+            _ => format!("Gemini hatası ({status}): {msg}"),
+        }
+    }
+
     /// The text of the first candidate, or a readable error.
     pub fn parse(status: u16, body: &str) -> Result<String, String> {
-        let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
         if !(200..300).contains(&status) {
-            let msg = v["error"]["message"].as_str().unwrap_or("").to_string();
-            return Err(match status {
-                400 if msg.to_lowercase().contains("api key") => "API anahtarı geçersiz".into(),
-                401 | 403 => "API anahtarı reddedildi".into(),
-                404 => "Model bulunamadı, ayarlardan model adını kontrol et".into(),
-                429 => "Gemini kotası doldu, biraz sonra tekrar dene".into(),
-                _ if msg.is_empty() => format!("Gemini hatası ({status})"),
-                _ => format!("Gemini hatası ({status}): {msg}"),
+            return Err(Self::error_for(status, body));
+        }
+        let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        let text = Self::text_of(&v);
+        if text.trim().is_empty() || v["promptFeedback"]["blockReason"].is_string() {
+            return Err(Self::empty_reason(&v));
+        }
+        Ok(text.trim().to_string())
+    }
+
+    /// Sends the request, adjusting after a failure:
+    /// - a model that rejects the thinking level gets a milder one, then none;
+    /// - when the server is busy (5xx) or slow, the request moves once to
+    ///   the light model (or is repeated once if that is already in use),
+    ///   unless part of the answer is already on screen.
+    fn run(&self, prompt: &Prompt, mut on_text: Option<&mut dyn FnMut(&str) -> bool>) -> Result<String, String> {
+        let mut prompt = prompt.clone();
+        let mut model = self.model.clone();
+        let mut retried = false;
+        loop {
+            let mut shown = false;
+            let err = match self.attempt(&model, &prompt, on_text.as_deref_mut(), &mut shown) {
+                Ok(text) => return Ok(text),
+                Err(e) => e,
+            };
+            let busy = match &err {
+                Attempt::Http(400, body) if prompt.thinking.is_some() && body.to_lowercase().contains("thinking") => {
+                    prompt.thinking = match prompt.thinking.as_deref() {
+                        Some("minimal") => Some("low".into()),
+                        _ => None,
+                    };
+                    continue;
+                }
+                Attempt::Http(500 | 502 | 503 | 504, _) | Attempt::Timeout => true,
+                _ => false,
+            };
+            if busy && !retried && !shown {
+                retried = true;
+                if model != FALLBACK_MODEL {
+                    log::info!("gemini: {model} busy or slow, falling back to {FALLBACK_MODEL}");
+                    model = FALLBACK_MODEL.into();
+                }
+                continue;
+            }
+            return Err(match err {
+                Attempt::Timeout => format!(
+                    "Gemini {} sn içinde yanıt vermedi. Daha hızlı bir model (ör. {FALLBACK_MODEL}) dene ya da biraz sonra tekrar dene.",
+                    prompt.timeout_secs
+                ),
+                Attempt::Http(status, body) => Self::error_for(status, &body),
+                Attempt::Net(e) | Attempt::Empty(e) => e,
+                Attempt::Cancelled => CANCELLED.into(),
             });
         }
-        if let Some(reason) = v["promptFeedback"]["blockReason"].as_str() {
-            return Err(format!("Gemini isteği engelledi ({reason})"));
+    }
+
+    /// One HTTP request. With `on_text` the answer is streamed and passed
+    /// on as it grows; `shown` tells whether any of it was.
+    fn attempt<'f>(
+        &self,
+        model: &str,
+        prompt: &Prompt,
+        on_text: Option<&mut (dyn FnMut(&str) -> bool + 'f)>,
+        shown: &mut bool,
+    ) -> Result<String, Attempt> {
+        use std::io::BufRead;
+        let secs = if prompt.timeout_secs == 0 { SHORT_TIMEOUT_SECS } else { prompt.timeout_secs };
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_connect(Some(Duration::from_secs(15)))
+            .timeout_global(Some(Duration::from_secs(secs)))
+            .build()
+            .into();
+        let sent = agent
+            .post(&self.url_for(model, on_text.is_some()))
+            .header("x-goog-api-key", &self.key)
+            .header("Content-Type", "application/json")
+            .send(Self::body(prompt).to_string());
+        let timeout_or = |e: ureq::Error, what: &str| match e {
+            ureq::Error::Timeout(_) => Attempt::Timeout,
+            e => Attempt::Net(format!("{what}: {}", e.to_string().replace(&self.key, "***"))),
+        };
+        let mut resp = sent.map_err(|e| timeout_or(e, "Gemini'ye ulaşılamadı"))?;
+        let status = resp.status().as_u16();
+        let Some(on_text) = on_text.filter(|_| (200..300).contains(&status)) else {
+            let body = resp.body_mut().read_to_string().map_err(|e| timeout_or(e, "Gemini yanıtı okunamadı"))?;
+            return Self::parse(status, &body).map_err(|e| {
+                if (200..300).contains(&status) { Attempt::Empty(e) } else { Attempt::Http(status, body) }
+            });
+        };
+        // Server-sent events: one `data: {json}` line per chunk.
+        let reader = std::io::BufReader::new(resp.body_mut().as_reader());
+        let mut text = String::new();
+        let mut last = Value::Null;
+        for line in reader.lines() {
+            let line = line.map_err(|e| {
+                if e.kind() == std::io::ErrorKind::TimedOut || e.to_string().to_lowercase().contains("timeout") {
+                    Attempt::Timeout
+                } else {
+                    Attempt::Net(format!("Gemini yanıtı kesildi: {e}"))
+                }
+            })?;
+            let Some(data) = line.strip_prefix("data:") else { continue };
+            let Ok(v) = serde_json::from_str::<Value>(data.trim()) else { continue };
+            let piece = Self::text_of(&v);
+            last = v;
+            if piece.is_empty() {
+                continue;
+            }
+            text.push_str(&piece);
+            *shown = true;
+            if !on_text(text.trim_start()) {
+                return Err(Attempt::Cancelled);
+            }
         }
-        let parts = v["candidates"][0]["content"]["parts"].as_array().cloned().unwrap_or_default();
-        let text: String = parts
-            .iter()
-            .filter(|p| !p["thought"].as_bool().unwrap_or(false))
-            .filter_map(|p| p["text"].as_str())
-            .collect();
         if text.trim().is_empty() {
-            let reason = v["candidates"][0]["finishReason"].as_str().unwrap_or("boş yanıt");
-            return Err(format!("Gemini yanıt vermedi ({reason})"));
+            return Err(Attempt::Empty(Self::empty_reason(&last)));
         }
         Ok(text.trim().to_string())
     }
 }
 
 impl Llm for Gemini {
-    /// Sends the request, and once more after a timeout or a server-side
-    /// error. A model that rejects the thinking setting gets it dropped.
     fn generate(&self, prompt: &Prompt) -> Result<String, String> {
-        let mut prompt = prompt.clone();
-        let mut retried = false;
-        loop {
-            match self.attempt(&prompt) {
-                Ok((status, body)) if (200..300).contains(&status) => return Self::parse(status, &body),
-                Ok((status, body)) => match Self::retry_for(status, &body, &prompt, retried) {
-                    Some(fix) => {
-                        if fix {
-                            prompt.thinking = None;
-                        } else {
-                            retried = true;
-                            std::thread::sleep(Duration::from_secs(2));
-                        }
-                    }
-                    None => return Self::parse(status, &body),
-                },
-                Err(Attempt::Timeout) if !retried => retried = true,
-                Err(Attempt::Timeout) => {
-                    return Err(format!(
-                        "Gemini {} sn içinde yanıt vermedi. Daha hızlı bir model (ör. gemini-3.5-flash-lite) dene ya da biraz sonra tekrar dene.",
-                        prompt.timeout_secs
-                    ));
-                }
-                Err(Attempt::Net(e)) | Err(Attempt::Status(_, e)) => return Err(e),
-            }
-        }
+        self.run(prompt, None)
+    }
+
+    fn stream(&self, prompt: &Prompt, on_text: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
+        self.run(prompt, Some(on_text))
     }
 }
 
@@ -308,47 +456,19 @@ impl Llm for Canned {
         std::thread::sleep(Duration::from_millis(600));
         Ok(self.0.clone())
     }
-}
 
-impl Gemini {
-    fn attempt(&self, prompt: &Prompt) -> Result<(u16, String), Attempt> {
-        let secs = if prompt.timeout_secs == 0 { SHORT_TIMEOUT_SECS } else { prompt.timeout_secs };
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .timeout_connect(Some(Duration::from_secs(15)))
-            .timeout_global(Some(Duration::from_secs(secs)))
-            .build()
-            .into();
-        let sent = agent
-            .post(&self.url())
-            .header("x-goog-api-key", &self.key)
-            .header("Content-Type", "application/json")
-            .send(Self::body(prompt).to_string());
-        let mut resp = match sent {
-            Ok(r) => r,
-            Err(ureq::Error::Timeout(_)) => return Err(Attempt::Timeout),
-            Err(e) => {
-                return Err(Attempt::Net(format!("Gemini'ye ulaşılamadı: {}", e.to_string().replace(&self.key, "***"))));
+    /// Types the answer out word by word, like the real stream.
+    fn stream(&self, _: &Prompt, on_text: &mut dyn FnMut(&str) -> bool) -> Result<String, String> {
+        std::thread::sleep(Duration::from_millis(300));
+        let mut out = String::new();
+        for word in self.0.split_inclusive(' ') {
+            out.push_str(word);
+            if !on_text(out.trim()) {
+                return Err(CANCELLED.into());
             }
-        };
-        let status = resp.status().as_u16();
-        match resp.body_mut().read_to_string() {
-            Ok(body) => Ok((status, body)),
-            Err(ureq::Error::Timeout(_)) => Err(Attempt::Timeout),
-            Err(e) => Err(Attempt::Status(status, format!("Gemini yanıtı okunamadı: {e}"))),
+            std::thread::sleep(Duration::from_millis(80));
         }
-    }
-
-    /// `Some(true)`: resend without thinking settings; `Some(false)`: resend
-    /// as is (server busy, once); `None`: give up.
-    fn retry_for(status: u16, body: &str, prompt: &Prompt, retried: bool) -> Option<bool> {
-        if status == 400 && prompt.thinking.is_some() && body.to_lowercase().contains("thinking") {
-            return Some(true);
-        }
-        if matches!(status, 500 | 502 | 503 | 504) && !retried {
-            return Some(false);
-        }
-        None
+        Ok(self.0.clone())
     }
 }
 
@@ -439,7 +559,7 @@ Sık kullandığı ifadeler; Örnek cümleler (3-5 tane, onun ağzından, yeni y
         style_stats(samples),
         samples.iter().map(|s| s.replace('\n', " ⏎ ")).collect::<Vec<_>>().join("\n")
     );
-    Prompt { timeout_secs: PERSONA_TIMEOUT_SECS, ..Prompt::new(system, user, 0.4) }
+    Prompt { timeout_secs: PERSONA_TIMEOUT_SECS, thinking: Some("low".into()), ..Prompt::new(system, user, 0.4) }
 }
 
 // -------------------------------------------------------------- transcript
@@ -543,6 +663,9 @@ pub struct Ai {
     /// Assistant conversation by chat id: (role, text).
     pub notes: Mutex<HashMap<String, Vec<(String, String)>>>,
     pub busy: Mutex<Option<String>>,
+    /// Bumped by each question and by cancelling; an answer for an older
+    /// number is dropped.
+    ask_gen: AtomicU64,
     pub persona_busy: std::sync::atomic::AtomicBool,
     /// A new persona arrived and the settings field should show it.
     persona_fresh: std::sync::atomic::AtomicBool,
@@ -566,6 +689,7 @@ impl Ai {
             suggestions: Mutex::default(),
             notes: Mutex::default(),
             busy: Mutex::default(),
+            ask_gen: AtomicU64::new(0),
             persona_busy: Default::default(),
             persona_fresh: Default::default(),
             pending: Mutex::default(),
@@ -740,14 +864,67 @@ pub fn ask(s: &Arc<Shared>, chat_id: &str, ask: &str) {
     };
     s.ai.note(chat_id, "you", shown);
     *s.ai.busy.lock().unwrap() = Some(chat_id.to_string());
+    let generation = s.ai.ask_gen.fetch_add(1, Ordering::AcqRel) + 1;
     let chat = chat_id.to_string();
-    background(s, move || llm.generate(&prompt), move |s, r| {
-        *s.ai.busy.lock().unwrap() = None;
-        match r {
-            Ok(t) => s.ai.note(&chat, "ai", &t),
-            Err(e) => s.ai.note(&chat, "error", &e),
+    let (s2, chat2) = (s.clone(), chat.clone());
+    background(
+        s,
+        move || {
+            // The answer appears as it is written: the first piece adds a
+            // note, later pieces grow it.
+            let mut started = false;
+            let r = llm.stream(&prompt, &mut |text| {
+                if s2.ai.ask_gen.load(Ordering::Acquire) != generation {
+                    return false;
+                }
+                s2.ai.show_partial(&chat2, text, &mut started);
+                let s3 = s2.clone();
+                s2.ui_do(move |app| sync_ui(&app, &s3));
+                true
+            });
+            (r, started)
+        },
+        move |s, (r, started)| {
+            if s.ai.ask_gen.load(Ordering::Acquire) != generation {
+                return; // cancelled; the panel already says so
+            }
+            *s.ai.busy.lock().unwrap() = None;
+            match r {
+                Ok(t) => {
+                    let mut started = started;
+                    s.ai.show_partial(&chat, &t, &mut started);
+                }
+                Err(e) => s.ai.note(&chat, "error", &e),
+            }
+        },
+    );
+}
+
+/// Stops the question in progress, if any, for `chat_id`.
+pub fn cancel(s: &Arc<Shared>, chat_id: &str) {
+    let mut busy = s.ai.busy.lock().unwrap();
+    if busy.as_deref() != Some(chat_id) {
+        return;
+    }
+    *busy = None;
+    drop(busy);
+    s.ai.ask_gen.fetch_add(1, Ordering::AcqRel);
+    s.ai.note(chat_id, "info", CANCELLED);
+}
+
+impl Ai {
+    /// Puts streamed text on screen: a new "ai" note the first time
+    /// (`started` false), afterwards the newest note grows.
+    fn show_partial(&self, chat: &str, text: &str, started: &mut bool) {
+        let mut notes = self.notes.lock().unwrap();
+        let list = notes.entry(chat.to_string()).or_default();
+        if *started && let Some((role, t)) = list.last_mut() && role == "ai" {
+            *t = text.into();
+            return;
         }
-    });
+        *started = true;
+        list.push(("ai".into(), text.into()));
+    }
 }
 
 // ---------------------------------------------------------------- UI glue
@@ -953,8 +1130,17 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
 
     let weak = app.as_weak();
     let s = shared.clone();
+    g.on_cancel(move || {
+        let Some(app) = weak.upgrade() else { return };
+        cancel(&s, app.get_current_chat_id().as_str());
+        sync_ui(&app, &s);
+    });
+
+    let weak = app.as_weak();
+    let s = shared.clone();
     g.on_clear_notes(move || {
         let Some(app) = weak.upgrade() else { return };
+        cancel(&s, app.get_current_chat_id().as_str());
         s.ai.notes.lock().unwrap().remove(app.get_current_chat_id().as_str());
         sync_ui(&app, &s);
     });
@@ -1015,7 +1201,7 @@ pub mod tests {
         assert_eq!(body["contents"][0]["role"], "user");
         assert_eq!(body["systemInstruction"]["parts"][0]["text"], "sys");
         assert_eq!(body["generationConfig"]["temperature"], 0.5);
-        assert_eq!(body["generationConfig"]["thinkingConfig"]["thinkingLevel"], "low");
+        assert_eq!(body["generationConfig"]["thinkingConfig"]["thinkingLevel"], "minimal");
         let no_sys = Gemini::body(&Prompt { user: "x".into(), ..Default::default() });
         assert!(no_sys.get("systemInstruction").is_none());
         assert!(no_sys["generationConfig"].get("thinkingConfig").is_none());
@@ -1116,23 +1302,99 @@ pub mod tests {
     #[test]
     fn gemini_drops_thinking_when_model_rejects_it() {
         let bad = r#"{"error":{"code":400,"message":"Thinking level is not supported for this model.","status":"INVALID_ARGUMENT"}}"#;
-        let (base, server) = serve(vec![(400, bad, 0), (200, OK, 0)]);
+        let (base, server) = serve(vec![(400, bad, 0), (400, bad, 0), (200, OK, 0)]);
         assert_eq!(local(base).generate(&Prompt::new("", "u", 0.1)).unwrap(), "selam!");
         let seen = server.join().unwrap();
-        let first: Value = serde_json::from_str(&seen[0].1).unwrap();
-        let second: Value = serde_json::from_str(&seen[1].1).unwrap();
-        assert_eq!(first["generationConfig"]["thinkingConfig"]["thinkingLevel"], "low");
-        assert!(second["generationConfig"].get("thinkingConfig").is_none());
+        let level = |i: usize| -> Value {
+            let v: Value = serde_json::from_str(&seen[i].1).unwrap();
+            v["generationConfig"]["thinkingConfig"]["thinkingLevel"].clone()
+        };
+        assert_eq!(level(0), "minimal");
+        assert_eq!(level(1), "low");
+        assert!(level(2).is_null());
     }
 
     #[test]
-    fn gemini_retries_busy_server_once() {
+    fn gemini_falls_back_to_light_model_when_busy() {
         let (base, server) = serve(vec![(503, "{}", 0), (200, OK, 0)]);
         assert_eq!(local(base).generate(&Prompt::new("", "u", 0.1)).unwrap(), "selam!");
-        server.join().unwrap();
+        let seen = server.join().unwrap();
+        assert!(seen[0].0[0].contains("/models/gemini-test:"), "{}", seen[0].0[0]);
+        assert!(seen[1].0[0].contains(&format!("/models/{FALLBACK_MODEL}:")), "{}", seen[1].0[0]);
+        // Already on the light model: the same model gets one more try.
+        let (base, server) = serve(vec![(503, "{}", 0), (200, OK, 0)]);
+        let mut g = local(base);
+        g.model = FALLBACK_MODEL.into();
+        assert_eq!(g.generate(&Prompt::new("", "u", 0.1)).unwrap(), "selam!");
+        assert!(server.join().unwrap()[1].0[0].contains(&format!("/models/{FALLBACK_MODEL}:")));
         let (base, server) = serve(vec![(503, "{}", 0), (503, "{}", 0)]);
         assert_eq!(local(base).generate(&Prompt::new("", "u", 0.1)).unwrap_err(), "Gemini hatası (503)");
         server.join().unwrap();
+    }
+
+    /// Server-sent events the way Gemini streams them.
+    const SSE: &str = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"plan\",\"thought\":true}]}}]}\r\n\r\n\
+data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Akşam \"}]}}]}\r\n\r\n\
+data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"8'de \"}]}}]}\r\n\r\n\
+data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"buluşma.\"}]},\"finishReason\":\"STOP\"}]}\r\n\r\n";
+
+    #[test]
+    fn gemini_streams_the_answer() {
+        let (base, server) = serve(vec![(200, SSE, 0)]);
+        let mut seen_text = Vec::new();
+        let out = local(base)
+            .stream(&Prompt::new("", "u", 0.1), &mut |t| {
+                seen_text.push(t.to_string());
+                true
+            })
+            .unwrap();
+        assert_eq!(out, "Akşam 8'de buluşma.");
+        assert_eq!(seen_text, ["Akşam ", "Akşam 8'de ", "Akşam 8'de buluşma."]);
+        let seen = server.join().unwrap();
+        assert!(
+            seen[0].0[0].starts_with("POST /v1beta/models/gemini-test:streamGenerateContent?alt=sse HTTP/1.1"),
+            "{}",
+            seen[0].0[0]
+        );
+        assert!(!seen[0].0[0].contains("SECRET"));
+    }
+
+    #[test]
+    fn gemini_stream_can_be_cancelled_and_reports_errors() {
+        let (base, server) = serve(vec![(200, SSE, 0)]);
+        let mut calls = 0;
+        let r = local(base).stream(&Prompt::new("", "u", 0.1), &mut |_| {
+            calls += 1;
+            false
+        });
+        assert_eq!(r.unwrap_err(), CANCELLED);
+        assert_eq!(calls, 1);
+        server.join().unwrap();
+        // Errors still come as plain JSON, and a busy model falls back.
+        let (base, server) = serve(vec![(503, "{}", 0), (429, "{}", 0)]);
+        let err = local(base).stream(&Prompt::new("", "u", 0.1), &mut |_| true).unwrap_err();
+        assert!(err.contains("kota"), "{err}");
+        let seen = server.join().unwrap();
+        assert!(seen[1].0[0].contains(&format!("/models/{FALLBACK_MODEL}:streamGenerateContent")));
+        // A stream with nothing but thoughts is an empty answer.
+        let (base, server) = serve(vec![(200, "data: {\"candidates\":[{\"finishReason\":\"SAFETY\"}]}\r\n\r\n", 0)]);
+        let err = local(base).stream(&Prompt::new("", "u", 0.1), &mut |_| true).unwrap_err();
+        assert!(err.contains("SAFETY"), "{err}");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn old_default_model_moves_to_the_faster_one() {
+        let dir = std::env::temp_dir().join(format!("hafif-ai-model-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ai.json");
+        std::fs::write(&path, r#"{"api_key":"k","model":"gemini-3.8-flash"}"#).unwrap();
+        assert_eq!(Config::load(&path).model, DEFAULT_MODEL);
+        std::fs::write(&path, r#"{"api_key":"k","model":"gemini-4-hydrogen"}"#).unwrap();
+        assert_eq!(Config::load(&path).model, "gemini-4-hydrogen");
+        std::fs::write(&path, r#"{"api_key":"k"}"#).unwrap();
+        assert_eq!(Config::load(&path).model, "gemini-3.5-flash");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
