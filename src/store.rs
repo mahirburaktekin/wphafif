@@ -241,6 +241,9 @@ pub struct Msg {
     /// People mentioned with "@" (JIDs); the text holds their numbers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<String>,
+    /// Sticker that comes with a sound.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sticker_sound: bool,
     /// Disappearing message: when it goes away (unix seconds), 0 for never.
     #[serde(default, skip_serializing_if = "is_zero_i64")]
     pub expires: i64,

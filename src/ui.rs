@@ -381,6 +381,7 @@ fn install_settings(app: &AppWindow, shared: &Arc<Shared>) {
     g.set_stealth_read(st.stealth_read);
     g.set_stealth_typing(st.stealth_typing);
     g.set_stealth_online(st.stealth_online);
+    g.set_animate_stickers(st.animate_stickers);
     let weak = app.as_weak();
     let shared = shared.clone();
     g.on_changed(move || {
@@ -399,6 +400,7 @@ fn install_settings(app: &AppWindow, shared: &Arc<Shared>) {
             s.stealth_read = g.get_stealth_read();
             s.stealth_typing = g.get_stealth_typing();
             s.stealth_online = g.get_stealth_online();
+            s.animate_stickers = g.get_animate_stickers();
         });
         if was_online == now.stealth_online {
             shared.send(Cmd::Presence(!now.stealth_online));
@@ -452,6 +454,9 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
         app.set_messages(ModelRc::from(m.messages.clone()));
         app.set_stickers(ModelRc::from(m.stickers.clone()));
     });
+    let dir = shared.media_dir();
+    app.global::<crate::StickerAnim>()
+        .on_frame(move |id, ms| crate::sticker_anim::frame(&dir, &id, ms as i64));
     crate::ai::install(app, shared);
 
     {
@@ -983,6 +988,7 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
                 shown
             },
             |msg| card_picture(&mut thumbs.borrow_mut(), &media_dir, &msg.id),
+            |msg| crate::sticker_anim::animated(&media_dir, &msg.id),
         );
         m.thumbs = thumbs.into_inner();
         // Decoded photos stay in memory only while their bubble is shown;
@@ -1249,8 +1255,9 @@ pub fn message_items(
     now: i64,
     media: impl FnMut(&Msg) -> MediaShown,
     card_thumb: impl FnMut(&Msg) -> Option<Image>,
+    is_animated: impl Fn(&Msg) -> bool,
 ) -> Vec<MsgItem> {
-    message_items_from(data, c, 0, now, media, card_thumb)
+    message_items_from(data, c, 0, now, media, card_thumb, is_animated)
 }
 
 /// The bubbles for `c`'s messages from index `from` on.
@@ -1261,6 +1268,7 @@ pub fn message_items_from(
     now: i64,
     mut media: impl FnMut(&Msg) -> MediaShown,
     mut card_thumb: impl FnMut(&Msg) -> Option<Image>,
+    is_animated: impl Fn(&Msg) -> bool,
 ) -> Vec<MsgItem> {
     let group = c.is_group();
     let msgs = &c.msgs[from.min(c.msgs.len())..];
@@ -1350,6 +1358,8 @@ pub fn message_items_from(
             has_card_thumb: card_pic.is_some(),
             card_thumb: card_pic.unwrap_or_default(),
             links: links_model(&m.id, links),
+            animated: m.media == "sticker" && !m.deleted && shown.picture.is_some() && is_animated(m),
+            sticker_sound: m.sticker_sound && !m.deleted,
         });
     }
     out
@@ -1623,7 +1633,7 @@ mod tests {
             };
             d.add_msg(g, m);
         }
-        let items = message_items(&d, &d.chats[g], base, |_| MediaShown::default(), |_| None);
+        let items = message_items(&d, &d.chats[g], base, |_| MediaShown::default(), |_| None, |_| false);
         assert_eq!(items.len(), 3);
         assert!(items[0].show_sender && !items[1].show_sender && items[2].show_sender);
         assert!(!items[0].day_label.is_empty() && items[1].day_label.is_empty() && items[2].day_label.is_empty());
@@ -1635,11 +1645,11 @@ mod tests {
         let mut m = own("a", store::ACK_SENT, 0);
         m.quote = Some(Quote { id: "q".into(), sender: "Ali".into(), text: "eski".into() });
         d.add_msg("x@s.whatsapp.net", m);
-        let items = message_items(&d, &d.chats["x@s.whatsapp.net"], 0, |_| MediaShown::default(), |_| None);
+        let items = message_items(&d, &d.chats["x@s.whatsapp.net"], 0, |_| MediaShown::default(), |_| None, |_| false);
         assert!(items[0].has_quote);
         assert_eq!(items[0].quote_text, "eski");
         d.revoke("x@s.whatsapp.net", "a");
-        let items = message_items(&d, &d.chats["x@s.whatsapp.net"], 0, |_| MediaShown::default(), |_| None);
+        let items = message_items(&d, &d.chats["x@s.whatsapp.net"], 0, |_| MediaShown::default(), |_| None, |_| false);
         assert!(!items[0].has_quote && items[0].deleted);
     }
 

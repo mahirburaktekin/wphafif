@@ -105,6 +105,9 @@ export struct MsgItem {
     card-more: string,
     has-card-thumb: bool,
     card-thumb: image,
+    // Animated sticker, played while on screen; sticker with a sound.
+    animated: bool,
+    sticker-sound: bool,
     // Web links in the text, each shown as a chip that opens it.
     links: [string],
 }

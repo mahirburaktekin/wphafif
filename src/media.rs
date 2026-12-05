@@ -401,6 +401,19 @@ pub async fn fetch_sticker(s: Arc<Shared>, client: Arc<Client>, chat: String, id
     let Ok(msg) = wa::Message::decode(&mut raw.as_slice()) else { return };
     let Some(st) = msg.get_base_message().sticker_message.as_option() else { return };
     if st.is_lottie == Some(true) {
+        // Lottie animations need a vector renderer; show the still picture
+        // that comes with them instead.
+        let still = st.png_thumbnail.as_deref().and_then(|p| make_sticker(p).ok());
+        if let Some(w) = still
+            && std::fs::write(&webp, w).is_ok()
+        {
+            let mut data = s.data.lock().unwrap();
+            if let Some(m) = data.msg_mut(&chat, &id) {
+                m.has_thumb = true;
+            }
+            drop(data);
+            s.changed();
+        }
         return;
     }
     match client.download(st, Default::default()).await {

@@ -449,6 +449,18 @@ fn view_once_and_disappearing_messages() {
 }
 
 #[test]
+fn moving_sticker_is_marked_and_plays() {
+    let t = setup("group");
+    let m = t.msg("st-anim");
+    assert!(m.animated && m.sticker_sound);
+    assert!(!t.msg("st0").animated, "still sticker stays still");
+    // Frames come from a helper thread; until then the still picture shows.
+    let dir = t.s.media_dir();
+    let first = crate::sticker_anim::frame(&dir, "st-anim", 0);
+    assert_eq!(first.size().width, 0);
+}
+
+#[test]
 fn compose_bar_has_tools_and_title_bar_controls() {
     let t = setup("main");
     for label in ["Ekle", "Çıkartmalar", "Gönder", "Küçült", "Büyüt", "Kapat"] {

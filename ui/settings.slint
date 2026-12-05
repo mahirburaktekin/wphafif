@@ -178,6 +178,21 @@ export component SettingsPage inherits Glass {
                     }
 
                     Rectangle { height: 1px; background: Theme.line; }
+                    HorizontalLayout {
+                        Text {
+                            text: "Hareketli çıkartmaları oynat";
+                            color: Theme.text;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        Switch {
+                            checked <=> Settings.animate-stickers;
+                            toggled => { Settings.changed(); }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.line; }
                     Text { text: "Gizli mod"; color: Theme.text; font-size: 18px; font-weight: 700; }
                     Text {
                         text: "Yalnızca senin izlerini gizler: karşı tarafın tikleri ve \"yazıyor…\" bilgisi sana görünmeye devam eder. Gizli moddayken okuduğun mesajlar burada okundu sayılır; modu kapatınca geriye dönük okundu bilgisi gitmez. Tek bir sohbet için sohbet menüsünden açabilirsin.";

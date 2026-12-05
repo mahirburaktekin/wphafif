@@ -42,6 +42,14 @@ component StealthBadge inherits Rectangle {
     }
 }
 
+// Frames of animated stickers, from Rust (see sticker_anim.rs). An empty
+// image means "not decoded yet": the still picture stays.
+export global StickerAnim {
+    // Off while the window is minimised or hidden.
+    in property <bool> playing: true;
+    pure callback frame(string, int) -> image;
+}
+
 component DayLabel inherits HorizontalLayout {
     in property <string> text;
     alignment: center;
@@ -431,6 +439,7 @@ component Bubble inherits VerticalLayout {
     property <bool> file: !msg.deleted && !msg.voice && !visual
         && (msg.media == "document" || msg.media == "audio" || msg.media == "image" || msg.media == "video");
     property <bool> poll: !msg.deleted && msg.poll-options.length > 0;
+    property <int> anim-ms;
     property <length> frame-width: sticker ? 150px : min(root.max-bubble-width - 16px, 300px);
     property <length> frame-height: sticker ? 150px
         : clamp(frame-width * (msg.ratio > 0 ? msg.ratio : 0.75), 90px, 380px);
@@ -595,11 +604,47 @@ component Bubble inherits VerticalLayout {
                     height: root.frame-height;
                     border-radius: root.sticker ? 0px : Theme.radius - 6px;
                     clip: true;
+                    // Animated stickers advance only while their bubble exists,
+                    // that is while it is on screen.
+                    Timer {
+                        interval: 80ms;
+                        running: msg.animated && StickerAnim.playing && Settings.animate-stickers;
+                        triggered => { root.anim-ms += 80; }
+                    }
+                    property <image> frame: msg.animated ? StickerAnim.frame(msg.id, root.anim-ms) : msg.thumb;
                     Image {
                         width: parent.width;
                         height: parent.height;
-                        source: msg.thumb;
+                        source: frame.width > 0 ? frame : msg.thumb;
                         image-fit: root.sticker ? contain : cover;
+                    }
+                    if msg.sticker-sound: Rectangle {
+                        x: parent.width - 34px;
+                        y: parent.height - 34px;
+                        width: 28px;
+                        height: 28px;
+                        border-radius: 14px;
+                        background: VoiceState.playing-id == msg.id ? Theme.accent : #000000a0;
+                        border-width: 1px;
+                        border-color: #ffffff50;
+                        z: 3;
+                        accessible-role: button;
+                        accessible-label: "Çıkartmanın sesini çal";
+                        accessible-action-default => { root.action("play", ""); }
+                        Path {
+                            width: 14px;
+                            height: 14px;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            stroke: white;
+                            stroke-width: 2px;
+                            fill: transparent;
+                            commands: "M 4 9 L 8 9 L 13 5 L 13 19 L 8 15 L 4 15 Z M 16.5 8.5 A 5 5 0 0 1 16.5 15.5 M 19 6 A 8.5 8.5 0 0 1 19 18";
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.action("play", ""); }
+                        }
                     }
                     if msg.loading: Shimmer { }
                     if !msg.loading && !root.sticker && (msg.media == "video" || msg.ratio <= 0): Rectangle {

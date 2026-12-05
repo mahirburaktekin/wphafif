@@ -15,6 +15,7 @@ mod receipts;
 mod schedule;
 mod settings;
 mod stealth;
+mod sticker_anim;
 mod store;
 mod ui;
 mod voice;
@@ -109,6 +110,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 let active = app.window().is_visible() && !app.window().is_minimized();
                 // Snap and Win+Up change this without our buttons.
                 app.set_is_maximized(app.window().is_maximized());
+                app.global::<StickerAnim>().set_playing(active);
                 let was = s.focused.swap(active, std::sync::atomic::Ordering::Relaxed);
                 if active && !was {
                     let chat = app.get_current_chat_id().to_string();

@@ -1270,6 +1270,7 @@ pub fn media_fields(msg: &wa::Message) -> Msg {
     }
     if let Some(st) = base.sticker_message.as_option() {
         return Msg {
+            sticker_sound: sticker_audio(st).is_some(),
             mime: s(&st.mimetype),
             size: st.file_length.unwrap_or(0),
             width: st.width.unwrap_or(0),
@@ -1278,6 +1279,14 @@ pub fn media_fields(msg: &wa::Message) -> Msg {
         };
     }
     Msg::default()
+}
+
+/// The sound of a sticker that has one.
+pub fn sticker_audio(st: &wa::message::StickerMessage) -> Option<&wa::message::AudioMessage> {
+    match &st.audio {
+        Some(wa::message::sticker_message::Audio::AudioMessage(a)) => Some(a),
+        _ => None,
+    }
 }
 
 /// Makes sure the voice note's Ogg file is in the media folder, downloading
@@ -1290,7 +1299,12 @@ async fn fetch_voice(s: &Shared, client: &Client, id: &str) -> Result<(), String
     let stem = media_stem(id);
     let raw = std::fs::read(s.media_dir().join(format!("{stem}.pb"))).map_err(|_| "Ses kaydı bilgisi yok")?;
     let msg = wa::Message::decode(&mut raw.as_slice()).map_err(|e| e.to_string())?;
-    let a = msg.audio_message.as_option().ok_or("Ses kaydı değil")?;
+    let base = msg.get_base_message();
+    let a = base
+        .audio_message
+        .as_option()
+        .or_else(|| base.sticker_message.as_option().and_then(sticker_audio))
+        .ok_or("Ses kaydı değil")?;
     let bytes = client.download(a, Default::default()).await.map_err(|e| format!("İndirilemedi: {e}"))?;
     std::fs::write(&path, bytes).map_err(|e| e.to_string())
 }
