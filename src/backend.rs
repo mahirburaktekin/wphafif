@@ -54,6 +54,10 @@ pub enum Cmd {
     Stealth { chat: String, on: bool },
     /// Appear online (true) or offline.
     Presence(bool),
+    Block { chat: String, block: bool },
+    /// Removes this device from the account; `wipe` also forgets the chats
+    /// kept on this computer.
+    Logout { wipe: bool },
     /// Copies of messages of `from` (in their order there) to each of `to`.
     Forward { from: String, ids: Vec<String>, to: Vec<String> },
     Quit,
@@ -115,6 +119,26 @@ async fn run(shared: Arc<Shared>, db_path: PathBuf, mut rx: UnboundedReceiver<Cm
         }
         if matches!(cmd, Cmd::Quit) {
             break;
+        }
+        if let Cmd::Logout { wipe } = cmd {
+            let confirmed = match handle.take() {
+                Some(h) => {
+                    let client = h.client();
+                    let release = client.store_release();
+                    let report = client.logout().await;
+                    let _ = h.shutdown().await;
+                    release.wait().await;
+                    matches!(report.deregistration, whatsapp_rust::DeregistrationOutcome::Confirmed)
+                }
+                None => false,
+            };
+            crate::account::remove_session(&db_path);
+            if wipe {
+                crate::account::wipe_local(&shared);
+            }
+            crate::account::show_logged_out(&shared, wipe, confirmed);
+            handle = start_bot(&shared, &db_path, None).await;
+            continue;
         }
         if crate::stealth::blocks(&cmd, &crate::settings::get(), &shared.data.lock().unwrap()) {
             continue;
@@ -178,6 +202,7 @@ pub fn apply_local(s: &Arc<Shared>, cmd: &Cmd) {
             data.chat_mut(chat).stealth = *on;
             true
         }
+        Cmd::Block { chat, block } => data.set_blocked(chat, *block),
         Cmd::Vote { chat, id, options } => data.set_vote(chat, id, "", options.clone()),
         Cmd::Transcribe { chat, id } => data.set_busy(chat, id, "Yazıya dökülüyor…"),
         Cmd::Translate { chat, id } => data.set_busy(chat, id, "Çevriliyor…"),
@@ -384,6 +409,8 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
             }
             Cmd::AutoTranslate { .. } | Cmd::Stealth { .. } => Ok(()),
             Cmd::Presence(online) => set_presence(&client, online).await,
+            Cmd::Block { chat, block } => crate::account::block(&s, &client, &chat, block).await,
+            Cmd::Logout { .. } => Ok(()),
             Cmd::Forward { from, ids, to } => {
                 crate::forward::send(s.clone(), client, from, ids, to).await;
                 Ok(())
@@ -538,6 +565,7 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
                     log::warn!("presence failed: {e}");
                 }
                 load_groups(s.clone(), client.clone()).await;
+                crate::account::load_blocklist(&s, &client).await;
                 sync_contacts(s.clone(), client.clone()).await;
                 load_avatars(s, client).await;
             });
