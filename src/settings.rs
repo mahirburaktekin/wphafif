@@ -1,27 +1,28 @@
-//! Appearance settings from the settings panel, kept in `settings.json`.
+//! Window and notification settings, kept in `settings.json`. The Gemini
+//! assistant keeps its own in `ai.json` (see [`crate::ai`]).
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use slint::{Color, ComponentHandle};
+use slint::Color;
 
-use crate::AppWindow;
-
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Appearance {
+pub struct Settings {
     pub glass: f32,
     pub blur: f32,
     pub dim: f32,
     /// `#rrggbb`
     pub accent: String,
     pub show_background: bool,
+    /// Desktop notifications for new messages.
     pub notifications: bool,
     /// Show the message in notifications, not only who sent it.
     pub notify_preview: bool,
 }
 
-impl Default for Appearance {
+impl Default for Settings {
     fn default() -> Self {
         Self {
             glass: 0.45,
@@ -35,7 +36,8 @@ impl Default for Appearance {
     }
 }
 
-impl Appearance {
+impl Settings {
+    /// The saved settings; defaults for anything missing or unreadable.
     pub fn load(path: &Path) -> Self {
         std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
@@ -49,7 +51,8 @@ impl Appearance {
         }
     }
 
-    fn accent_color(&self) -> Color {
+    #[allow(dead_code, reason = "for the settings page")]
+    pub fn accent_color(&self) -> Color {
         let rgb = self
             .accent
             .strip_prefix('#')
@@ -59,54 +62,50 @@ impl Appearance {
         Color::from_argb_encoded(0xff00_0000 | rgb)
     }
 
-    fn apply(&self, app: &AppWindow) {
-        let s = app.global::<crate::Settings>();
-        s.set_glass(self.glass.clamp(0.0, 1.0));
-        s.set_blur(self.blur.clamp(0.0, 1.0));
-        s.set_dim(self.dim.clamp(0.0, 1.0));
-        s.set_accent(self.accent_color());
-        s.set_show_background(self.show_background);
-        s.set_notifications(self.notifications);
-        s.set_notify_preview(self.notify_preview);
-        self.share();
-    }
-
     /// Makes the notification settings visible to the WhatsApp thread.
     fn share(&self) {
-        use std::sync::atomic::Ordering;
-        crate::ui::NOTIFY.store(self.notifications, Ordering::Relaxed);
-        crate::ui::NOTIFY_PREVIEW.store(self.notify_preview, Ordering::Relaxed);
-    }
-
-    fn read(app: &AppWindow) -> Self {
-        let s = app.global::<crate::Settings>();
-        let c = s.get_accent();
-        Self {
-            glass: s.get_glass(),
-            blur: s.get_blur(),
-            dim: s.get_dim(),
-            accent: format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue()),
-            show_background: s.get_show_background(),
-            notifications: s.get_notifications(),
-            notify_preview: s.get_notify_preview(),
-        }
+        crate::notify::configure(self.notifications, self.notify_preview);
     }
 }
 
-/// Applies the saved settings and saves every change made in the panel.
-pub fn install(app: &AppWindow, path: PathBuf) {
-    Appearance::load(&path).apply(app);
-    let weak = app.as_weak();
-    app.global::<crate::Settings>().on_changed(move || {
-        if let Some(app) = weak.upgrade() {
-            let settings = Appearance::read(&app);
-            settings.share();
-            settings.save(&path);
-        }
-    });
-    app.global::<crate::Settings>().on_test_notification(|| {
-        crate::ui::show_notification("Hafif".into(), "Bildirimler çalışıyor 🎉".into(), None);
-    });
+/// The settings in use and the file they are saved to.
+static CURRENT: Mutex<Option<(PathBuf, Settings)>> = Mutex::new(None);
+
+/// Reads the settings saved at `path`, puts them in effect and returns them.
+/// Later changes are saved there.
+pub fn init(path: PathBuf) -> Settings {
+    let settings = Settings::load(&path);
+    settings.share();
+    *CURRENT.lock().unwrap() = Some((path, settings.clone()));
+    settings
+}
+
+/// The settings in use.
+#[allow(dead_code, reason = "for the settings page")]
+pub fn get() -> Settings {
+    CURRENT.lock().unwrap().as_ref().map(|(_, s)| s.clone()).unwrap_or_default()
+}
+
+/// Changes the settings, puts them in effect and saves them.
+pub fn update(change: impl FnOnce(&mut Settings)) -> Settings {
+    let mut current = CURRENT.lock().unwrap();
+    let (path, settings) = current.get_or_insert_with(Default::default);
+    change(settings);
+    settings.share();
+    if !path.as_os_str().is_empty() {
+        settings.save(path);
+    }
+    settings.clone()
+}
+
+#[allow(dead_code, reason = "for the settings page")]
+pub fn set_notifications(on: bool) {
+    update(|s| s.notifications = on);
+}
+
+#[allow(dead_code, reason = "for the settings page")]
+pub fn set_notify_preview(on: bool) {
+    update(|s| s.notify_preview = on);
 }
 
 #[cfg(test)]
@@ -115,17 +114,42 @@ mod tests {
 
     #[test]
     fn missing_or_partial_files_fall_back_to_defaults() {
-        assert_eq!(Appearance::load(Path::new("/nonexistent/settings.json")), Appearance::default());
-        let a: Appearance = serde_json::from_str(r#"{"blur": 0.1}"#).unwrap();
+        assert_eq!(Settings::load(Path::new("/nonexistent/settings.json")), Settings::default());
+        let a: Settings = serde_json::from_str(r#"{"blur": 0.1, "notify_preview": false}"#).unwrap();
         assert_eq!(a.blur, 0.1);
+        assert!(a.notifications && !a.notify_preview);
         assert_eq!(a.accent, "#6e9bff");
     }
 
     #[test]
+    fn file_of_the_first_version_loads() {
+        let json = r##"{"glass":0.43,"blur":0.47,"dim":0.49,"accent":"#a78bfa","show_background":true,"notifications":false,"notify_preview":true}"##;
+        let a: Settings = serde_json::from_str(json).unwrap();
+        assert!(!a.notifications);
+        assert_eq!(a.accent_color(), Color::from_rgb_u8(0xa7, 0x8b, 0xfa));
+    }
+
+    #[test]
     fn accent_parsing() {
-        let mut a = Appearance { accent: "#a78bfa".into(), ..Default::default() };
+        let mut a = Settings { accent: "#a78bfa".into(), ..Default::default() };
         assert_eq!(a.accent_color(), Color::from_rgb_u8(0xa7, 0x8b, 0xfa));
         a.accent = "mavi".into();
         assert_eq!(a.accent_color(), Color::from_rgb_u8(0x6e, 0x9b, 0xff));
+    }
+
+    #[test]
+    fn changes_are_saved_and_shared() {
+        let dir = std::env::temp_dir().join(format!("hafif-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let _ = std::fs::remove_file(&path);
+        assert!(init(path.clone()).notifications);
+        set_notify_preview(false);
+        assert!(!get().notify_preview);
+        assert!(!Settings::load(&path).notify_preview);
+        assert_eq!(crate::notify::body("selam"), "Yeni mesaj");
+        set_notify_preview(true);
+        assert_eq!(crate::notify::body("selam"), "selam");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

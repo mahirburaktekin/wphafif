@@ -997,20 +997,6 @@ pub fn show_toast(app: &AppWindow, text: &str) {
     MODELS.with_borrow_mut(|m| m.toast_timer = Some(timer));
 }
 
-/// Shows a desktop notification without blocking the caller.
-pub fn notify(title: String, body: String) {
-    std::thread::spawn(move || {
-        let body: String = body.chars().take(140).collect();
-        let mut n = notify_rust::Notification::new();
-        n.appname("Hafif").summary(&title).body(&body);
-        #[cfg(windows)]
-        n.app_id(crate::platform::APP_ID);
-        if let Err(e) = n.show() {
-            log::warn!("notification failed: {e}");
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1074,7 +1074,7 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
                     } else {
                         chat.display_name()
                     };
-                    notify.push((title, text));
+                    notify.push((chat_id.clone(), title, text));
                 }
             }
         }
@@ -1089,8 +1089,8 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
     for (chat, id) in translate_now {
         s.send(Cmd::Translate { chat, id });
     }
-    for (title, body) in notify {
-        crate::ui::notify(title, body);
+    for (chat, title, text) in notify {
+        crate::notify::message(&chat, title, &text);
     }
     for chat in answer {
         crate::ai::on_incoming(s, &chat);

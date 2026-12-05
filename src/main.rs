@@ -6,7 +6,9 @@ mod backend;
 mod db;
 mod demo;
 mod media;
+mod notify;
 mod platform;
+mod settings;
 mod store;
 mod ui;
 mod voice;
@@ -31,12 +33,15 @@ fn main() -> Result<(), slint::PlatformError> {
         .join("Hafif");
     std::fs::create_dir_all(&dir).expect("Veri klasörü oluşturulamadı");
     platform::register(&dir);
+    notify::init();
+    settings::init(dir.join("settings.json"));
 
     let app = AppWindow::new()?;
     app.set_connection_status("Bağlanıyor…".into());
 
     let shared = ui::Shared::new(app.as_weak(), dir.join("chats.json"));
     ui::install(&app, &shared);
+    notify::install(&app, &shared);
     ui::refresh(&app, &shared);
 
     // HAFIF_DEMO=login|main shows the UI with sample data and no network,
