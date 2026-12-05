@@ -3,3 +3,4 @@
 *.db-*
 chats.json
 .DS_Store
+ai.json
