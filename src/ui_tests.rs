@@ -1099,3 +1099,56 @@ fn message_info_lists_readers_and_who_it_reached() {
     assert_eq!(names(g.get_read()), ["Mert", "Selin"]);
     assert_eq!(g.get_waiting(), 0);
 }
+
+#[test]
+fn statuses_view_reply_post_and_delete() {
+    let t = setup("status");
+    let g = t.app.global::<crate::StatusState>();
+    assert!(g.get_open());
+    // Ayşe and Lena have something new, Mert and Can were seen.
+    assert_eq!(g.get_unseen(), 2);
+    assert_eq!(g.get_people().row_count(), 4);
+    assert_eq!(g.get_people().row_data(0).unwrap().unseen, 1);
+    assert_eq!(g.get_mine_count(), 1);
+
+    t.click("Durum: Ayşe");
+    assert!(g.get_viewing());
+    assert_eq!(g.get_viewer_name().as_str(), "Ayşe");
+    assert!(!g.get_viewer_mine());
+    // Viewing marks it seen.
+    assert_eq!(g.get_unseen(), 1);
+
+    let before = t.s.data.lock().unwrap().chats.get(DM).map(|c| c.msgs.len()).unwrap_or(0);
+    let id = g.get_stories().row_data(0).unwrap().id;
+    g.invoke_send_reply(id, "Çok güzel!".into());
+    {
+        let data = t.s.data.lock().unwrap();
+        let msgs = &data.chats.get(DM).unwrap().msgs;
+        assert_eq!(msgs.len(), before + 1);
+        let last = msgs.last().unwrap();
+        assert_eq!(last.text, "Çok güzel!");
+        assert!(last.quote.as_ref().unwrap().text.starts_with("Durum: "));
+    }
+
+    // Past her last status the next person with something new opens.
+    g.invoke_next_person();
+    assert!(g.get_viewing());
+    assert_eq!(g.get_viewer_name().as_str(), "Lena");
+    t.click("Durumu kapat");
+    assert!(!g.get_viewing());
+
+    // A text status of our own, then deleted again.
+    t.click("Yeni durum");
+    assert!(g.get_composing());
+    g.set_text("Selam dünya".into());
+    g.invoke_post_text();
+    assert!(!g.get_composing());
+    assert_eq!(g.get_mine_count(), 2);
+    g.invoke_open_person("".into());
+    assert!(g.get_viewer_mine());
+    let last = g.get_stories().row_count() - 1;
+    let mine = g.get_stories().row_data(last).unwrap();
+    assert_eq!(mine.text.as_str(), "Selam dünya");
+    g.invoke_delete_story(mine.id);
+    assert_eq!(g.get_mine_count(), 1);
+}

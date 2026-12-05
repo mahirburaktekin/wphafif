@@ -62,6 +62,14 @@ pub enum Cmd {
     Logout { wipe: bool },
     /// Copies of messages of `from` (in their order there) to each of `to`.
     Forward { from: String, ids: Vec<String>, to: Vec<String> },
+    /// Our status to the given chat ids; `except` marks a "my contacts
+    /// except…" audience.
+    PostStatus { what: crate::status::Post, to: Vec<String>, except: bool },
+    DeleteStatus { id: String },
+    /// Downloads a status's photo or video; `open` shows it in the system
+    /// viewer afterwards.
+    FetchStatus { id: String, open: bool },
+    StatusReply { id: String, text: String },
     Quit,
 }
 
@@ -327,7 +335,9 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
                 // One receipt per sender, as WhatsApp expects in groups.
                 let mut by_sender: HashMap<String, Vec<String>> = HashMap::new();
                 for (id, sender) in items {
-                    let key = if jid.to_string().ends_with("@g.us") { sender } else { String::new() };
+                    // Statuses need their author too.
+                    let chat_s = jid.to_string();
+                    let key = if chat_s.ends_with("@g.us") || chat_s.ends_with("@broadcast") { sender } else { String::new() };
                     by_sender.entry(key).or_default().push(id);
                 }
                 for (sender, ids) in by_sender {
@@ -445,6 +455,22 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
             Cmd::Logout { .. } => Ok(()),
             Cmd::Forward { from, ids, to } => {
                 crate::forward::send(s.clone(), client, from, ids, to).await;
+                Ok(())
+            }
+            Cmd::PostStatus { what, to, except } => {
+                crate::status::post(s.clone(), Some(client), what, to, except).await;
+                Ok(())
+            }
+            Cmd::DeleteStatus { id } => {
+                crate::status::delete(s.clone(), Some(client), id).await;
+                Ok(())
+            }
+            Cmd::FetchStatus { id, open } => {
+                crate::status::fetch(s.clone(), client, id, open).await;
+                Ok(())
+            }
+            Cmd::StatusReply { id, text } => {
+                crate::status::reply(s.clone(), Some(client), id, text).await;
                 Ok(())
             }
             Cmd::PairPhone(_) | Cmd::Quit => Ok(()),
@@ -1377,6 +1403,17 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch, client: &Arc<Client>) {
     for m in batch.iter() {
         let info = &m.info;
         if info.is_status_stanza {
+            let (author, key, from_me) = {
+                let mut data = s.data.lock().unwrap();
+                learned |= learn_source(&mut data, &info.source);
+                let author = info.source.sender.to_non_ad_string();
+                let key = match info.source.sender_alt.as_ref().filter(|j| j.is_pn()) {
+                    Some(pn) => pn.to_non_ad_string(),
+                    None => data.chat_id(&author),
+                };
+                (author, key, info.source.is_from_me)
+            };
+            crate::status::incoming(s, &m.message, &info.id.to_string(), &author, &key, &info.push_name.to_string(), from_me, info.timestamp.as_secs());
             continue;
         }
         let chat_id = {

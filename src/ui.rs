@@ -150,12 +150,19 @@ impl Shared {
                 self.changed();
             }
             Cmd::Forward { from, ids, to } => crate::forward::offline(self, &from, &ids, &to),
+            c @ (Cmd::PostStatus { .. } | Cmd::DeleteStatus { .. } | Cmd::StatusReply { .. }) => crate::status::offline(self, c),
+            Cmd::FetchStatus { .. } => {}
             Cmd::Logout { wipe } => crate::account::offline_logout(self, wipe),
             c @ (Cmd::SendVoice { .. } | Cmd::PlayVoice { .. } | Cmd::Transcribe { .. } | Cmd::Translate { .. }) => {
                 crate::voice_ui::offline(self, c)
             }
             other => backend::apply_local(self, &other),
         }
+    }
+
+    /// Whether a WhatsApp session is behind this (not the demo or tests).
+    pub fn is_linked(&self) -> bool {
+        self.tx.lock().unwrap().is_some()
     }
 
     pub fn media_dir(&self) -> PathBuf {
@@ -187,6 +194,11 @@ impl Shared {
             return;
         }
         self.write_cache();
+    }
+
+    /// The window, from the window's own thread only.
+    pub fn window(&self) -> Option<AppWindow> {
+        self.ui.upgrade()
     }
 
     pub fn ui_do(&self, f: impl FnOnce(AppWindow) + Send + 'static) {
@@ -539,6 +551,7 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     crate::account::install(app, shared);
     crate::schedule::install(app, shared);
     crate::mentions::install(app, shared);
+    crate::status::install(app, shared);
 
     // "typing…" fades out by itself after a few seconds.
     let s = shared.clone();
@@ -617,7 +630,7 @@ fn install_compose_extras(app: &AppWindow, shared: &Arc<Shared>) {
 
 /// Opens the system file dialog for the attach menu entry. HAFIF_PICK
 /// chooses the file instead, for tests and demos; tests never open a dialog.
-fn pick_file(kind: &str) -> Option<PathBuf> {
+pub(crate) fn pick_file(kind: &str) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("HAFIF_PICK") {
         return Some(PathBuf::from(path));
     }
@@ -1164,7 +1177,7 @@ pub fn avatar_path(media_dir: &std::path::Path, chat: &str) -> PathBuf {
     media_dir.join("avatars").join(format!("{}.jpg", backend::media_stem(chat)))
 }
 
-fn same_items<T: Clone + PartialEq + 'static>(model: &VecModel<T>, items: &[T]) -> bool {
+pub(crate) fn same_items<T: Clone + PartialEq + 'static>(model: &VecModel<T>, items: &[T]) -> bool {
     model.row_count() == items.len() && model.iter().zip(items).all(|(a, b)| &a == b)
 }
 
@@ -1466,7 +1479,7 @@ fn last_seen_at(d: DateTime<Local>, now: DateTime<Local>) -> String {
     }
 }
 
-fn tint(id: &str) -> Color {
+pub(crate) fn tint(id: &str) -> Color {
     const PALETTE: [u32; 8] = [
         0x7d8aa8, 0xa8848f, 0x7fa092, 0xb09a78, 0x9288ad, 0x7c9fb0, 0xa98f80, 0x8a96a0,
     ];

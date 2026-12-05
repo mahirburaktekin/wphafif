@@ -15,6 +15,7 @@ mod receipts;
 mod schedule;
 mod settings;
 mod stealth;
+mod status;
 mod sticker_anim;
 mod store;
 mod ui;

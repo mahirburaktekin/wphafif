@@ -68,10 +68,12 @@ component RailButton inherits Rectangle {
 export component NavRail inherits Glass {
     // "all", "unread", "groups", "communities" or "archived"
     in-out property <string> filter;
-    // "chats", "assistant" or "settings"
+    // "chats", "status", "assistant" or "settings"
     in property <string> page;
     in property <int> unread-chats;
     in property <int> archived-chats;
+    // People with statuses not seen yet.
+    in property <int> status-unseen;
     callback filter-changed(string);
     callback open-page(string);
     width: 72px;
@@ -100,6 +102,14 @@ export component NavRail inherits Glass {
             }
         }
         Rectangle { height: 1px; background: Theme.line; }
+        RailButton {
+            label: "Durumlar";
+            // A ring with a small dot, like a story circle.
+            icon: "M 12 3.5 A 8.5 8.5 0 1 1 3.5 12 M 5 7.2 A 8.5 8.5 0 0 1 7.2 5 M 12 8.5 A 3.5 3.5 0 1 0 12 15.5 A 3.5 3.5 0 1 0 12 8.5";
+            count: root.status-unseen;
+            active: root.page == "status";
+            clicked => { root.open-page("status"); }
+        }
         RailButton {
             label: "Asistan";
             name: "Asistan ayarları aç";

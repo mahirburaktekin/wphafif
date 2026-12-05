@@ -1,6 +1,7 @@
 //! Sample data for `HAFIF_DEMO`, so the UI can be checked without an account.
 //! Modes: login, main, group, community, long, extras, empty, ai, ai-settings,
-//! voice, voice-live, forward, account, schedule, mention, info.
+//! voice, voice-live, forward, account, schedule, mention, info, status,
+//! status-view, status-new.
 
 use std::sync::Arc;
 
@@ -345,6 +346,20 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
     if mode == "mention" {
         app.set_draft("Maçtan sonra @".into());
         crate::mentions::on_draft(app, shared);
+    }
+    if mode.starts_with("status") {
+        crate::status::demo(app, shared, &[(DM, "Ayşe"), (FRIEND, "Lena"), ("905557778899@s.whatsapp.net", "Mert"), ("905554443322@s.whatsapp.net", "Can")]);
+        app.global::<crate::StatusState>().set_open(true);
+        match mode {
+            "status-view" => app.global::<crate::StatusState>().invoke_open_person(DM.into()),
+            "status-new" => {
+                let g = app.global::<crate::StatusState>();
+                g.invoke_start_compose();
+                g.set_text("Kahve molası ☕".into());
+                g.set_color(2);
+            }
+            _ => {}
+        }
     }
     if mode == "forward" {
         ui::msg_action(app, shared, "forward", "a3", "");
