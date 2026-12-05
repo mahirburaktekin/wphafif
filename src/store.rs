@@ -285,6 +285,9 @@ pub struct Chat {
     /// Incoming messages are translated as they arrive.
     #[serde(default)]
     pub auto_translate: bool,
+    /// Stealth mode for this chat only: no read receipts, no "typing…".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stealth: bool,
     #[serde(skip)]
     pub typing: Option<Typing>,
 }

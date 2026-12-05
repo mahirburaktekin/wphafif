@@ -2,7 +2,7 @@
 // with the unread count, and glass window buttons. Also invisible strips on
 // the window edges for resizing.
 
-import { Theme } from "theme.slint";
+import { Theme, Settings } from "theme.slint";
 
 component WindowButton inherits Rectangle {
     in property <string> icon;
@@ -87,6 +87,24 @@ export component TitleBar inherits Rectangle {
                     border-color: #ffffff26;
                     n := Text {
                         text: root.unread + " okunmamış";
+                        color: Theme.muted;
+                        font-size: 11px;
+                    }
+                }
+            }
+            if Settings.stealth-read || Settings.stealth-typing || Settings.stealth-online: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: g.preferred-width + 14px;
+                    height: 20px;
+                    border-radius: 10px;
+                    background: #ffffff1f;
+                    border-width: 1px;
+                    border-color: #ffffff26;
+                    accessible-role: text;
+                    accessible-label: "Gizli mod açık";
+                    g := Text {
+                        text: "gizli mod";
                         color: Theme.muted;
                         font-size: 11px;
                     }

@@ -44,6 +44,28 @@ component Swatch inherits Rectangle {
     }
 }
 
+component SwitchRow inherits VerticalLayout {
+    in property <string> label;
+    in property <string> hint;
+    in-out property <bool> checked;
+    spacing: 2px;
+    HorizontalLayout {
+        Text {
+            text: root.label;
+            color: Theme.text;
+            font-size: 14px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        Switch {
+            checked <=> root.checked;
+            toggled => { Settings.changed(); }
+            accessible-label: root.label;
+        }
+    }
+    if root.hint != "": Text { text: root.hint; color: Theme.faint; font-size: 11px; wrap: word-wrap; }
+}
+
 // A page of its own, opened from the rail.
 export component SettingsPage inherits Glass {
     callback close();
@@ -152,6 +174,29 @@ export component SettingsPage inherits Glass {
                             checked <=> Settings.notify-preview;
                             toggled => { Settings.changed(); }
                         }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.line; }
+                    Text { text: "Gizli mod"; color: Theme.text; font-size: 18px; font-weight: 700; }
+                    Text {
+                        text: "Yalnızca senin izlerini gizler: karşı tarafın tikleri ve \"yazıyor…\" bilgisi sana görünmeye devam eder. Gizli moddayken okuduğun mesajlar burada okundu sayılır; modu kapatınca geriye dönük okundu bilgisi gitmez. Tek bir sohbet için sohbet menüsünden açabilirsin.";
+                        color: Theme.faint;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                    SwitchRow {
+                        label: "Okundu bilgisi gönderme";
+                        hint: "Mesajları okuduğunda karşı tarafta mavi tik oluşmaz.";
+                        checked <=> Settings.stealth-read;
+                    }
+                    SwitchRow {
+                        label: "\"Yazıyor…\" bilgisi gönderme";
+                        checked <=> Settings.stealth-typing;
+                    }
+                    SwitchRow {
+                        label: "Çevrimiçi görünme";
+                        hint: "Başkalarının çevrimiçi ve yazıyor bilgisini de göremeyebilirsin; WhatsApp bunları yalnızca çevrimiçi görünenlere gönderir.";
+                        checked <=> Settings.stealth-online;
                     }
 
                     HorizontalLayout {
