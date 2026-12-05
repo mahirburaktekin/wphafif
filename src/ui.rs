@@ -1,208 +1,480 @@
 //! Glue between the shared chat data and the Slint window.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
+use chrono::{DateTime, Datelike, Local, TimeZone};
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
+use tokio::sync::mpsc::UnboundedSender;
 
-use crate::chatlist::{self, Filter, Row, RowKind};
-use crate::format::{self, SendState};
-use crate::state::Shared;
-use crate::store::{Chat, Data, GroupKind, Media, MediaKind};
-use crate::{AppWindow, ChatItem, ListFilter, MsgItem, MsgStatus};
+use crate::backend::{self, Cmd};
+use crate::store::{self, Chat, Data, Filter, Msg, Quote};
+use crate::{AppWindow, ChatItem, MsgItem, StickerItem};
 
-/// Chats put in the list at most; the rest are reachable through search.
-const MAX_LISTED_CHATS: usize = 600;
+/// Own text messages can be edited for this long, like in WhatsApp.
+const EDIT_WINDOW_SECS: i64 = 15 * 60;
+
+/// State shared by the UI thread and the WhatsApp thread.
+pub struct Shared {
+    pub data: Mutex<Data>,
+    /// Id of the chat open in the window, read by the backend for unread
+    /// counts and notifications.
+    pub current: Mutex<String>,
+    /// "çevrimiçi" / "son görülme …" by JID; never written to disk.
+    pub presence: Mutex<HashMap<String, String>>,
+    /// Whether incoming messages in the open chat count as read.
+    pub focused: AtomicBool,
+    pub dirty: AtomicBool,
+    /// Gemini settings, suggestions and assistant notes.
+    pub ai: crate::ai::Ai,
+    refresh_pending: AtomicBool,
+    tx: Mutex<Option<UnboundedSender<Cmd>>>,
+    ui: slint::Weak<AppWindow>,
+    cache_path: PathBuf,
+}
+
+impl Shared {
+    pub fn new(ui: slint::Weak<AppWindow>, cache_path: PathBuf) -> Arc<Self> {
+        Arc::new(Self {
+            data: Mutex::new(Data::load(&cache_path)),
+            current: Mutex::new(String::new()),
+            presence: Mutex::new(HashMap::new()),
+            focused: AtomicBool::new(true),
+            dirty: AtomicBool::new(false),
+            ai: crate::ai::Ai::load(cache_path.parent().unwrap_or(std::path::Path::new("."))),
+            refresh_pending: AtomicBool::new(false),
+            tx: Mutex::new(None),
+            ui,
+            cache_path,
+        })
+    }
+
+    pub fn connect(&self, tx: UnboundedSender<Cmd>) {
+        *self.tx.lock().unwrap() = Some(tx);
+    }
+
+    /// Hands an action to the WhatsApp side. Without a connection (demo and
+    /// tests) the action is applied to the local data only.
+    pub fn send(self: &Arc<Self>, cmd: Cmd) {
+        if let Some(tx) = self.tx.lock().unwrap().as_ref() {
+            let _ = tx.send(cmd);
+            return;
+        }
+        match cmd {
+            Cmd::Send { chat, text, reply_to } => {
+                let mut data = self.data.lock().unwrap();
+                let quote = reply_to.and_then(|rid| {
+                    let m = data.chats.get(&chat)?.msgs.iter().find(|m| m.id == rid)?;
+                    Some(Quote { id: m.id.clone(), sender: data.sender_name(m).into(), text: m.preview() })
+                });
+                let now = chrono::Utc::now();
+                data.add_msg(
+                    &chat,
+                    Msg {
+                        id: format!("demo-{}", now.timestamp_nanos_opt().unwrap_or_default()),
+                        from_me: true,
+                        sender: "Sen".into(),
+                        text,
+                        ts: now.timestamp(),
+                        ack: store::ACK_SENT,
+                        seen: true,
+                        quote,
+                        ..Default::default()
+                    },
+                );
+                drop(data);
+                self.changed();
+            }
+            Cmd::OpenMedia { .. } | Cmd::SendFile { .. } => self.toast("Bunun için bağlantı gerekiyor"),
+            Cmd::SendSticker { chat, id } => {
+                let dir = self.media_dir();
+                let new_id = format!("demo-st-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());
+                let from = dir.join(format!("{}.webp", backend::media_stem(&id)));
+                let has_thumb = std::fs::copy(&from, dir.join(format!("{}.webp", backend::media_stem(&new_id)))).is_ok();
+                let mut data = self.data.lock().unwrap();
+                data.add_msg(
+                    &chat,
+                    Msg {
+                        id: new_id,
+                        from_me: true,
+                        sender: "Sen".into(),
+                        text: "Çıkartma".into(),
+                        ts: chrono::Utc::now().timestamp(),
+                        ack: store::ACK_SENT,
+                        seen: true,
+                        media: "sticker".into(),
+                        has_thumb,
+                        ..Default::default()
+                    },
+                );
+                data.remember_sticker(&id);
+                drop(data);
+                self.changed();
+            }
+            Cmd::Poll { chat, question, options } => {
+                let mut data = self.data.lock().unwrap();
+                data.add_msg(
+                    &chat,
+                    Msg {
+                        id: format!("demo-poll-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()),
+                        from_me: true,
+                        sender: "Sen".into(),
+                        text: format!("📊 {question}\n{}", options.iter().map(|o| format!("○ {o}")).collect::<Vec<_>>().join("\n")),
+                        ts: chrono::Utc::now().timestamp(),
+                        ack: store::ACK_SENT,
+                        seen: true,
+                        media: "poll".into(),
+                        ..Default::default()
+                    },
+                );
+                drop(data);
+                self.changed();
+            }
+            c @ (Cmd::SendVoice { .. } | Cmd::PlayVoice { .. } | Cmd::Transcribe { .. } | Cmd::Translate { .. }) => {
+                crate::voice_ui::offline(self, c)
+            }
+            other => backend::apply_local(self, &other),
+        }
+    }
+
+    pub fn media_dir(&self) -> PathBuf {
+        self.cache_path.parent().map(|p| p.join("media")).unwrap_or_else(|| PathBuf::from("media"))
+    }
+
+    /// Marks the data as changed: schedules a save and one UI refresh.
+    /// Bursts (history sync) collapse into a single refresh.
+    pub fn changed(self: &Arc<Self>) {
+        self.dirty.store(true, Ordering::Relaxed);
+        if self.refresh_pending.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let s = self.clone();
+        let queued = slint::invoke_from_event_loop(move || {
+            s.refresh_pending.store(false, Ordering::Release);
+            if let Some(app) = s.ui.upgrade() {
+                refresh(&app, &s);
+            }
+        });
+        if queued.is_err() {
+            // No event loop (tests): the next direct refresh picks it up.
+            self.refresh_pending.store(false, Ordering::Release);
+        }
+    }
+
+    pub fn save_if_dirty(&self) {
+        if !self.dirty.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let data = self.data.lock().unwrap();
+        if let Err(e) = data.save(&self.cache_path) {
+            log::warn!("cache save failed: {e}");
+        }
+    }
+
+    pub fn ui_do(&self, f: impl FnOnce(AppWindow) + Send + 'static) {
+        let _ = self.ui.upgrade_in_event_loop(f);
+    }
+
+    pub fn toast(&self, text: &str) {
+        let text = text.to_string();
+        self.ui_do(move |app| show_toast(&app, &text));
+    }
+
+    pub fn set_login_status(&self, text: &str) {
+        let text = SharedString::from(text);
+        self.ui_do(move |app| app.set_login_status(text));
+    }
+
+    pub fn set_connection_status(&self, text: &str) {
+        let text = SharedString::from(text);
+        self.ui_do(move |app| app.set_connection_status(text));
+    }
+}
 
 #[derive(Default)]
 struct Models {
     chats: Rc<VecModel<ChatItem>>,
-    pinned: Rc<VecModel<ChatItem>>,
     messages: Rc<VecModel<MsgItem>>,
-    /// What is on screen, to skip rebuilding the messages when nothing changed.
-    shown: Option<ShownKey>,
+    /// (chat id, message count, last message id) of what is on screen.
+    shown: (String, usize, String),
     /// Unsent text per chat, kept while switching between chats.
     drafts: HashMap<String, SharedString>,
     toast_timer: Option<slint::Timer>,
-    /// Communities folded open in the chat list.
-    expanded: HashSet<String>,
-    /// Decoded profile pictures by chat id, with the picture id they show.
-    avatars: HashMap<String, (String, Option<Image>)>,
-    /// Chats whose oldest message on disk is already shown.
-    fully_loaded: HashSet<String>,
-    /// Decoded photos, previews and stickers by file path.
-    pictures: HashMap<String, Option<Image>>,
+    typing_timer: Option<slint::Timer>,
+    thumbs: HashMap<String, Image>,
+    stickers: Rc<VecModel<StickerItem>>,
+    sticker_ids: Vec<String>,
 }
-
-/// Messages read from disk each time the user reaches the top of a chat.
-const OLDER_PAGE: usize = 200;
 
 thread_local! {
     static MODELS: RefCell<Models> = RefCell::default();
+    /// Waveform bars per message, reused so an unchanged message compares
+    /// equal and the list is not rebuilt.
+    static WAVES: RefCell<HashMap<String, (Vec<u8>, ModelRc<f32>)>> = RefCell::default();
 }
 
-/// Connects the window's models and the callbacks that only touch local
-/// state. Sending goes through the backend and is wired in `main`.
-/// `on_open` hears about every chat the user opens.
-pub fn install(app: &AppWindow, shared: &Arc<Shared>, on_open: impl Fn(&str) + 'static) {
+fn wave_model(id: &str, waveform: &[u8]) -> ModelRc<f32> {
+    WAVES.with_borrow_mut(|w| {
+        if let Some((src, model)) = w.get(id)
+            && src == waveform
+        {
+            return model.clone();
+        }
+        let model = ModelRc::new(VecModel::from(crate::voice::bars(waveform)));
+        w.insert(id.to_string(), (waveform.to_vec(), model.clone()));
+        model
+    })
+}
+
+fn clear_compose(app: &AppWindow) {
+    if !app.get_editing_id().is_empty() {
+        app.set_draft("".into());
+    }
+    app.set_reply_id("".into());
+    app.set_reply_sender("".into());
+    app.set_reply_text("".into());
+    app.set_editing_id("".into());
+}
+
+pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     MODELS.with_borrow(|m| {
         app.set_chats(ModelRc::from(m.chats.clone()));
-        app.set_pinned(ModelRc::from(m.pinned.clone()));
         app.set_messages(ModelRc::from(m.messages.clone()));
+        app.set_stickers(ModelRc::from(m.stickers.clone()));
     });
+    crate::ai::install(app, shared);
 
-    {
-        let weak = app.as_weak();
-        on_notification_click(move |chat| {
-            let _ = weak.upgrade_in_event_loop(move |app| show_chat(&app, &chat));
-        });
-    }
     {
         let s = shared.clone();
         let weak = app.as_weak();
         app.on_open_chat(move |id| {
             let Some(app) = weak.upgrade() else { return };
-            open_chat(&app, &s, id.as_str());
-            on_open(id.as_str());
+            open_chat(&app, &s, &id);
         });
     }
     {
         let s = shared.clone();
         let weak = app.as_weak();
-        app.on_toggle_community(move |id| {
+        app.on_send_text(move |chat, text| {
             let Some(app) = weak.upgrade() else { return };
-            MODELS.with_borrow_mut(|m| {
-                if !m.expanded.remove(id.as_str()) {
-                    m.expanded.insert(id.to_string());
-                }
-            });
+            let text = text.trim().to_string();
+            if chat.is_empty() || text.is_empty() {
+                return;
+            }
+            let editing = app.get_editing_id().to_string();
+            let reply = app.get_reply_id().to_string();
+            if !editing.is_empty() {
+                s.send(Cmd::Edit { chat: chat.to_string(), id: editing, text });
+            } else {
+                s.send(Cmd::Send {
+                    chat: chat.to_string(),
+                    text,
+                    reply_to: (!reply.is_empty()).then_some(reply),
+                });
+            }
+            app.set_reply_id("".into());
+            app.set_reply_sender("".into());
+            app.set_reply_text("".into());
+            app.set_editing_id("".into());
+        });
+    }
+    {
+        let weak = app.as_weak();
+        app.on_cancel_compose(move || {
+            if let Some(app) = weak.upgrade() {
+                clear_compose(&app);
+            }
+        });
+    }
+    {
+        let s = shared.clone();
+        app.on_typed(move |chat| {
+            if !chat.is_empty() {
+                s.send(Cmd::Typing { chat: chat.to_string() });
+            }
+        });
+    }
+    {
+        let s = shared.clone();
+        let weak = app.as_weak();
+        app.on_msg_action(move |action, id, extra| {
+            let Some(app) = weak.upgrade() else { return };
+            msg_action(&app, &s, &action, &id, &extra);
+        });
+    }
+    {
+        let s = shared.clone();
+        let weak = app.as_weak();
+        app.on_chat_action(move |action, id| {
+            let Some(app) = weak.upgrade() else { return };
+            chat_action(&app, &s, &action, &id);
+        });
+    }
+    for_each_refresh_trigger(app, shared);
+    install_window_controls(app);
+    install_compose_extras(app, shared);
+    crate::voice_ui::install(app, shared);
+
+    // "typing…" fades out by itself after a few seconds.
+    let s = shared.clone();
+    let weak = app.as_weak();
+    let timer = slint::Timer::default();
+    timer.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(2), move || {
+        let now = chrono::Utc::now().timestamp();
+        let mut expired = false;
+        for c in s.data.lock().unwrap().chats.values_mut() {
+            if c.typing.as_ref().is_some_and(|t| t.until <= now) {
+                c.typing = None;
+                expired = true;
+            }
+        }
+        if expired && let Some(app) = weak.upgrade() {
             refresh(&app, &s);
-        });
-    }
-    {
-        let s = shared.clone();
-        let weak = app.as_weak();
-        app.on_filter_changed(move || {
-            if let Some(app) = weak.upgrade() {
-                refresh(&app, &s);
-            }
-        });
-    }
-    {
-        let weak = app.as_weak();
-        app.on_copy_text(move |text| {
-            let Some(app) = weak.upgrade() else { return };
-            let ok = arboard::Clipboard::new().and_then(|mut c| c.set_text(text.to_string())).is_ok();
-            show_toast(&app, if ok { "Kopyalandı" } else { "Kopyalanamadı" });
-        });
-    }
-    {
-        let s = shared.clone();
-        let weak = app.as_weak();
-        app.on_load_older(move || {
-            if let Some(app) = weak.upgrade() {
-                load_older(&app, &s);
-            }
-        });
-    }
-    {
-        let s = shared.clone();
-        let weak = app.as_weak();
-        app.on_search_changed(move |_| {
-            if let Some(app) = weak.upgrade() {
-                refresh(&app, &s);
-            }
-        });
-    }
+        }
+    });
+    MODELS.with_borrow_mut(|m| m.typing_timer = Some(timer));
 }
 
-/// Asks which files to send to the open chat. A single file takes the
-/// typed text as its caption.
-pub fn pick_files(app: &AppWindow) -> Vec<(String, std::path::PathBuf, String)> {
-    let chat = app.get_current_chat_id().to_string();
-    if chat.is_empty() || app.get_current_read_only() {
-        return Vec::new();
-    }
-    let Some(files) = rfd::FileDialog::new().set_title("Gönderilecek dosyaları seç").pick_files() else {
-        return Vec::new();
-    };
-    let caption = if files.len() == 1 {
-        let draft = app.get_draft().trim().to_string();
-        app.set_draft("".into());
-        draft
-    } else {
-        String::new()
-    };
-    files.into_iter().map(|path| (chat.clone(), path, caption.clone())).collect()
-}
-
-/// Opens a file with the program the system uses for it.
-pub fn open_file(path: &std::path::Path) {
-    #[cfg(target_os = "macos")]
-    let result = std::process::Command::new("open").arg(path).spawn();
-    #[cfg(target_os = "windows")]
-    let result = std::process::Command::new("explorer").arg(path).spawn();
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let result = std::process::Command::new("xdg-open").arg(path).spawn();
-    if let Err(e) = result {
-        log::warn!("opening {} failed: {e}", path.display());
-    }
-}
-
-/// Adds a page of older messages from disk above the open chat's first one.
-fn load_older(app: &AppWindow, s: &Arc<Shared>) {
-    let chat = s.current.lock().unwrap().clone();
-    if chat.is_empty() || MODELS.with_borrow(|m| m.fully_loaded.contains(&chat)) {
-        return;
-    }
-    let first = s.data.lock().unwrap().chats.get(&chat).and_then(|c| c.msgs.first().map(|m| m.ts));
-    let Some(first) = first else { return };
-    // Messages sharing the first one's second are read again and skipped.
-    let older = s.older_msgs(&chat, first + 1, OLDER_PAGE);
-    let added = {
-        let mut data = s.data.lock().unwrap();
-        let Some(c) = data.chats.get_mut(&chat) else { return };
-        let known: HashSet<&str> = c.msgs.iter().map(|m| m.id.as_str()).collect();
-        let fresh: Vec<_> = older.into_iter().filter(|m| !known.contains(m.id.as_str())).collect();
-        let n = fresh.len();
-        c.msgs.splice(0..0, fresh);
-        n
-    };
-    if added == 0 {
-        MODELS.with_borrow_mut(|m| m.fully_loaded.insert(chat));
-        return;
-    }
-    let offset = app.invoke_bottom_offset();
-    refresh(app, s);
-    app.invoke_keep_bottom_offset(offset);
-}
-
-/// Brings the window forward with `chat` open, as after a notification click.
-fn show_chat(app: &AppWindow, chat: &str) {
-    use slint::winit_030::WinitWindowAccessor;
-    app.set_show_settings(false);
-    app.set_search("".into());
-    app.set_current_chat_id(chat.into());
-    app.invoke_open_chat(chat.into());
-    let _ = app.show();
-    app.window().with_winit_window(|w| {
-        w.set_minimized(false);
-        w.focus_window();
+/// Attach menu, sticker picker and poll composer.
+fn install_compose_extras(app: &AppWindow, shared: &Arc<Shared>) {
+    let s = shared.clone();
+    let weak = app.as_weak();
+    app.on_attach(move |kind| {
+        let Some(app) = weak.upgrade() else { return };
+        let chat = app.get_current_chat_id().to_string();
+        if chat.is_empty() {
+            return;
+        }
+        if let Some(path) = pick_file(&kind) {
+            s.send(Cmd::SendFile { chat, path, kind: kind.to_string() });
+        }
+    });
+    let s = shared.clone();
+    let weak = app.as_weak();
+    app.on_send_sticker(move |id| {
+        let Some(app) = weak.upgrade() else { return };
+        let chat = app.get_current_chat_id().to_string();
+        if !chat.is_empty() {
+            s.send(Cmd::SendSticker { chat, id: id.to_string() });
+            app.invoke_scroll_to_bottom();
+        }
+    });
+    let s = shared.clone();
+    let weak = app.as_weak();
+    app.on_send_poll(move |q, a, b, c, d| {
+        let Some(app) = weak.upgrade() else { return };
+        let chat = app.get_current_chat_id().to_string();
+        let options: Vec<String> =
+            [a, b, c, d].iter().map(|o| o.trim().to_string()).filter(|o| !o.is_empty()).collect();
+        if chat.is_empty() || q.trim().is_empty() || options.len() < 2 {
+            return;
+        }
+        s.send(Cmd::Poll { chat, question: q.trim().to_string(), options });
     });
 }
 
-fn open_chat(app: &AppWindow, s: &Arc<Shared>, id: &str) {
+/// Opens the system file dialog for the attach menu entry.
+#[cfg(windows)]
+fn pick_file(kind: &str) -> Option<PathBuf> {
+    let dialog = rfd::FileDialog::new();
+    let dialog = match kind {
+        "media" => dialog.add_filter("Fotoğraf ve video", &["jpg", "jpeg", "png", "gif", "webp", "mp4", "mov", "m4v", "3gp", "webm"]),
+        "audio" => dialog.add_filter("Ses", &["mp3", "ogg", "opus", "m4a", "aac", "wav"]),
+        "sticker-file" => dialog.add_filter("Resim", &["png", "jpg", "jpeg", "webp", "gif"]),
+        _ => dialog,
+    };
+    dialog.pick_file()
+}
+
+#[cfg(not(windows))]
+fn pick_file(_kind: &str) -> Option<PathBuf> {
+    // The cloud and Linux builds have no file dialog; HAFIF_PICK lets tests
+    // and demos choose a file.
+    std::env::var_os("HAFIF_PICK").map(PathBuf::from)
+}
+
+/// Buttons and drag handling of the custom title bar.
+fn install_window_controls(app: &AppWindow) {
+    use slint::winit_030::WinitWindowAccessor;
+    use slint::winit_030::winit::window::ResizeDirection;
+
+    let weak = app.as_weak();
+    app.on_drag_window(move || {
+        if let Some(app) = weak.upgrade() {
+            app.window().with_winit_window(|w| {
+                let _ = w.drag_window();
+            });
+        }
+    });
+    let weak = app.as_weak();
+    app.on_resize_window(move |edge| {
+        let dir = match edge.as_str() {
+            "n" => ResizeDirection::North,
+            "s" => ResizeDirection::South,
+            "e" => ResizeDirection::East,
+            "w" => ResizeDirection::West,
+            "ne" => ResizeDirection::NorthEast,
+            "nw" => ResizeDirection::NorthWest,
+            "se" => ResizeDirection::SouthEast,
+            _ => ResizeDirection::SouthWest,
+        };
+        if let Some(app) = weak.upgrade() {
+            app.window().with_winit_window(|w| {
+                let _ = w.drag_resize_window(dir);
+            });
+        }
+    });
+    let weak = app.as_weak();
+    app.on_toggle_maximize(move || {
+        if let Some(app) = weak.upgrade() {
+            let max = !app.window().is_maximized();
+            app.window().set_maximized(max);
+            app.set_is_maximized(max);
+        }
+    });
+    let weak = app.as_weak();
+    app.on_minimize(move || {
+        if let Some(app) = weak.upgrade() {
+            app.window().set_minimized(true);
+        }
+    });
+    app.on_close_window(|| {
+        let _ = slint::quit_event_loop();
+    });
+}
+
+fn for_each_refresh_trigger(app: &AppWindow, shared: &Arc<Shared>) {
+    let s = shared.clone();
+    let weak = app.as_weak();
+    app.on_search_changed(move |_| {
+        if let Some(app) = weak.upgrade() {
+            refresh(&app, &s);
+        }
+    });
+    let s = shared.clone();
+    let weak = app.as_weak();
+    app.on_filter_changed(move |_| {
+        if let Some(app) = weak.upgrade() {
+            refresh(&app, &s);
+        }
+    });
+}
+
+pub fn open_chat(app: &AppWindow, s: &Arc<Shared>, id: &str) {
     *s.current.lock().unwrap() = id.to_string();
+    app.set_current_chat_id(id.into());
     MODELS.with_borrow_mut(|m| {
-        // Messages may have been trimmed from memory since: look again.
-        m.fully_loaded.remove(id);
         // The chat whose messages are on screen owns the draft.
-        let previous = m.shown.as_ref().map(|k| k.chat.clone()).unwrap_or_default();
+        let previous = m.shown.0.clone();
         if previous != id {
+            if !app.get_editing_id().is_empty() {
+                app.set_draft("".into());
+            }
             let draft = app.get_draft();
             if draft.is_empty() {
                 m.drafts.remove(&previous);
@@ -210,101 +482,177 @@ fn open_chat(app: &AppWindow, s: &Arc<Shared>, id: &str) {
                 m.drafts.insert(previous, draft);
             }
             app.set_draft(m.drafts.remove(id).unwrap_or_default());
+            app.set_reply_id("".into());
+            app.set_reply_sender("".into());
+            app.set_reply_text("".into());
+            app.set_editing_id("".into());
         }
     });
-    let had_unread =
-        s.data.lock().unwrap().chats.get_mut(id).is_some_and(|chat| std::mem::take(&mut chat.unread) > 0);
-    if had_unread {
-        s.mark_dirty();
+    let unread = s.data.lock().unwrap().mark_read(id);
+    s.dirty.store(true, Ordering::Relaxed);
+    if !unread.is_empty() {
+        s.send(Cmd::Read { chat: id.to_string(), items: unread });
     }
+    s.send(Cmd::Opened { chat: id.to_string() });
     refresh(app, s);
     app.invoke_focus_input();
 }
 
+pub fn msg_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str, extra: &str) {
+    let chat = app.get_current_chat_id().to_string();
+    if chat.is_empty() {
+        return;
+    }
+    let (chat, id) = (chat, id.to_string());
+    match action {
+        "reply" | "edit" | "copy" => {
+            let data = s.data.lock().unwrap();
+            let Some(m) = data.chats.get(&chat).and_then(|c| c.msgs.iter().find(|m| m.id == id)) else { return };
+            let (sender, preview, text) = (data.sender_name(m).to_string(), m.preview(), m.text.clone());
+            drop(data);
+            match action {
+                "reply" => {
+                    if !app.get_editing_id().is_empty() {
+                        app.set_draft("".into());
+                    }
+                    app.set_editing_id("".into());
+                    app.set_reply_id(id.into());
+                    app.set_reply_sender(sender.into());
+                    app.set_reply_text(preview.into());
+                }
+                "edit" => {
+                    app.set_reply_id("".into());
+                    app.set_reply_sender("".into());
+                    app.set_editing_id(id.into());
+                    app.set_reply_text(preview.into());
+                    app.set_draft(text.into());
+                }
+                _ => {
+                    let ok = arboard::Clipboard::new().and_then(|mut c| c.set_text(text)).is_ok();
+                    show_toast(app, if ok { "Kopyalandı" } else { "Kopyalanamadı" });
+                    return;
+                }
+            }
+            app.invoke_focus_input();
+        }
+        "revoke" => s.send(Cmd::Revoke { chat, id }),
+        "delete-me" => {
+            if app.get_reply_id() == id.as_str() || app.get_editing_id() == id.as_str() {
+                clear_compose(app);
+            }
+            s.send(Cmd::DeleteForMe { chat, id });
+        }
+        "pin" => s.send(Cmd::PinMsg { chat, id, pin: true }),
+        "unpin" => s.send(Cmd::PinMsg { chat, id, pin: false }),
+        "react" => s.send(Cmd::React { chat, id, emoji: extra.to_string() }),
+        "open" => {
+            show_toast(app, "Açılıyor…");
+            s.send(Cmd::OpenMedia { chat, id });
+        }
+        "play" => crate::voice_ui::toggle(app, s, &id),
+        "transcribe" => {
+            if !crate::transcribe::ready(&s.media_dir().parent().unwrap_or(std::path::Path::new("."))) {
+                show_toast(app, "İlk seferde konuşma modeli indirilecek (~190 MB)");
+            }
+            s.send(Cmd::Transcribe { chat, id });
+        }
+        "translate" => s.send(Cmd::Translate { chat, id }),
+        _ => log::warn!("unknown message action {action}"),
+    }
+}
+
+pub fn chat_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str) {
+    let chat = id.to_string();
+    match action {
+        "pin" => s.send(Cmd::PinChat { chat, pin: true }),
+        "unpin" => s.send(Cmd::PinChat { chat, pin: false }),
+        "mute" => s.send(Cmd::Mute { chat, mute: true }),
+        "unmute" => s.send(Cmd::Mute { chat, mute: false }),
+        "archive" => s.send(Cmd::Archive { chat, archive: true }),
+        "unarchive" => s.send(Cmd::Archive { chat, archive: false }),
+        "unread" => s.send(Cmd::MarkUnread { chat }),
+        "translate-on" => {
+            s.send(Cmd::AutoTranslate { chat: chat.clone(), on: true });
+            // Also translate what is already on screen.
+            let recent = s.data.lock().unwrap().untranslated(&chat, 20);
+            for id in recent {
+                s.send(Cmd::Translate { chat: chat.clone(), id });
+            }
+            show_toast(app, "Otomatik çeviri açık");
+        }
+        "translate-off" => {
+            s.send(Cmd::AutoTranslate { chat, on: false });
+            show_toast(app, "Otomatik çeviri kapalı");
+        }
+        "read" => {
+            let items = s.data.lock().unwrap().mark_read(&chat);
+            s.send(Cmd::Read { chat, items });
+            s.changed();
+        }
+        "delete" => {
+            if app.get_current_chat_id() == id {
+                app.set_current_chat_id("".into());
+                *s.current.lock().unwrap() = String::new();
+                clear_compose(app);
+            }
+            s.send(Cmd::DeleteChat { chat });
+        }
+        _ => log::warn!("unknown chat action {action}"),
+    }
+    refresh(app, s);
+}
+
 /// Rebuilds the chat list and, when the open chat changed, its messages.
 pub fn refresh(app: &AppWindow, s: &Shared) {
-    let mut data = s.data.lock().unwrap();
-    let query = format::fold(&app.get_search());
-    let mut current = app.get_current_chat_id();
-    // A number learned for a LID: its chat joins the one under the number.
-    let merged = data.merge_lid_chats();
-    for (old, new) in &merged {
-        if current.as_str() == old {
-            current = new.as_str().into();
-            app.set_current_chat_id(current.clone());
-            new.clone_into(&mut s.current.lock().unwrap());
-        }
-    }
-    if !merged.is_empty() {
-        s.mark_dirty();
-    }
-    let data = data;
-    let today = format::today();
-
     let now = chrono::Utc::now().timestamp();
-    let filter = match app.get_list_filter() {
-        ListFilter::All => Filter::All,
-        ListFilter::Unread => Filter::Unread,
-        ListFilter::Groups => Filter::Groups,
-        ListFilter::Archived => Filter::Archived,
-    };
-    let (items, pinned): (Vec<ChatItem>, Vec<ChatItem>) = MODELS.with_borrow_mut(|m| {
-        let rows = chatlist::build(&data, &query, filter, &m.expanded, now);
-        let items = rows
-            .iter()
-            .take(MAX_LISTED_CHATS)
-            .map(|r| row_item(&data, r, today, s, &mut m.avatars))
-            .collect();
-        let pinned = chatlist::pinned(&data)
-            .into_iter()
-            .take(6)
-            .map(|c| row_item(&data, &Row::single(c, now), today, s, &mut m.avatars))
-            .collect();
-        (items, pinned)
-    });
-    let listed = data.chats.values().filter(|c| c.visible());
-    let (mut unread_chats, mut archived_chats) = (0, 0);
-    for c in listed {
-        if c.archived {
-            archived_chats += 1;
-        } else if c.unread > 0 && !c.muted(now) {
-            unread_chats += 1;
-        }
-    }
-    app.set_unread_chats(unread_chats);
-    app.set_archived_chats(archived_chats);
-    // Like WhatsApp, muted chats do not count towards the window title.
-    let total_unread: u32 = data.chats.values().filter(|c| !c.muted(now)).map(|c| c.unread).sum();
-    app.set_total_unread(total_unread.min(i32::MAX as u32) as i32);
+    let data = s.data.lock().unwrap();
+    let presence = s.presence.lock().unwrap();
+    let current = app.get_current_chat_id().to_string();
+    let filter = Filter::parse(&app.get_filter());
+    let media_dir = s.media_dir();
 
-    let open = data.chats.get(current.as_str());
+    let items: Vec<ChatItem> = data
+        .visible_chats(filter, &app.get_search())
+        .into_iter()
+        .take(600)
+        .map(|c| {
+            let mut item = chat_item(&data, c, now);
+            set_photo(&mut item, &data, &media_dir);
+            item
+        })
+        .collect();
+    app.set_total_unread(data.total_unread(now).min(i32::MAX as u32) as i32);
+
+    let open = data.chats.get(&current);
     // Read before the message list changes: were we following the newest?
     let was_at_bottom = app.invoke_at_bottom();
     let scroll = MODELS.with_borrow_mut(|m| {
         if !same_items(&m.chats, &items) {
             m.chats.set_vec(items);
         }
-        if !same_items(&m.pinned, &pinned) {
-            m.pinned.set_vec(pinned);
-        }
         let Some(chat) = open else {
-            m.messages.set_vec(Vec::new());
-            m.shown = None;
+            if m.messages.row_count() > 0 {
+                m.messages.set_vec(Vec::new());
+            }
+            m.shown = Default::default();
             return false;
         };
-        let key = shown_key(chat);
-        if m.shown.as_ref() == Some(&key) {
+        let key = (
+            chat.id.clone(),
+            chat.msgs.len(),
+            chat.msgs.last().map(|x| x.id.clone()).unwrap_or_default(),
+        );
+        let msgs = message_items(&data, chat, now, |id| thumb_for(&mut m.thumbs, &media_dir, id));
+        if !same_items(&m.messages, &msgs) {
+            m.messages.set_vec(msgs);
+        }
+        if m.shown == key {
             return false;
         }
-        let previous = m.shown.replace(key);
-        let switched = previous.as_ref().is_none_or(|p| p.chat != chat.id);
-        // Only a new last message counts: older ones loaded above do not.
-        let grew = previous.is_some_and(|p| {
-            let last_id = chat.msgs.last().map(|x| x.id.as_str()).unwrap_or_default();
-            last_id != p.last_id
-        });
+        let switched = m.shown.0 != key.0;
+        let grew = !switched && key.1 >= m.shown.1;
         let own_last = chat.msgs.last().is_some_and(|x| x.from_me);
-        m.messages.set_vec(message_items(&data, chat, today, &mut m.pictures));
+        m.shown = key;
         if switched || own_last || was_at_bottom {
             true
         } else {
@@ -317,24 +665,58 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
         }
     });
 
-    if let Some(chat) = open {
-        let item = MODELS.with_borrow_mut(|m| {
-            let row = Row::single(chat, now);
-            row_item(&data, &row, today, s, &mut m.avatars)
+    if MODELS.with_borrow(|m| m.sticker_ids != data.stickers) {
+        let items: Vec<StickerItem> = data
+            .stickers
+            .iter()
+            .filter_map(|id| {
+                let img = MODELS.with_borrow_mut(|m| thumb_for(&mut m.thumbs, &media_dir, id))?;
+                Some(StickerItem { id: id.clone().into(), image: img })
+            })
+            .collect();
+        MODELS.with_borrow_mut(|m| {
+            m.stickers.set_vec(items);
+            m.sticker_ids = data.stickers.clone();
         });
-        app.set_current_chat(item);
-        app.set_current_subtitle(subtitle(&data, chat).into());
-        app.set_current_read_only(chat.read_only);
-        app.set_current_pinned(chat.pinned > 0);
-        app.set_current_muted(chat.muted(now));
-        app.set_current_archived(chat.archived);
     }
+
+    match open {
+        Some(chat) => {
+            let mut item = chat_item(&data, chat, now);
+            set_photo(&mut item, &data, &media_dir);
+            app.set_current_chat(item);
+            let (sub, live) = subtitle(&data, chat, presence.get(&chat.id).map(String::as_str), now);
+            app.set_current_subtitle(sub.into());
+            app.set_current_subtitle_live(live);
+            let pinned: Vec<&Msg> = chat.msgs.iter().filter(|m| m.pinned && !m.deleted).collect();
+            app.set_pinned_count(pinned.len() as i32);
+            app.set_pinned_text(
+                pinned
+                    .last()
+                    .map(|m| {
+                        if chat.is_group() {
+                            format!("{}: {}", data.sender_name(m), m.preview())
+                        } else {
+                            m.preview()
+                        }
+                    })
+                    .unwrap_or_default()
+                    .into(),
+            );
+        }
+        None => {
+            app.set_pinned_text("".into());
+            app.set_pinned_count(0);
+        }
+    }
+    drop(presence);
     drop(data);
+    crate::ai::sync_ui(app, s);
 
     if scroll {
         // Let the layout pick up the new content height first.
         let weak = app.as_weak();
-        slint::Timer::single_shot(Duration::from_millis(16), move || {
+        slint::Timer::single_shot(std::time::Duration::from_millis(16), move || {
             if let Some(app) = weak.upgrade() {
                 app.invoke_scroll_to_bottom();
             }
@@ -342,248 +724,259 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
     }
 }
 
-/// Changes whenever anything visible about the open chat's messages does.
-/// Count and last id catch new messages; the pending and failed counts catch
-/// a send finishing or failing, which keeps both the same.
-#[derive(PartialEq)]
-struct ShownKey {
-    chat: String,
-    len: usize,
-    last_id: String,
-    pending: usize,
-    failed: usize,
-    /// Changes when a download starts, ends or fails.
-    media: usize,
+fn thumb_for(cache: &mut HashMap<String, Image>, dir: &std::path::Path, id: &str) -> Option<Image> {
+    if let Some(img) = cache.get(id) {
+        return Some(img.clone());
+    }
+    let stem = backend::media_stem(id);
+    let img = ["jpg", "webp"]
+        .iter()
+        .map(|ext| dir.join(format!("{stem}.{ext}")))
+        .filter(|p| p.exists())
+        .find_map(|p| Image::load_from_path(&p).ok())?;
+    cache.insert(id.to_string(), img.clone());
+    Some(img)
 }
 
-fn shown_key(chat: &Chat) -> ShownKey {
-    ShownKey {
-        chat: chat.id.clone(),
-        len: chat.msgs.len(),
-        last_id: chat.msgs.last().map(|x| x.id.clone()).unwrap_or_default(),
-        pending: chat.msgs.iter().filter(|m| m.pending()).count(),
-        failed: chat.msgs.iter().filter(|m| m.failed).count(),
-        media: chat
-            .msgs
-            .iter()
-            .filter_map(|m| m.media.as_ref())
-            .map(|m| m.loading as usize + 2 * m.file.is_some() as usize + 4 * m.broken as usize)
-            .sum(),
+/// Fills in the profile picture the WhatsApp side saved for this chat.
+fn set_photo(item: &mut ChatItem, data: &Data, media_dir: &std::path::Path) {
+    let Some(pic) = data.avatars.get(item.id.as_str()).filter(|p| !p.is_empty()) else { return };
+    let key = format!("avatar:{}:{pic}", item.id);
+    let img = MODELS.with_borrow_mut(|m| {
+        if let Some(img) = m.thumbs.get(&key) {
+            return Some(img.clone());
+        }
+        let path = avatar_path(media_dir, &item.id);
+        let img = Image::load_from_path(&path).ok()?;
+        m.thumbs.insert(key, img.clone());
+        Some(img)
+    });
+    if let Some(img) = img {
+        item.photo = img;
+        item.has_photo = true;
     }
 }
 
-fn same_items(model: &VecModel<ChatItem>, items: &[ChatItem]) -> bool {
+pub fn avatar_path(media_dir: &std::path::Path, chat: &str) -> PathBuf {
+    media_dir.join("avatars").join(format!("{}.jpg", backend::media_stem(chat)))
+}
+
+fn same_items<T: Clone + PartialEq + 'static>(model: &VecModel<T>, items: &[T]) -> bool {
     model.row_count() == items.len() && model.iter().zip(items).all(|(a, b)| &a == b)
 }
 
-/// One line of the chat list.
-fn row_item(
-    data: &Data,
-    row: &Row,
-    today: chrono::NaiveDate,
-    s: &Shared,
-    avatars: &mut HashMap<String, (String, Option<Image>)>,
-) -> ChatItem {
-    let c = row.chat;
-    let name = match row.kind {
-        RowKind::Community => {
-            data.community_name(row.latest.unwrap_or(c)).unwrap_or_else(|| c.display_name())
-        }
-        _ => c.display_name(),
-    };
-    let preview = match (row.kind, row.latest) {
-        (RowKind::Community, Some(latest)) if !row.expanded => {
-            format!("{}: {}", latest.display_name(), format::preview(latest, data))
-        }
-        (RowKind::Community, _) => format!("{} grup", row.members),
-        _ => format::preview(c, data),
-    };
-    let time = (row.last_ts > 0)
-        .then(|| format::local(row.last_ts))
-        .flatten()
-        .map(|dt| format::short_time(dt, today))
+fn initial(name: &str) -> String {
+    name.trim_start_matches('+')
+        .chars()
+        .next()
+        .map(|ch| ch.to_uppercase().to_string())
+        .unwrap_or_default()
+}
+
+fn ack_level(m: &Msg) -> i32 {
+    if !m.from_me || m.failed || m.pending() || m.deleted {
+        0
+    } else {
+        m.ack.max(store::ACK_SENT) as i32
+    }
+}
+
+pub fn chat_item(data: &Data, c: &Chat, now: i64) -> ChatItem {
+    let name = c.display_name();
+    let last = c.msgs.last();
+    let preview = last
+        .map(|m| {
+            let line = m.preview();
+            if c.is_group() && !m.from_me && !m.deleted {
+                format!("{}: {line}", data.sender_name(m))
+            } else {
+                line
+            }
+        })
         .unwrap_or_default();
-    let avatar = avatar(s, c, avatars);
     ChatItem {
-        id: c.id.as_str().into(),
-        initial: format::initial(&name).into(),
-        preview: preview.into(),
+        id: c.id.clone().into(),
+        initial: initial(&name).into(),
         name: name.into(),
-        time: time.into(),
-        unread: row.unread.min(i32::MAX as u32) as i32,
+        preview: preview.into(),
+        time: if c.last_ts > 0 { short_time(c.last_ts) } else { String::new() }.into(),
+        unread: c.unread.min(i32::MAX as u32) as i32,
         tint: tint(&c.id),
-        has_avatar: avatar.is_some(),
-        avatar: avatar.unwrap_or_default(),
-        kind: match row.kind {
-            RowKind::Chat => crate::RowKind::Chat,
-            RowKind::Community => crate::RowKind::Community,
-            RowKind::Member => crate::RowKind::Member,
-        },
-        expanded: row.expanded,
-        muted: row.muted,
-        pinned: c.pinned > 0,
+        pinned: c.pinned,
+        muted: c.is_muted(now),
         archived: c.archived,
-        phone: c.phone().unwrap_or_default().into(),
+        group: c.is_group(),
+        community: data.community_name(c).unwrap_or_default().into(),
+        typing: c.typing_now(now).is_some(),
+        last_ack: last.map(ack_level).unwrap_or(0),
+        auto_translate: c.auto_translate,
+        ..Default::default()
     }
 }
 
-/// The chat's profile picture from disk, decoded once per picture id.
-fn avatar(s: &Shared, c: &Chat, cache: &mut HashMap<String, (String, Option<Image>)>) -> Option<Image> {
-    let pic_id = c.pic_id.as_deref()?;
-    if let Some((_, image)) = cache.get(&c.id).filter(|(id, _)| id == pic_id) {
-        return image.clone();
+/// Header line under the chat name, and whether it is "live" (typing or
+/// online, shown in green).
+pub fn subtitle(data: &Data, c: &Chat, presence: Option<&str>, now: i64) -> (String, bool) {
+    if let Some(who) = c.typing_now(now) {
+        return if c.is_group() && !who.is_empty() {
+            (format!("{who} yazıyor…"), true)
+        } else {
+            ("yazıyor…".into(), true)
+        };
     }
-    let image = Image::load_from_path(&s.pic_path(&c.id)).ok();
-    cache.insert(c.id.clone(), (pic_id.to_string(), image.clone()));
-    image
+    if c.is_group() {
+        return match data.community_name(c) {
+            Some(n) if c.announcement => (format!("{n} · Duyurular"), false),
+            Some(n) => (format!("{n} topluluğu"), false),
+            None => ("Grup".into(), false),
+        };
+    }
+    match presence.filter(|p| !p.is_empty()) {
+        Some(p) => (p.to_string(), p == "çevrimiçi"),
+        None if c.id.ends_with("@s.whatsapp.net") => {
+            (format!("+{}", c.id.split('@').next().unwrap_or("")), false)
+        }
+        None => (String::new(), false),
+    }
 }
 
-/// Line under the chat title.
-fn subtitle(data: &Data, c: &Chat) -> String {
-    match (c.kind, data.community_name(c)) {
-        (GroupKind::Announcement, Some(community)) => format!("{community} topluluğunun duyuruları"),
-        (_, Some(community)) => format!("{community} topluluğunda grup"),
-        _ => format::subtitle(c),
-    }
-}
-
-fn message_items(
+pub fn message_items(
     data: &Data,
     c: &Chat,
-    today: chrono::NaiveDate,
-    pictures: &mut HashMap<String, Option<Image>>,
+    now: i64,
+    mut thumb: impl FnMut(&str) -> Option<Image>,
 ) -> Vec<MsgItem> {
     let group = c.is_group();
     let mut out = Vec::with_capacity(c.msgs.len());
     let mut prev_day = None;
     let mut prev_sender: Option<&str> = None;
     for m in &c.msgs {
-        let dt = format::local(m.ts);
+        let dt = local(m.ts);
         let day = dt.map(|d| d.date_naive());
         let day_label = if day != prev_day {
             prev_sender = None;
-            day.map(|d| format::day_label(d, today)).unwrap_or_default()
+            dt.map(day_label).unwrap_or_default()
         } else {
             String::new()
         };
         prev_day = day;
-        let sender = data.sender_label(m);
+        let sender = data.sender_name(m);
         let show_sender = group && !m.from_me && prev_sender != Some(sender);
         prev_sender = Some(sender);
-        let media = media_fields(m.media.as_ref(), pictures);
+        let image = if m.has_thumb && !m.deleted { thumb(&m.id) } else { None };
+        let quote = m.quote.as_ref().filter(|_| !m.deleted);
         out.push(MsgItem {
-            media: media.kind,
-            media_state: media.state,
-            has_picture: media.picture.is_some(),
-            picture: media.picture.unwrap_or_default(),
-            ratio: media.ratio,
-            file_label: media.label.into(),
-            file_info: media.info.into(),
-            sound: media.sound,
-            id: m.id.as_str().into(),
-            text: m.text.as_str().into(),
+            id: m.id.clone().into(),
+            text: m.text.clone().into(),
             time: dt.map(|d| d.format("%H:%M").to_string()).unwrap_or_default().into(),
             mine: m.from_me,
             sender: sender.into(),
             show_sender,
             day_label: day_label.into(),
-            stamp: dt.map(|d| d.format("%d.%m.%Y %H:%M").to_string()).unwrap_or_default().into(),
-            status: match format::send_state(m) {
-                SendState::Sent => MsgStatus::Sent,
-                SendState::Pending => MsgStatus::Pending,
-                SendState::Failed => MsgStatus::Failed,
-            },
+            status: status_name(m).into(),
+            deleted: m.deleted,
+            edited: m.edited,
+            pinned: m.pinned,
+            reactions: m.reaction_summary().into(),
+            has_quote: quote.is_some(),
+            quote_sender: quote.map(|q| q.sender.clone()).unwrap_or_default().into(),
+            quote_text: quote.map(|q| q.text.clone()).unwrap_or_default().into(),
+            media: m.media.clone().into(),
+            has_thumb: image.is_some(),
+            thumb: image.unwrap_or_default(),
+            can_edit: can_edit(m, now),
+            voice: m.voice && !m.deleted,
+            duration: crate::voice::clock(m.seconds).into(),
+            wave: if m.voice { wave_model(&m.id, &m.waveform) } else { ModelRc::default() },
+            transcript: m.transcript.clone().into(),
+            translation: m.translation.clone().into(),
+            translation_label: crate::translate::label(&m.translated_from).into(),
+            busy: m.busy.clone().into(),
         });
     }
     out
 }
 
-/// How a message's media is shown.
-struct MediaFields {
-    kind: crate::MediaKind,
-    state: crate::MediaState,
-    picture: Option<Image>,
-    ratio: f32,
-    label: String,
-    info: String,
-    sound: bool,
+pub fn status_name(m: &Msg) -> &'static str {
+    if !m.from_me {
+        ""
+    } else if m.failed {
+        "failed"
+    } else if m.pending() {
+        "pending"
+    } else {
+        match m.ack {
+            store::ACK_READ => "read",
+            store::ACK_DELIVERED => "delivered",
+            _ => "sent",
+        }
+    }
 }
 
-fn media_fields(media: Option<&Media>, pictures: &mut HashMap<String, Option<Image>>) -> MediaFields {
-    use crate::MediaKind as K;
-    let Some(m) = media else {
-        return MediaFields {
-            kind: K::None,
-            state: crate::MediaState::Ready,
-            picture: None,
-            ratio: 0.0,
-            label: String::new(),
-            info: String::new(),
-            sound: false,
-        };
-    };
-    let on_disk = m.file.as_deref().is_some_and(|f| std::path::Path::new(f).exists());
-    let state = if m.loading {
-        crate::MediaState::Loading
-    } else if on_disk {
-        crate::MediaState::Ready
-    } else if m.broken {
-        crate::MediaState::Failed
-    } else {
-        crate::MediaState::Remote
-    };
-    // The sharpest picture there is: the preview of a downloaded photo, the
-    // sticker itself, else the blurred one that came with the message.
-    let shown = match m.kind {
-        MediaKind::Image => m.preview.as_deref().or(m.thumb.as_deref()),
-        MediaKind::Sticker => m.file.as_deref().filter(|_| on_disk).or(m.thumb.as_deref()),
-        MediaKind::Video | MediaKind::Gif => m.thumb.as_deref(),
-        _ => None,
-    };
-    let picture = shown.and_then(|path| {
-        pictures.entry(path.to_string()).or_insert_with(|| Image::load_from_path(path.as_ref()).ok()).clone()
-    });
-    let ratio = if m.width > 0 && m.height > 0 {
-        m.height as f32 / m.width as f32
-    } else {
-        picture
-            .as_ref()
-            .map(|p| p.size())
-            .filter(|s| s.width > 0)
-            .map_or(0.75, |s| s.height as f32 / s.width as f32)
-    };
-    let duration = (m.seconds > 0).then(|| format!("{}:{:02}", m.seconds / 60, m.seconds % 60));
-    let (kind, label, info) = match m.kind {
-        MediaKind::Image => {
-            let info = if on_disk { String::new() } else { format::file_size(m.size) };
-            (K::Image, String::new(), info)
-        }
-        MediaKind::Video => (K::Video, String::new(), duration.unwrap_or_default()),
-        MediaKind::Gif => (K::Gif, String::new(), "GIF".into()),
-        MediaKind::Sticker => (K::Sticker, String::new(), String::new()),
-        MediaKind::Document => {
-            let name = m.file_name.clone().unwrap_or_else(|| "Belge".into());
-            let ext = std::path::Path::new(&name)
-                .extension()
-                .map(|e| e.to_string_lossy().to_uppercase())
-                .unwrap_or_default();
-            let size = format::file_size(m.size);
-            let info = if ext.is_empty() { size } else { format!("{ext} · {size}") };
-            (K::Document, name, info)
-        }
-        MediaKind::Audio => {
-            let name = m.file_name.clone().unwrap_or_else(|| "Ses dosyası".into());
-            (K::Audio, name, duration.unwrap_or_else(|| format::file_size(m.size)))
-        }
-        MediaKind::Voice => (K::Voice, "Sesli mesaj".into(), duration.unwrap_or_default()),
-    };
-    MediaFields { kind, state, picture, ratio, label, info, sound: m.sound.is_some() }
+pub fn can_edit(m: &Msg, now: i64) -> bool {
+    m.from_me && !m.deleted && !m.pending() && !m.failed && m.media.is_empty() && now - m.ts < EDIT_WINDOW_SECS
+}
+
+fn local(ts: i64) -> Option<DateTime<Local>> {
+    Local.timestamp_opt(ts, 0).single()
+}
+
+const DAYS: [&str; 7] = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"];
+
+pub fn day_label(d: DateTime<Local>) -> String {
+    day_label_at(d, Local::now())
+}
+
+fn day_label_at(d: DateTime<Local>, now: DateTime<Local>) -> String {
+    let date = d.date_naive();
+    match (now.date_naive() - date).num_days() {
+        0 => "Bugün".into(),
+        1 => "Dün".into(),
+        2..=6 => DAYS[date.weekday().num_days_from_monday() as usize].into(),
+        _ => d.format("%d.%m.%Y").to_string(),
+    }
+}
+
+pub fn short_time(ts: i64) -> String {
+    match local(ts) {
+        Some(d) => short_time_at(d, Local::now()),
+        None => String::new(),
+    }
+}
+
+fn short_time_at(d: DateTime<Local>, now: DateTime<Local>) -> String {
+    match (now.date_naive() - d.date_naive()).num_days() {
+        0 => d.format("%H:%M").to_string(),
+        1 => "Dün".into(),
+        2..=6 => DAYS[d.weekday().num_days_from_monday() as usize].into(),
+        _ => d.format("%d.%m.%y").to_string(),
+    }
+}
+
+/// "son görülme bugün 14:20" and friends.
+pub fn last_seen(ts: i64) -> String {
+    match local(ts) {
+        Some(d) => last_seen_at(d, Local::now()),
+        None => String::new(),
+    }
+}
+
+fn last_seen_at(d: DateTime<Local>, now: DateTime<Local>) -> String {
+    let time = d.format("%H:%M");
+    match (now.date_naive() - d.date_naive()).num_days() {
+        0 => format!("son görülme bugün {time}"),
+        1 => format!("son görülme dün {time}"),
+        _ => format!("son görülme {} {time}", d.format("%d.%m.%Y")),
+    }
 }
 
 fn tint(id: &str) -> Color {
-    const PALETTE: [u32; 8] =
-        [0x5b8cff, 0xe0607e, 0x3fb68b, 0xe39b3b, 0x9a6bf0, 0x38a9c9, 0xd9734e, 0x6c8a9c];
-    Color::from_argb_encoded(0xff00_0000 | PALETTE[format::tint_index(id, PALETTE.len())])
+    const PALETTE: [u32; 8] = [
+        0x7d8aa8, 0xa8848f, 0x7fa092, 0xb09a78, 0x9288ad, 0x7c9fb0, 0xa98f80, 0x8a96a0,
+    ];
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    id.hash(&mut h);
+    Color::from_argb_encoded(0xff00_0000 | PALETTE[(h.finish() % 8) as usize])
 }
 
 /// Shows a short message above the messages for a moment.
@@ -591,7 +984,7 @@ pub fn show_toast(app: &AppWindow, text: &str) {
     app.set_toast(text.into());
     let weak = app.as_weak();
     let timer = slint::Timer::default();
-    timer.start(slint::TimerMode::SingleShot, Duration::from_millis(1400), move || {
+    timer.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(1600), move || {
         if let Some(app) = weak.upgrade() {
             app.set_toast("".into());
         }
@@ -601,80 +994,173 @@ pub fn show_toast(app: &AppWindow, text: &str) {
 }
 
 /// Shows a desktop notification without blocking the caller.
-/// Notification settings, read from the WhatsApp thread.
-pub static NOTIFY: AtomicBool = AtomicBool::new(true);
-pub static NOTIFY_PREVIEW: AtomicBool = AtomicBool::new(true);
-/// The window is in front, so the open chat needs no notification.
-pub static FOCUSED: AtomicBool = AtomicBool::new(false);
-
-/// Shows a system notification for a new message in `chat`. `in_open_chat`:
-/// it came into the chat on screen, which needs none while the window is in
-/// front. Clicking it opens the chat.
-pub fn notify(chat: String, title: String, body: String, in_open_chat: bool) {
-    if !NOTIFY.load(Ordering::Relaxed) || (in_open_chat && FOCUSED.load(Ordering::Relaxed)) {
-        return;
-    }
-    let body = if NOTIFY_PREVIEW.load(Ordering::Relaxed) {
-        body.chars().take(140).collect()
-    } else {
-        "Yeni mesaj".to_string()
-    };
-    show_notification(title, body, Some(chat));
-}
-
-type ClickHandler = Box<dyn Fn(String) + Send + Sync>;
-static ON_CLICK: OnceLock<ClickHandler> = OnceLock::new();
-/// Notifications whose click is being waited for, each on its own thread
-/// until it is clicked or dismissed.
-static WAITING: AtomicUsize = AtomicUsize::new(0);
-const MAX_WAITING: usize = 64;
-
-/// What a click on a message notification does: open the chat it names.
-pub fn on_notification_click(f: impl Fn(String) + Send + Sync + 'static) {
-    let _ = ON_CLICK.set(Box::new(f));
-}
-
-/// Shows a notification without blocking the caller. With `chat`, a click
-/// on it is handed to [`on_notification_click`].
-pub fn show_notification(title: String, body: String, chat: Option<String>) {
+pub fn notify(title: String, body: String) {
     std::thread::spawn(move || {
+        let body: String = body.chars().take(140).collect();
         let mut n = notify_rust::Notification::new();
         n.appname("Hafif").summary(&title).body(&body);
-        let handle = match n.show() {
-            Ok(h) => h,
-            Err(e) => return log::warn!("notification failed: {e}"),
-        };
-        // Past the limit, older ones still sit in the notification centre:
-        // new ones are shown without waiting rather than piling up threads.
-        let Some(chat) = chat.filter(|_| WAITING.fetch_add(1, Ordering::AcqRel) < MAX_WAITING) else {
-            WAITING.fetch_sub(1, Ordering::AcqRel);
-            return drop(handle);
-        };
-        handle.wait_for_action(|action| {
-            if action == "default"
-                && let Some(f) = ON_CLICK.get()
-            {
-                f(chat);
-            }
-        });
-        WAITING.fetch_sub(1, Ordering::AcqRel);
+        #[cfg(windows)]
+        n.app_id(crate::platform::APP_ID);
+        if let Err(e) = n.show() {
+            log::warn!("notification failed: {e}");
+        }
     });
 }
 
-/// The window's chat action as the state's.
-pub fn chat_action(a: crate::ChatAction) -> crate::state::ChatAction {
-    use crate::ChatAction as A;
-    use crate::state::ChatAction as S;
-    match a {
-        A::Archive => S::Archive(true),
-        A::Unarchive => S::Archive(false),
-        A::Pin => S::Pin(true),
-        A::Unpin => S::Pin(false),
-        A::Mute => S::Mute(crate::store::MUTED_FOREVER),
-        A::Mute8h => S::Mute(chrono::Utc::now().timestamp() + 8 * 3600),
-        A::MuteWeek => S::Mute(chrono::Utc::now().timestamp() + 7 * 24 * 3600),
-        A::Unmute => S::Mute(0),
-        A::MarkRead => S::Read(true),
-        A::MarkUnread => S::Read(false),
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+
+    fn at(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> DateTime<Local> {
+        Local.with_ymd_and_hms(y, mo, d, h, mi, 0).single().unwrap()
+    }
+
+    #[test]
+    fn day_labels() {
+        let now = at(2026, 12, 5, 18, 0);
+        assert_eq!(day_label_at(at(2026, 12, 5, 9, 0), now), "Bugün");
+        assert_eq!(day_label_at(at(2026, 12, 4, 23, 0), now), "Dün");
+        // 2026-12-01 is a Tuesday.
+        assert_eq!(day_label_at(at(2026, 12, 1, 12, 0), now), "Salı");
+        assert_eq!(day_label_at(at(2026, 11, 20, 12, 0), now), "20.11.2026");
+    }
+
+    #[test]
+    fn short_times() {
+        let now = at(2026, 12, 5, 18, 0);
+        assert_eq!(short_time_at(at(2026, 12, 5, 7, 5), now), "07:05");
+        assert_eq!(short_time_at(now - Duration::days(1), now), "Dün");
+        assert_eq!(short_time_at(at(2025, 1, 2, 7, 5), now), "02.01.25");
+    }
+
+    #[test]
+    fn last_seen_text() {
+        let now = at(2026, 12, 5, 18, 0);
+        assert_eq!(last_seen_at(at(2026, 12, 5, 14, 20), now), "son görülme bugün 14:20");
+        assert_eq!(last_seen_at(at(2026, 12, 4, 9, 0), now), "son görülme dün 09:00");
+        assert_eq!(last_seen_at(at(2026, 10, 1, 9, 0), now), "son görülme 01.10.2026 09:00");
+    }
+
+    fn own(id: &str, ack: u8, ts: i64) -> Msg {
+        Msg { id: id.into(), from_me: true, sender: "Sen".into(), text: "x".into(), ts, ack, seen: true, ..Default::default() }
+    }
+
+    #[test]
+    fn status_names_follow_ack() {
+        assert_eq!(status_name(&own("a", store::ACK_SENT, 0)), "sent");
+        assert_eq!(status_name(&own("a", store::ACK_DELIVERED, 0)), "delivered");
+        assert_eq!(status_name(&own("a", store::ACK_READ, 0)), "read");
+        assert_eq!(status_name(&own("local-1", store::ACK_PENDING, 0)), "pending");
+        let mut f = own("a", store::ACK_SENT, 0);
+        f.failed = true;
+        assert_eq!(status_name(&f), "failed");
+        let theirs = Msg { from_me: false, ..own("b", store::ACK_READ, 0) };
+        assert_eq!(status_name(&theirs), "");
+    }
+
+    #[test]
+    fn edit_only_recent_own_text() {
+        let now = 10_000;
+        assert!(can_edit(&own("a", store::ACK_SENT, now - 60), now));
+        assert!(!can_edit(&own("a", store::ACK_SENT, now - EDIT_WINDOW_SECS - 1), now));
+        let mut media = own("a", store::ACK_SENT, now);
+        media.media = "image".into();
+        assert!(!can_edit(&media, now));
+        let mut deleted = own("a", store::ACK_SENT, now);
+        deleted.deleted = true;
+        assert!(!can_edit(&deleted, now));
+        assert!(!can_edit(&own("local-9", store::ACK_PENDING, now), now));
+        let theirs = Msg { from_me: false, ..own("b", store::ACK_SENT, now) };
+        assert!(!can_edit(&theirs, now));
+    }
+
+    #[test]
+    fn subtitles() {
+        let mut d = Data::default();
+        let mut dm = Chat { id: "905551@s.whatsapp.net".into(), ..Default::default() };
+        assert_eq!(subtitle(&d, &dm, None, 0), ("+905551".into(), false));
+        assert_eq!(subtitle(&d, &dm, Some("çevrimiçi"), 0), ("çevrimiçi".into(), true));
+        dm.typing = Some(store::Typing { who: "Ali".into(), until: 10 });
+        assert_eq!(subtitle(&d, &dm, Some("çevrimiçi"), 5), ("yazıyor…".into(), true));
+        let mut g = Chat { id: "1@g.us".into(), ..Default::default() };
+        assert_eq!(subtitle(&d, &g, None, 0).0, "Grup");
+        g.typing = Some(store::Typing { who: "Ali".into(), until: 10 });
+        assert_eq!(subtitle(&d, &g, None, 5).0, "Ali yazıyor…");
+        g.typing = None;
+        d.communities.insert("c@g.us".into(), "Site".into());
+        g.community = Some("c@g.us".into());
+        assert_eq!(subtitle(&d, &g, None, 0).0, "Site topluluğu");
+        g.announcement = true;
+        assert_eq!(subtitle(&d, &g, None, 0).0, "Site · Duyurular");
+    }
+
+    #[test]
+    fn chat_items_show_state() {
+        let mut d = Data::default();
+        let g = "1@g.us";
+        let mut m = own("a", store::ACK_READ, 100);
+        m.text = "selam".into();
+        d.add_msg(g, m);
+        d.chat_mut(g).name = Some("Ekip".into());
+        d.chat_mut(g).pinned = true;
+        d.chat_mut(g).muted_until = i64::MAX;
+        let item = chat_item(&d, &d.chats[g], 0);
+        assert_eq!(item.name, "Ekip");
+        assert_eq!(item.initial, "E");
+        assert_eq!(item.preview, "selam");
+        assert_eq!(item.last_ack, 3);
+        assert!(item.pinned && item.muted && item.group);
+
+        let mut theirs = own("b", store::ACK_SENT, 200);
+        theirs.from_me = false;
+        theirs.sender = "Veli".into();
+        theirs.text = "naber\nikinci satır".into();
+        d.add_msg(g, theirs);
+        let item = chat_item(&d, &d.chats[g], 0);
+        assert_eq!(item.preview, "Veli: naber");
+        assert_eq!(item.last_ack, 0);
+    }
+
+    #[test]
+    fn message_items_group_senders_and_days() {
+        let mut d = Data::default();
+        let g = "1@g.us";
+        let base = at(2026, 12, 5, 10, 0).timestamp();
+        for (i, (who, off)) in [("Ali", 0), ("Ali", 60), ("Veli", 120)].iter().enumerate() {
+            let m = Msg {
+                id: i.to_string(),
+                sender: (*who).into(),
+                sender_id: format!("{who}@s.whatsapp.net"),
+                text: "t".into(),
+                ts: base + off,
+                seen: true,
+                ..Default::default()
+            };
+            d.add_msg(g, m);
+        }
+        let items = message_items(&d, &d.chats[g], base, |_| None);
+        assert_eq!(items.len(), 3);
+        assert!(items[0].show_sender && !items[1].show_sender && items[2].show_sender);
+        assert!(!items[0].day_label.is_empty() && items[1].day_label.is_empty() && items[2].day_label.is_empty());
+    }
+
+    #[test]
+    fn message_items_hide_quote_of_deleted() {
+        let mut d = Data::default();
+        let mut m = own("a", store::ACK_SENT, 0);
+        m.quote = Some(Quote { id: "q".into(), sender: "Ali".into(), text: "eski".into() });
+        d.add_msg("x@s.whatsapp.net", m);
+        let items = message_items(&d, &d.chats["x@s.whatsapp.net"], 0, |_| None);
+        assert!(items[0].has_quote);
+        assert_eq!(items[0].quote_text, "eski");
+        d.revoke("x@s.whatsapp.net", "a");
+        let items = message_items(&d, &d.chats["x@s.whatsapp.net"], 0, |_| None);
+        assert!(!items[0].has_quote && items[0].deleted);
+    }
+
+    #[test]
+    fn tint_is_stable() {
+        assert_eq!(tint("a@s.whatsapp.net"), tint("a@s.whatsapp.net"));
     }
 }

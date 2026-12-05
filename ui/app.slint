@@ -1,57 +1,1677 @@
-// Main window. The views live in their own files:
-//   theme.slint      colours and sizes
-//   types.slint      data passed in from Rust
-//   widgets.slint    glass panes and small shared pieces
-//   nav.slint        rail on the left that filters the list
-//   settings.slint   appearance settings
-//   titlebar.slint   our own title bar and resize edges
-//   login.slint      QR / pair code screen
-//   chat-list.slint  chats panel on the right
-//   chat-view.slint  open chat with messages and the input capsule
-//
-// Layout: [rail] [open chat] [chats], floating over a photo.
+import { LineEdit, ScrollView, ListView } from "std-widgets.slint";
+import { AiState, AiNote, AiPanel, AiSettings, AiHeaderBadge } from "ai.slint";
+export { AiState, AiNote }
+import { VoiceState, VoicePlayer, RecordingBar, NoteText, TextChip } from "voice.slint";
+export { VoiceState }
 
-import { Theme, Backdrop, Settings } from "theme.slint";
-import { ChatAction, ChatItem, ListFilter, MsgItem, View } from "types.slint";
-import { Glass, Splash } from "widgets.slint";
-import { NavRail } from "nav.slint";
-import { LoginView } from "login.slint";
-import { ChatsPanel } from "chat-list.slint";
-import { ChatView } from "chat-view.slint";
-import { SettingsPanel } from "settings.slint";
-import { TitleBar, ResizeEdges } from "titlebar.slint";
+export struct ChatItem {
+    id: string,
+    name: string,
+    preview: string,
+    time: string,
+    unread: int,
+    initial: string,
+    tint: color,
+    pinned: bool,
+    muted: bool,
+    archived: bool,
+    group: bool,
+    community: string,
+    typing: bool,
+    // Ticks before the preview when the last message is ours: 0 none, 1 sent, 2 delivered, 3 read.
+    last-ack: int,
+    photo: image,
+    has-photo: bool,
+    auto-translate: bool,
+}
 
-export { Settings } from "theme.slint";
-export { ChatAction, ChatItem, ListFilter, MediaKind, MediaState, MsgItem, MsgStatus, RowKind, View } from "types.slint";
+export struct StickerItem {
+    id: string,
+    image: image,
+}
+
+export struct MsgItem {
+    id: string,
+    text: string,
+    time: string,
+    mine: bool,
+    sender: string,
+    show-sender: bool,
+    day-label: string,
+    // "pending", "failed", "sent", "delivered" or "read"; own messages only
+    status: string,
+    deleted: bool,
+    edited: bool,
+    pinned: bool,
+    reactions: string,
+    has-quote: bool,
+    quote-sender: string,
+    quote-text: string,
+    media: string,
+    has-thumb: bool,
+    thumb: image,
+    can-edit: bool,
+    // Voice note: player with waveform bars (0..1) and its length "0:07".
+    voice: bool,
+    duration: string,
+    wave: [float],
+    transcript: string,
+    translation: string,
+    translation-label: string,
+    // "Yazıya dökülüyor…" while a transcript or translation is on its way.
+    busy: string,
+}
+
+// Glassmorphism in muted greys: frosted layers over soft ambient light, thin
+// bright edges, a glossy highlight along the top of every surface and one
+// quiet steel-blue accent.
+global Theme {
+    out property <color> base: #111215;
+    out property <brush> glass: @linear-gradient(165deg, #ffffff17 0%, #ffffff08 100%);
+    out property <brush> glass-strong: @linear-gradient(165deg, #ffffff22 0%, #ffffff0e 100%);
+    out property <brush> glass-menu: @linear-gradient(165deg, #3a3d45f2 0%, #2a2c32f2 100%);
+    out property <color> edge: #ffffff26;
+    out property <color> edge-soft: #ffffff12;
+    out property <color> hover: #ffffff10;
+    out property <color> selected: #ffffff1e;
+    out property <color> text: #eceef2;
+    out property <color> muted: #a2a7b1;
+    out property <color> faint: #ffffff80;
+    out property <color> accent: #9db4d6;
+    out property <color> accent-2: #b9c3d3;
+    out property <brush> accent-fill: @linear-gradient(160deg, #a9bcd8 0%, #8597b3 100%);
+    out property <brush> bubble-out: @linear-gradient(160deg, #a4b6d248 0%, #7f90ab36 100%);
+    out property <brush> bubble-in: @linear-gradient(165deg, #ffffff1a 0%, #ffffff0c 100%);
+    out property <color> read: #8fd3ff;
+    out property <color> online: #8fd6b4;
+    out property <color> warn: #e6c28c;
+    out property <color> danger: #f0959c;
+    out property <length> radius: 18px;
+}
+
+// A frosted surface: translucent fill, hairline edge, top highlight.
+component Glass inherits Rectangle {
+    in property <length> radius: 24px;
+    in property <brush> fill: Theme.glass;
+    in property <bool> shadow: true;
+    border-radius: radius;
+    background: fill;
+    border-width: 1px;
+    border-color: Theme.edge;
+    drop-shadow-blur: shadow ? 28px : 0px;
+    drop-shadow-offset-y: shadow ? 10px : 0px;
+    drop-shadow-color: shadow ? #00000059 : transparent;
+    Rectangle {
+        x: root.radius;
+        y: 1px;
+        width: parent.width - 2 * root.radius;
+        height: 1px;
+        background: @linear-gradient(90deg, #ffffff00 0%, #ffffffa0 50%, #ffffff00 100%);
+    }
+    @children
+}
+
+// Ambient light behind the glass: two soft grey glows and a faint cool one.
+component Backdrop inherits Rectangle {
+    background: @linear-gradient(160deg, #1a1b1f 0%, #0f1013 100%);
+    clip: true;
+    Rectangle {
+        x: -parent.width * 0.15;
+        y: -parent.height * 0.3;
+        width: parent.width * 0.8;
+        height: self.width;
+        background: @radial-gradient(circle, #c8ccd630 0%, #c8ccd612 40%, #c8ccd600 70%);
+    }
+    Rectangle {
+        x: parent.width * 0.5;
+        y: parent.height * 0.3;
+        width: parent.width * 0.75;
+        height: self.width;
+        background: @radial-gradient(circle, #8aa2c42c 0%, #8aa2c410 40%, #8aa2c400 70%);
+    }
+    Rectangle {
+        x: parent.width * 0.15;
+        y: parent.height * 0.65;
+        width: parent.width * 0.5;
+        height: self.width;
+        background: @radial-gradient(circle, #e2e4ea18 0%, #e2e4ea08 40%, #e2e4ea00 70%);
+    }
+}
+
+component Avatar inherits Rectangle {
+    in property <string> initial;
+    in property <color> tint;
+    in property <image> photo;
+    in property <bool> has-photo;
+    in property <length> size: 46px;
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    clip: true;
+    background: @linear-gradient(140deg, tint.brighter(25%) 0%, tint.darker(15%) 100%);
+    if !has-photo: Text {
+        text: initial;
+        color: white;
+        font-size: size * 0.42;
+        font-weight: 600;
+    }
+    if has-photo: Image {
+        width: parent.width;
+        height: parent.height;
+        source: photo;
+        image-fit: cover;
+    }
+    // Glass rim drawn over the photo.
+    Rectangle {
+        border-radius: size / 2;
+        border-width: 1px;
+        border-color: #ffffff40;
+    }
+}
+
+component PinIcon inherits Path {
+    in property <color> tint: Theme.muted;
+    width: 11px;
+    height: 13px;
+    viewbox-width: 11;
+    viewbox-height: 13;
+    commands: "M 3 1 L 8 1 M 4 1 L 3.5 5.5 L 1.5 7.5 L 9.5 7.5 L 7.5 5.5 L 7 1 M 5.5 7.5 L 5.5 12.5";
+    stroke: tint;
+    stroke-width: 1.3px;
+}
+
+component MuteIcon inherits Path {
+    width: 13px;
+    height: 12px;
+    viewbox-width: 13;
+    viewbox-height: 12;
+    commands: "M 1 4 L 3.5 4 L 6.5 1.5 L 6.5 10.5 L 3.5 8 L 1 8 Z M 8.5 4 L 12 8 M 12 4 L 8.5 8";
+    stroke: Theme.muted;
+    stroke-width: 1.2px;
+}
+
+// One tick for "sent", two for "delivered", two bright ones for "read".
+component Ticks inherits Rectangle {
+    in property <int> level;
+    in property <color> base-color: Theme.faint;
+    width: level >= 2 ? 16px : 11px;
+    height: 9px;
+    Path {
+        x: 0px;
+        width: 11px;
+        height: 9px;
+        viewbox-width: 11;
+        viewbox-height: 9;
+        commands: "M 1 4.5 L 4 7.5 L 10 1";
+        stroke: root.level >= 3 ? Theme.read : root.base-color;
+        stroke-width: 1.4px;
+    }
+    if root.level >= 2: Path {
+        x: 5px;
+        width: 11px;
+        height: 9px;
+        viewbox-width: 11;
+        viewbox-height: 9;
+        commands: "M 4 7.5 L 10 1";
+        stroke: root.level >= 3 ? Theme.read : root.base-color;
+        stroke-width: 1.4px;
+    }
+}
+
+component IconButton inherits Rectangle {
+    in property <string> glyph;
+    callback clicked;
+    width: 28px;
+    height: 28px;
+    border-radius: 14px;
+    background: ta.has-hover ? Theme.hover : transparent;
+    Text {
+        text: root.glyph;
+        color: Theme.muted;
+        font-size: 14px;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component PrimaryButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 40px;
+    border-radius: 20px;
+    background: !enabled ? Theme.hover : Theme.accent-fill;
+    opacity: ta.pressed ? 0.8 : 1;
+    border-width: 1px;
+    border-color: #ffffff30;
+    Text {
+        text: label;
+        color: white;
+        font-weight: 600;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Chip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked;
+    height: 28px;
+    width: t.preferred-width + 16px;
+    border-radius: 14px;
+    background: active ? Theme.selected : ta.has-hover ? Theme.hover : #ffffff08;
+    border-width: 1px;
+    border-color: active ? Theme.edge : Theme.edge-soft;
+    animate background { duration: 120ms; }
+    t := Text {
+        text: root.label;
+        color: root.active ? Theme.text : Theme.muted;
+        font-size: 12px;
+        font-weight: root.active ? 600 : 400;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
+}
+
+component LoginView inherits Rectangle {
+    in property <image> qr;
+    in property <bool> has-qr;
+    in property <string> pair-code;
+    in property <string> status;
+    in-out property <string> phone;
+    callback request-pair-code(string);
+
+    HorizontalLayout {
+        alignment: center;
+        VerticalLayout {
+            alignment: center;
+            Glass {
+                width: 780px;
+                height: 520px;
+                radius: 32px;
+                HorizontalLayout {
+                    padding: 40px;
+                    spacing: 40px;
+
+                    VerticalLayout {
+                        spacing: 14px;
+                        alignment: start;
+                        Text { text: "Hafif"; font-size: 38px; font-weight: 700; color: Theme.text; }
+                        Text {
+                            text: "Telefonunu bu bilgisayara bağla.";
+                            font-size: 15px;
+                            color: Theme.muted;
+                        }
+                        Rectangle { height: 8px; }
+                        Text { text: "1. Telefonunda WhatsApp'ı aç"; color: Theme.text; font-size: 14px; }
+                        Text { text: "2. Ayarlar > Bağlı cihazlar > Cihaz bağla"; color: Theme.text; font-size: 14px; }
+                        Text { text: "3. QR kodu okut ya da numarayla bağlan"; color: Theme.text; font-size: 14px; }
+                        Rectangle { height: 16px; }
+                        Text { text: "Numarayla bağlan"; color: Theme.muted; font-size: 13px; }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            LineEdit {
+                                placeholder-text: "905xxxxxxxxx";
+                                text <=> root.phone;
+                                accepted => { root.request-pair-code(self.text); }
+                            }
+                            PrimaryButton {
+                                width: 110px;
+                                label: "Kod al";
+                                enabled: root.phone != "";
+                                clicked => { root.request-pair-code(root.phone); }
+                            }
+                        }
+                        if root.pair-code != "": Glass {
+                            height: 64px;
+                            radius: 16px;
+                            shadow: false;
+                            fill: Theme.glass-strong;
+                            Text {
+                                text: root.pair-code;
+                                font-size: 30px;
+                                font-weight: 700;
+                                letter-spacing: 6px;
+                                color: Theme.text;
+                            }
+                        }
+                        Text {
+                            text: root.status;
+                            color: Theme.muted;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 290px;
+                            height: 290px;
+                            border-radius: 22px;
+                            background: white;
+                            drop-shadow-blur: 30px;
+                            drop-shadow-color: #9db4d640;
+                            if root.has-qr: Image {
+                                width: 256px;
+                                height: 256px;
+                                source: root.qr;
+                                image-rendering: pixelated;
+                            }
+                            if !root.has-qr: Text {
+                                text: "QR hazırlanıyor…";
+                                color: #555;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Small round "⌄" that opens the same menu as a right click, so delete, pin
+// and the rest can be found without knowing about right clicks.
+component MoreButton inherits Rectangle {
+    in property <bool> shown;
+    in property <brush> fill: #2a2c32e6;
+    callback clicked;
+    out property <bool> hovered: ma.has-hover;
+    width: 24px;
+    height: 24px;
+    border-radius: 12px;
+    background: ma.has-hover ? #454852f0 : fill;
+    border-width: 1px;
+    border-color: Theme.edge-soft;
+    opacity: shown || ma.has-hover ? 1 : 0;
+    animate opacity { duration: 120ms; }
+    Path {
+        width: 10px;
+        height: 6px;
+        viewbox-width: 10;
+        viewbox-height: 6;
+        commands: "M 1 1 L 5 5 L 9 1";
+        stroke: Theme.text;
+        stroke-width: 1.5px;
+    }
+    ma := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    accessible-role: button;
+    accessible-label: "Seçenekler";
+    accessible-action-default => { root.clicked(); }
+}
+
+// Frosted popup surface used by every menu.
+component MenuPanel inherits Rectangle {
+    border-radius: 16px;
+    background: Theme.glass-menu;
+    border-width: 1px;
+    border-color: Theme.edge;
+    drop-shadow-blur: 26px;
+    drop-shadow-offset-y: 8px;
+    drop-shadow-color: #00000055;
+    Rectangle {
+        x: 16px;
+        y: 1px;
+        width: parent.width - 32px;
+        height: 1px;
+        background: @linear-gradient(90deg, #ffffff00 0%, #ffffff70 50%, #ffffff00 100%);
+    }
+    VerticalLayout {
+        padding: 6px;
+        spacing: 1px;
+        @children
+    }
+}
+
+component MenuRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> danger;
+    callback clicked;
+    height: 34px;
+    border-radius: 10px;
+    background: ta.has-hover ? (danger ? #f0959c1c : #ffffff14) : transparent;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 16px;
+        Text {
+            text: root.label;
+            color: root.danger ? Theme.danger : Theme.text;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
+}
+
+component MenuDivider inherits Rectangle {
+    height: 9px;
+    Rectangle {
+        x: 10px;
+        width: parent.width - 20px;
+        height: 1px;
+        background: Theme.edge-soft;
+    }
+}
+
+// Quick reactions in one row, like WhatsApp.
+component ReactionBar inherits HorizontalLayout {
+    callback picked(string);
+    padding: 2px;
+    spacing: 2px;
+    alignment: space-between;
+    for e in ["👍", "❤️", "😂", "😮", "😢", "🙏"]: Rectangle {
+        width: 34px;
+        height: 34px;
+        border-radius: 17px;
+        background: eta.has-hover ? #ffffff1c : transparent;
+        animate background { duration: 100ms; }
+        Text {
+            text: e;
+            font-family: "Segoe UI Emoji";
+            font-size: eta.has-hover ? 22px : 19px;
+            animate font-size { duration: 100ms; }
+        }
+        eta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.picked(e); }
+        }
+        accessible-role: button;
+        accessible-label: e;
+        accessible-action-default => { root.picked(e); }
+    }
+}
+
+component ChatRow inherits Rectangle {
+    in property <ChatItem> chat;
+    in property <bool> active;
+    callback clicked;
+    callback action(string);
+    property <length> menu-x;
+    property <length> menu-y;
+    height: 74px;
+
+    accessible-role: button;
+    accessible-label: chat.name;
+    accessible-action-default => { root.clicked(); }
+
+        Rectangle {
+            x: 8px;
+            width: parent.width - 16px;
+            border-radius: 16px;
+            background: active ? Theme.selected : ta.has-hover ? Theme.hover : transparent;
+            border-width: active ? 1px : 0px;
+            border-color: Theme.edge-soft;
+            animate background { duration: 100ms; }
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 12px;
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: center;
+                    Avatar { initial: chat.initial; tint: chat.tint; photo: chat.photo; has-photo: chat.has-photo; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 4px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: chat.name;
+                            color: Theme.text;
+                            font-size: 15px;
+                            font-weight: 600;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        Text {
+                            text: chat.time;
+                            color: chat.unread > 0 ? Theme.accent : Theme.muted;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        if chat.community != "": Rectangle {
+                            width: min(110px, ct.preferred-width + 14px);
+                            height: 18px;
+                            border-radius: 9px;
+                            background: #9db4d622;
+                            border-width: 1px;
+                            border-color: #9db4d640;
+                            ct := Text {
+                                x: 7px;
+                                width: parent.width - 14px;
+                                text: chat.community;
+                                color: #c9d6ea;
+                                font-size: 10px;
+                                overflow: elide;
+                            }
+                        }
+                        if chat.last-ack > 0 && !chat.typing: VerticalLayout {
+                            alignment: center;
+                            Ticks { level: chat.last-ack; base-color: Theme.muted; }
+                        }
+                        Text {
+                            text: chat.typing ? "yazıyor…" : chat.preview;
+                            color: chat.typing ? Theme.online : Theme.muted;
+                            font-size: 13px;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        if chat.muted: VerticalLayout {
+                            alignment: center;
+                            MuteIcon { }
+                        }
+                        if chat.pinned: VerticalLayout {
+                            alignment: center;
+                            PinIcon { }
+                        }
+                        if chat.unread > 0: Rectangle {
+                            width: max(20px, badge.preferred-width + 12px);
+                            height: 20px;
+                            border-radius: 10px;
+                            background: chat.muted ? Theme.selected : Theme.accent-fill;
+                            badge := Text {
+                                text: chat.unread;
+                                color: white;
+                                font-size: 11px;
+                                font-weight: 700;
+                            }
+                        }
+                    }
+                }
+            }
+            ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.clicked(); }
+                pointer-event(ev) => {
+                    if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up {
+                        root.menu-x = min(self.mouse-x, parent.width - 236px);
+                        root.menu-y = self.mouse-y;
+                        menu.show();
+                    }
+                }
+            }
+            more := MoreButton {
+                x: parent.width - self.width - 10px;
+                y: parent.height - self.height - 10px;
+                shown: ta.has-hover;
+                fill: active ? #3a3d45 : #2c2e34;
+                clicked => {
+                    root.menu-x = parent.width - 236px;
+                    root.menu-y = self.y + self.height + 4px;
+                    menu.show();
+                }
+            }
+            menu := PopupWindow {
+                x: root.menu-x;
+                y: root.menu-y;
+                width: 228px;
+                MenuPanel {
+                    MenuRow {
+                        label: chat.pinned ? "Sabitlemeyi kaldır" : "Sohbeti sabitle";
+                        clicked => { root.action(chat.pinned ? "unpin" : "pin"); }
+                    }
+                    MenuRow {
+                        label: chat.muted ? "Sesi aç" : "Sessize al";
+                        clicked => { root.action(chat.muted ? "unmute" : "mute"); }
+                    }
+                    MenuRow {
+                        label: chat.archived ? "Arşivden çıkar" : "Arşivle";
+                        clicked => { root.action(chat.archived ? "unarchive" : "archive"); }
+                    }
+                    MenuRow {
+                        label: chat.unread > 0 ? "Okundu olarak işaretle" : "Okunmadı olarak işaretle";
+                        clicked => { root.action(chat.unread > 0 ? "read" : "unread"); }
+                    }
+                    MenuRow {
+                        label: chat.auto-translate ? "Otomatik çeviriyi kapat" : "Otomatik çeviriyi aç";
+                        clicked => { root.action(chat.auto-translate ? "translate-off" : "translate-on"); }
+                    }
+                    MenuDivider { }
+                    MenuRow {
+                        label: "Sohbeti sil";
+                        danger: true;
+                        clicked => { root.action("delete"); }
+                    }
+                }
+            }
+        }
+}
+
+component Bubble inherits VerticalLayout {
+    in property <MsgItem> msg;
+    in property <length> max-bubble-width;
+    callback action(string, string);
+    property <length> menu-x;
+    property <length> menu-y;
+    padding-left: 20px;
+    padding-right: 20px;
+    spacing: -6px;
+
+    HorizontalLayout {
+        alignment: msg.mine ? LayoutAlignment.end : LayoutAlignment.start;
+            bubble := Rectangle {
+                max-width: root.max-bubble-width;
+                // Stickers float without a bubble, like in WhatsApp.
+                property <bool> sticker: msg.media == "sticker" && msg.has-thumb && !msg.deleted;
+                background: sticker ? transparent : msg.deleted ? #ffffff0a : msg.mine ? Theme.bubble-out : Theme.bubble-in;
+                border-radius: Theme.radius;
+                border-width: sticker ? 0px : 1px;
+                border-color: msg.mine ? #ffffff38 : Theme.edge-soft;
+                drop-shadow-blur: sticker ? 0px : 14px;
+                drop-shadow-offset-y: 4px;
+                drop-shadow-color: #00000033;
+                opacity: touch.pressed ? 0.85 : 1;
+                accessible-role: text;
+                accessible-label: msg.text;
+                accessible-description: msg.status;
+                touch := TouchArea {
+                    double-clicked => { root.action("reply", ""); }
+                    pointer-event(ev) => {
+                        if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up {
+                            root.menu-x = self.mouse-x;
+                            root.menu-y = self.mouse-y;
+                            menu.show();
+                        }
+                    }
+                }
+                MoreButton {
+                    x: parent.width - self.width - 4px;
+                    y: 4px;
+                    z: 5;
+                    shown: touch.has-hover;
+                    clicked => {
+                        root.menu-x = msg.mine ? parent.width - 248px : self.x;
+                        root.menu-y = self.y + self.height + 4px;
+                        menu.show();
+                    }
+                }
+                menu := PopupWindow {
+                    x: root.menu-x;
+                    y: root.menu-y;
+                    width: 248px;
+                    MenuPanel {
+                        if !msg.deleted: ReactionBar {
+                            picked(e) => { root.action("react", e); }
+                        }
+                        if !msg.deleted: MenuDivider { }
+                        if !msg.deleted: MenuRow {
+                            label: "Yanıtla";
+                            clicked => { root.action("reply", ""); }
+                        }
+                        if !msg.deleted && msg.text != "" && !msg.voice: MenuRow {
+                            label: "Kopyala";
+                            clicked => { root.action("copy", ""); }
+                        }
+                        if msg.voice: MenuRow {
+                            label: msg.transcript == "" ? "Yazıya dök" : "Yeniden yazıya dök";
+                            clicked => { root.action("transcribe", ""); }
+                        }
+                        if !msg.deleted && ((msg.media == "" && msg.text != "") || (msg.voice && msg.transcript != "")): MenuRow {
+                            label: msg.translation == "" ? "Türkçeye çevir" : "Yeniden çevir";
+                            clicked => { root.action("translate", ""); }
+                        }
+                        if msg.media != "" && !msg.deleted: MenuRow {
+                            label: "Aç / indir";
+                            clicked => { root.action("open", ""); }
+                        }
+                        if msg.can-edit: MenuRow {
+                            label: "Düzenle";
+                            clicked => { root.action("edit", ""); }
+                        }
+                        if !msg.deleted: MenuRow {
+                            label: msg.pinned ? "Sabitlemeyi kaldır" : "Sabitle";
+                            clicked => { root.action(msg.pinned ? "unpin" : "pin", ""); }
+                        }
+                        if msg.reactions != "" && !msg.deleted: MenuRow {
+                            label: "Tepkimi kaldır";
+                            clicked => { root.action("react", ""); }
+                        }
+                        MenuDivider { }
+                        MenuRow {
+                            label: "Benden sil";
+                            danger: true;
+                            clicked => { root.action("delete-me", ""); }
+                        }
+                        if msg.mine && !msg.deleted: MenuRow {
+                            label: "Herkesten sil";
+                            danger: true;
+                            clicked => { root.action("revoke", ""); }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 8px;
+                    padding-bottom: 6px;
+                    spacing: 3px;
+                    if msg.show-sender: Text {
+                        text: msg.sender;
+                        color: #bccbe2;
+                        font-size: 12px;
+                        font-weight: 600;
+                    }
+                    if msg.has-quote: Rectangle {
+                        border-radius: 10px;
+                        background: #00000030;
+                        clip: true;
+                        HorizontalLayout {
+                            Rectangle { width: 3px; background: msg.mine ? #ffffffc0 : Theme.accent; }
+                            VerticalLayout {
+                                padding: 6px;
+                                padding-left: 8px;
+                                spacing: 1px;
+                                Text { text: msg.quote-sender; color: msg.mine ? white : #bccbe2; font-size: 11px; font-weight: 600; }
+                                Text { text: msg.quote-text; color: Theme.faint; font-size: 12px; overflow: elide; }
+                            }
+                        }
+                    }
+                    if msg.has-thumb && bubble.sticker: Image {
+                        width: 150px;
+                        height: 150px;
+                        source: msg.thumb;
+                        image-fit: contain;
+                    }
+                    if msg.has-thumb && !bubble.sticker: Rectangle {
+                        width: min(260px, root.max-bubble-width - 24px);
+                        height: self.width * thumb-img.source.height / max(1, thumb-img.source.width);
+                        border-radius: 12px;
+                        clip: true;
+                        thumb-img := Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: msg.thumb;
+                            image-fit: cover;
+                        }
+                        Rectangle {
+                            width: 44px;
+                            height: 44px;
+                            border-radius: 22px;
+                            background: #00000070;
+                            border-width: 1px;
+                            border-color: #ffffff50;
+                            Path {
+                                width: 16px;
+                                height: 16px;
+                                viewbox-width: 16;
+                                viewbox-height: 16;
+                                commands: msg.media == "video" ? "M 4 2 L 14 8 L 4 14 Z" : "M 8 2 L 8 12 M 3.5 7.5 L 8 12 L 12.5 7.5 M 3 14.5 L 13 14.5";
+                                fill: msg.media == "video" ? white : transparent;
+                                stroke: white;
+                                stroke-width: 1.6px;
+                            }
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.action("open", ""); }
+                        }
+                    }
+                    if msg.voice: VoicePlayer {
+                        msg-id: msg.id;
+                        bars: msg.wave;
+                        duration: msg.duration;
+                        mine: msg.mine;
+                    }
+                    if msg.media != "" && msg.media != "poll" && !msg.voice && !msg.has-thumb && !msg.deleted: Rectangle {
+                        height: 32px;
+                        border-radius: 10px;
+                        background: media-ta.has-hover ? #ffffff26 : #ffffff14;
+                        Text {
+                            text: "Aç / indir";
+                            color: Theme.text;
+                            font-size: 12px;
+                        }
+                        media-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.action("open", ""); }
+                        }
+                    }
+                    if !bubble.sticker && !msg.voice: Text {
+                        text: msg.deleted ? (msg.mine ? "Bu mesajı sildin" : "Bu mesaj silindi") : msg.text;
+                        color: msg.deleted ? Theme.muted : Theme.text;
+                        font-italic: msg.deleted;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                    }
+                    if msg.voice && msg.transcript != "": NoteText {
+                        title: "Yazıya döküldü";
+                        body: msg.transcript;
+                        mine: msg.mine;
+                    }
+                    if msg.translation != "" && !msg.deleted: NoteText {
+                        title: msg.translation-label;
+                        body: msg.translation;
+                        mine: msg.mine;
+                    }
+                    if msg.busy != "": Text {
+                        text: msg.busy;
+                        color: Theme.faint;
+                        font-size: 11px;
+                        font-italic: true;
+                    }
+                    if msg.voice && msg.transcript == "" && msg.busy == "": HorizontalLayout {
+                        alignment: start;
+                        TextChip {
+                            label: "Yazıya dök";
+                            clicked => { root.action("transcribe", ""); }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 4px;
+                        if msg.status == "failed": Text {
+                            text: "Gönderilemedi";
+                            color: Theme.danger;
+                            font-size: 10px;
+                            vertical-alignment: center;
+                        }
+                        if msg.pinned: VerticalLayout {
+                            alignment: center;
+                            PinIcon { tint: Theme.faint; height: 10px; width: 9px; }
+                        }
+                        if msg.edited && !msg.deleted: Text {
+                            text: "düzenlendi";
+                            color: Theme.faint;
+                            font-size: 10px;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: msg.time;
+                            color: Theme.faint;
+                            font-size: 10px;
+                            vertical-alignment: center;
+                        }
+                        if msg.mine && !msg.deleted && (msg.status == "sent" || msg.status == "delivered" || msg.status == "read"): VerticalLayout {
+                            alignment: center;
+                            Ticks { level: msg.status == "read" ? 3 : msg.status == "delivered" ? 2 : 1; }
+                        }
+                        if msg.mine && msg.status == "pending": VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 8px;
+                                height: 8px;
+                                border-radius: 4px;
+                                border-width: 1.2px;
+                                border-color: Theme.faint;
+                            }
+                        }
+                    }
+                }
+            }
+    }
+    if msg.reactions != "": HorizontalLayout {
+        alignment: msg.mine ? LayoutAlignment.end : LayoutAlignment.start;
+        padding-left: 10px;
+        padding-right: 10px;
+        Rectangle {
+            height: 24px;
+            width: rt.preferred-width + 16px;
+            border-radius: 12px;
+            background: #26282ee8;
+            border-width: 1px;
+            border-color: Theme.edge;
+            rt := Text { text: msg.reactions; color: Theme.text; font-size: 13px; font-family: "Segoe UI Emoji"; }
+        }
+    }
+}
+
+component SendButton inherits Rectangle {
+    in property <bool> enabled;
+    in property <bool> editing;
+    callback clicked;
+    width: 42px;
+    height: 42px;
+    border-radius: 21px;
+    background: !enabled ? Theme.hover : Theme.accent-fill;
+    border-width: 1px;
+    border-color: enabled ? #ffffff40 : Theme.edge-soft;
+    opacity: ta.pressed ? 0.8 : 1;
+    drop-shadow-blur: enabled ? 16px : 0px;
+    drop-shadow-color: #9db4d650;
+    Path {
+        width: 16px;
+        height: 16px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: root.editing ? "M 2 8.5 L 6 12.5 L 14 3.5" : "M 8 14 L 8 2 M 3 7 L 8 2 L 13 7";
+        stroke: root.enabled ? white : Theme.muted;
+        stroke-width: 2px;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    accessible-role: button;
+    accessible-label: "Gönder";
+    accessible-action-default => { root.clicked(); }
+}
+
+// Single clean frosted pill for typing: no inner box, no underline.
+component GlassField inherits Rectangle {
+    in property <string> placeholder;
+    in-out property <string> text;
+    in property <length> radius: 21px;
+    callback edited(string);
+    callback accepted(string);
+    out property <bool> has-focus: ti.has-focus;
+    height: 42px;
+    border-radius: radius;
+    background: ti.has-focus ? #ffffff16 : #ffffff0d;
+    border-width: 1px;
+    border-color: ti.has-focus ? #ffffff38 : Theme.edge-soft;
+    animate background, border-color { duration: 150ms; }
+    accessible-role: text-input;
+    accessible-value <=> text;
+    accessible-placeholder-text: placeholder;
+    accessible-action-set-value(v) => { text = v; edited(v); }
+
+    public function focus-text() {
+        ti.focus();
+    }
+
+    Rectangle {
+        x: root.radius;
+        y: 1px;
+        width: parent.width - 2 * root.radius;
+        height: 1px;
+        background: @linear-gradient(90deg, #ffffff00 0%, #ffffff40 50%, #ffffff00 100%);
+    }
+    if root.text == "": Text {
+        x: 16px;
+        width: parent.width - 32px;
+        text: root.placeholder;
+        color: Theme.faint;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    ti := TextInput {
+        x: 16px;
+        width: parent.width - 32px;
+        height: parent.height;
+        text <=> root.text;
+        color: Theme.text;
+        selection-background-color: #9db4d660;
+        vertical-alignment: center;
+        single-line: true;
+        accessible-role: none;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(self.text); }
+    }
+}
+
+// Round, quiet icon button for the compose bar.
+component ToolButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> active;
+    callback clicked;
+    width: 38px;
+    height: 38px;
+    border-radius: 19px;
+    background: active ? #ffffff1c : ta.has-hover ? #ffffff12 : transparent;
+    animate background { duration: 120ms; }
+    Path {
+        width: 18px;
+        height: 18px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: root.icon;
+        stroke: ta.has-hover || root.active ? Theme.text : Theme.muted;
+        stroke-width: 1.4px;
+        fill: transparent;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
+}
+
+global Icons {
+    out property <string> clip: "M 11 5 L 5.5 10.5 A 1.6 1.6 0 0 0 7.8 12.8 L 13 7.5 A 3 3 0 0 0 8.8 3.2 L 3.5 8.5 A 4.3 4.3 0 0 0 9.6 14.6 L 14 10";
+    out property <string> sticker: "M 2 2 L 14 2 L 14 9 L 9 14 L 2 14 Z M 14 9 L 9 9 L 9 14 M 5.5 5.5 L 5.5 6.5 M 10.5 5.5 L 10.5 6.5";
+    out property <string> doc: "M 4 1.5 L 10 1.5 L 13 4.5 L 13 14.5 L 4 14.5 Z M 10 1.5 L 10 4.5 L 13 4.5 M 6 8 L 11 8 M 6 11 L 11 11";
+    out property <string> photo: "M 1.5 3 L 14.5 3 L 14.5 13 L 1.5 13 Z M 1.5 11 L 5.5 7 L 9 10.5 L 11 8.5 L 14.5 12 M 11 5.5 L 11.5 5.5";
+    out property <string> audio: "M 2.5 11 L 2.5 8 A 5.5 5.5 0 0 1 13.5 8 L 13.5 11 M 2 10 L 4.5 10 L 4.5 14 L 2 14 Z M 11.5 10 L 14 10 L 14 14 L 11.5 14 Z";
+    out property <string> poll: "M 3 4 L 13 4 M 3 8 L 9 8 M 3 12 L 11 12";
+    out property <string> globe: "M 8 1.5 A 6.5 6.5 0 1 0 8 14.5 A 6.5 6.5 0 1 0 8 1.5 Z M 1.5 8 L 14.5 8 M 8 1.5 C 5.5 4 5.5 12 8 14.5 M 8 1.5 C 10.5 4 10.5 12 8 14.5";
+    out property <string> mic: "M 6 2.5 A 2 2 0 0 1 10 2.5 L 10 8 A 2 2 0 0 1 6 8 Z M 3.5 7.5 A 4.5 4.5 0 0 0 12.5 7.5 M 8 12 L 8 14.5";
+}
+
+component AttachRow inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    in property <color> tint;
+    callback clicked;
+    height: 40px;
+    border-radius: 10px;
+    background: ta.has-hover ? #ffffff14 : transparent;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 14px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: 9px;
+                background: root.tint.with-alpha(0.18);
+                border-width: 1px;
+                border-color: root.tint.with-alpha(0.3);
+                Path {
+                    width: 15px;
+                    height: 15px;
+                    viewbox-width: 16;
+                    viewbox-height: 16;
+                    commands: root.icon;
+                    stroke: root.tint;
+                    stroke-width: 1.4px;
+                }
+            }
+        }
+        Text { text: root.label; color: Theme.text; font-size: 13px; vertical-alignment: center; }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
+}
+
+component ChatView inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <bool> subtitle-live;
+    in property <ChatItem> chat;
+    in property <[MsgItem]> messages;
+    in property <string> pinned-text;
+    in property <int> pinned-count;
+    in property <string> reply-sender;
+    in property <string> reply-text;
+    in property <bool> editing;
+    in-out property <string> draft;
+    in-out property <bool> show-jump;
+    in property <string> toast;
+    in property <[StickerItem]> stickers;
+    callback send(string);
+    callback typed();
+    callback msg-action(string, string, string);
+    callback cancel-compose();
+    // "document" | "media" | "audio" | "sticker-file"
+    callback attach(string);
+    callback send-sticker(string);
+    callback send-poll(string, string, string, string, string);
+    // Voice messages hook in here.
+    callback mic-pressed();
+    in property <bool> show-mic: false;
+    property <bool> poll-open;
+
+    out property <bool> at-bottom: scroller.content-y <= scroller.visible-height - scroller.content-height + 48px;
+    // While true, the view stays on the newest message as the content grows
+    // (new messages, text wrapping after a resize, a chat switch).
+    property <bool> pinned: true;
+    property <length> list-height: msg-list.preferred-height;
+    property <length> view-height: scroller.visible-height;
+    changed list-height => { if self.pinned { self.snap-bottom(); } }
+    changed view-height => { if self.pinned { self.snap-bottom(); } }
+    changed at-bottom => {
+        if self.at-bottom {
+            self.show-jump = false;
+        }
+    }
+
+    function snap-bottom() {
+        scroller.content-y = min(0px, scroller.visible-height - max(scroller.visible-height, msg-list.preferred-height));
+    }
+
+    public function scroll-to-bottom() {
+        root.pinned = true;
+        root.snap-bottom();
+        root.show-jump = false;
+    }
+
+    public function focus-input() {
+        input.focus-text();
+    }
+
+    function submit() {
+        if root.draft != "" {
+            root.send(root.draft);
+            root.draft = "";
+            root.scroll-to-bottom();
+        }
+    }
+
+    VerticalLayout {
+        Rectangle {
+            height: 68px;
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 16px;
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: center;
+                    Avatar { initial: chat.initial; tint: chat.tint; photo: chat.photo; has-photo: chat.has-photo; size: 40px; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Text { text: root.title; color: Theme.text; font-size: 16px; font-weight: 600; overflow: elide; }
+                    if root.subtitle != "": Text {
+                        text: root.subtitle;
+                        color: root.subtitle-live ? Theme.online : Theme.muted;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                }
+                AiHeaderBadge { }
+                if chat.id != "": VerticalLayout {
+                    alignment: center;
+                    ToolButton {
+                        icon: Icons.globe;
+                        active: chat.auto-translate;
+                        label: chat.auto-translate ? "Otomatik çeviriyi kapat" : "Otomatik çeviriyi aç";
+                        clicked => { VoiceState.set-auto-translate(!chat.auto-translate); }
+                    }
+                }
+            }
+            Rectangle {
+                x: 16px;
+                y: parent.height - 1px;
+                width: parent.width - 32px;
+                height: 1px;
+                background: Theme.edge-soft;
+            }
+        }
+
+        if root.pinned-text != "": Rectangle {
+            height: 40px;
+            Glass {
+                x: 14px;
+                y: 6px;
+                width: parent.width - 28px;
+                height: 32px;
+                radius: 12px;
+                shadow: false;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 8px;
+                    VerticalLayout { alignment: center; PinIcon { tint: Theme.accent; } }
+                    Text {
+                        text: root.pinned-text;
+                        color: Theme.text;
+                        font-size: 12px;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    if root.pinned-count > 1: Text {
+                        text: root.pinned-count + " sabit";
+                        color: Theme.muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        scroller := ScrollView {
+            vertical-stretch: 1;
+            content-width: self.visible-width;
+            content-height: max(self.visible-height, msg-list.preferred-height);
+            scrolled => { root.pinned = root.at-bottom; }
+            // Short chats sit at the bottom, like every messenger.
+            msg-list := VerticalLayout {
+                x: 0px;
+                y: max(0px, scroller.visible-height - self.preferred-height);
+                width: parent.width;
+                height: self.preferred-height;
+                padding-top: 14px;
+                padding-bottom: 14px;
+                spacing: 6px;
+                for m in root.messages: VerticalLayout {
+                    spacing: 6px;
+                    if m.day-label != "": HorizontalLayout {
+                        alignment: center;
+                        padding-top: 10px;
+                        padding-bottom: 6px;
+                        Rectangle {
+                            border-radius: 10px;
+                            background: #ffffff12;
+                            border-width: 1px;
+                            border-color: Theme.edge-soft;
+                            HorizontalLayout {
+                                padding: 5px;
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                Text { text: m.day-label; color: Theme.muted; font-size: 11px; }
+                            }
+                        }
+                    }
+                    Bubble {
+                        msg: m;
+                        max-bubble-width: scroller.visible-width * 0.68;
+                        action(a, extra) => { root.msg-action(a, m.id, extra); }
+                    }
+                }
+            }
+        }
+
+        if root.reply-text != "" || root.editing: Rectangle {
+            height: 56px;
+            Glass {
+                x: 14px;
+                y: 6px;
+                width: parent.width - 28px;
+                height: 48px;
+                radius: 14px;
+                shadow: false;
+                HorizontalLayout {
+                    padding-right: 6px;
+                    spacing: 10px;
+                    Rectangle {
+                        width: 3px;
+                        border-radius: 1.5px;
+                        background: Theme.accent-fill;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: root.editing ? "Mesajı düzenle" : root.reply-sender;
+                            color: #bccbe2;
+                            font-size: 12px;
+                            font-weight: 600;
+                        }
+                        Text {
+                            text: root.reply-text;
+                            color: Theme.muted;
+                            font-size: 12px;
+                            overflow: elide;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            glyph: "✕";
+                            clicked => { root.cancel-compose(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 70px;
+            HorizontalLayout {
+                padding: 14px;
+                padding-top: 12px;
+                padding-left: 10px;
+                spacing: 6px;
+                VerticalLayout {
+                    alignment: center;
+                    attach-btn := ToolButton {
+                        icon: Icons.clip;
+                        label: "Ekle";
+                        clicked => { attach-menu.show(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    ToolButton {
+                        icon: Icons.sticker;
+                        label: "Çıkartmalar";
+                        clicked => { sticker-menu.show(); }
+                    }
+                }
+                input := GlassField {
+                    horizontal-stretch: 1;
+                    placeholder: root.editing ? "Yeni metin" : "Mesaj yaz";
+                    text <=> root.draft;
+                    edited => { root.typed(); }
+                    accepted => { root.submit(); }
+                }
+                if root.show-mic && root.draft == "": VerticalLayout {
+                    alignment: center;
+                    ToolButton {
+                        icon: Icons.mic;
+                        label: "Sesli mesaj";
+                        clicked => { root.mic-pressed(); }
+                    }
+                }
+                SendButton {
+                    enabled: root.draft != "";
+                    editing: root.editing;
+                    clicked => {
+                        root.submit();
+                        input.focus-text();
+                    }
+                }
+            }
+            if VoiceState.recording: Rectangle {
+                // Opaque, close to the glass panel's own tone, so the text
+                // field underneath does not show through.
+                background: #2b2c2f;
+                border-radius: 20px;
+                RecordingBar {
+                    x: 10px;
+                    y: 13px;
+                    width: parent.width - 24px;
+                    height: 42px;
+                }
+            }
+            attach-menu := PopupWindow {
+                x: 10px;
+                y: -self.height - 6px;
+                width: 236px;
+                MenuPanel {
+                    AttachRow { label: "Belge"; icon: Icons.doc; tint: #a9b8ff; clicked => { root.attach("document"); } }
+                    AttachRow { label: "Fotoğraflar ve videolar"; icon: Icons.photo; tint: #8fc8ff; clicked => { root.attach("media"); } }
+                    AttachRow { label: "Ses"; icon: Icons.audio; tint: #f0b48c; clicked => { root.attach("audio"); } }
+                    AttachRow { label: "Anket"; icon: Icons.poll; tint: #e8d38c; clicked => { root.poll-open = true; } }
+                    AttachRow { label: "Yeni çıkartma"; icon: Icons.sticker; tint: #8fd6b4; clicked => { root.attach("sticker-file"); } }
+                }
+            }
+            sticker-menu := PopupWindow {
+                x: 52px;
+                y: -self.height - 6px;
+                width: 316px;
+                MenuPanel {
+                    Text {
+                        text: "Çıkartmalar";
+                        color: Theme.muted;
+                        font-size: 12px;
+                        font-weight: 600;
+                    }
+                    if root.stickers.length == 0: Text {
+                        text: "Henüz çıkartma yok. Gelen çıkartmalar burada birikir; dosyadan eklemek için 📎 > Yeni çıkartma.";
+                        color: Theme.faint;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    if root.stickers.length > 0: Flickable {
+                        height: min(300px, ceil(root.stickers.length / 4) * 74px);
+                        content-height: ceil(root.stickers.length / 4) * 74px;
+                        for st[i] in root.stickers: Rectangle {
+                            x: mod(i, 4) * 74px;
+                            y: floor(i / 4) * 74px;
+                            width: 70px;
+                            height: 70px;
+                            border-radius: 12px;
+                            background: sta.has-hover ? #ffffff16 : transparent;
+                            Image {
+                                width: 60px;
+                                height: 60px;
+                                source: st.image;
+                                image-fit: contain;
+                            }
+                            sta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.send-sticker(st.id); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Poll composer, opened from the attach menu.
+    if root.poll-open: Rectangle {
+        background: #0000005a;
+        TouchArea { clicked => { root.poll-open = false; } }
+        Rectangle {
+            width: min(400px, parent.width - 40px);
+            height: poll-box.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 20px;
+            background: #2b2d33;
+            border-width: 1px;
+            border-color: Theme.edge;
+            drop-shadow-blur: 30px;
+            drop-shadow-offset-y: 10px;
+            drop-shadow-color: #00000066;
+            TouchArea { }
+          poll-box := VerticalLayout {
+            padding: 18px;
+            spacing: 8px;
+            Text {
+                text: "Anket oluştur";
+                color: Theme.text;
+                font-size: 16px;
+                font-weight: 600;
+            }
+            Rectangle { height: 6px; }
+            pq := GlassField { placeholder: "Soru"; }
+            Rectangle { height: 6px; }
+            p1 := GlassField { height: 38px; radius: 19px; placeholder: "Seçenek 1"; }
+            p2 := GlassField { height: 38px; radius: 19px; placeholder: "Seçenek 2"; }
+            p3 := GlassField { height: 38px; radius: 19px; placeholder: "Seçenek 3 (isteğe bağlı)"; }
+            p4 := GlassField { height: 38px; radius: 19px; placeholder: "Seçenek 4 (isteğe bağlı)"; }
+            Rectangle { height: 8px; }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                MenuRow {
+                    width: 90px;
+                    label: "Vazgeç";
+                    clicked => { root.poll-open = false; }
+                }
+                PrimaryButton {
+                    width: 110px;
+                    label: "Gönder";
+                    enabled: pq.text != "" && p1.text != "" && p2.text != "";
+                    clicked => {
+                        root.send-poll(pq.text, p1.text, p2.text, p3.text, p4.text);
+                        root.poll-open = false;
+                    }
+                }
+            }
+          }
+        }
+    }
+
+    // "Jump to newest" button, shown when new messages arrive while scrolled up.
+    if root.show-jump: Rectangle {
+        x: parent.width - self.width - 26px;
+        y: parent.height - 70px - self.height - 16px - (root.editing || root.reply-text != "" ? 50px : 0px);
+        width: 42px;
+        height: 42px;
+        border-radius: 21px;
+        background: #2c2e34e6;
+        border-width: 1px;
+        border-color: Theme.edge;
+        drop-shadow-blur: 14px;
+        drop-shadow-color: #00000070;
+        Path {
+            width: 14px;
+            height: 14px;
+            viewbox-width: 14;
+            viewbox-height: 14;
+            commands: "M 7 2 L 7 12 M 2.5 7.5 L 7 12 L 11.5 7.5";
+            stroke: Theme.text;
+            stroke-width: 1.8px;
+        }
+        Rectangle {
+            x: parent.width - 11px;
+            y: 0px;
+            width: 11px;
+            height: 11px;
+            border-radius: 5.5px;
+            background: Theme.accent-fill;
+        }
+        jump := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.scroll-to-bottom(); }
+        }
+    }
+
+    if root.toast != "": Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 68px + 14px;
+        width: toast-text.preferred-width + 32px;
+        height: 34px;
+        border-radius: 17px;
+        background: #2c2e34ee;
+        border-width: 1px;
+        border-color: Theme.edge;
+        drop-shadow-blur: 14px;
+        drop-shadow-color: #00000070;
+        toast-text := Text {
+            text: root.toast;
+            color: Theme.text;
+            font-size: 12px;
+        }
+    }
+}
+
+// Window caption drawn in the app's own style: drag anywhere, double click
+// to maximize, and quiet round controls on the right.
+component CaptionButton inherits Rectangle {
+    in property <string> kind; // "min" | "max" | "restore" | "close"
+    callback clicked;
+    width: 40px;
+    height: 28px;
+    border-radius: 9px;
+    background: ta.has-hover ? (kind == "close" ? #e0646f : #ffffff16) : transparent;
+    animate background { duration: 120ms; }
+    Path {
+        width: 10px;
+        height: 10px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        stroke: ta.has-hover && kind == "close" ? white : Theme.muted;
+        stroke-width: 1.2px;
+        commands: kind == "min" ? "M 0 5 L 10 5"
+            : kind == "max" ? "M 0.5 0.5 L 9.5 0.5 L 9.5 9.5 L 0.5 9.5 Z"
+            : kind == "restore" ? "M 2.5 2.5 L 9.5 2.5 L 9.5 9.5 L 2.5 9.5 Z M 0.5 7 L 0.5 0.5 L 7 0.5"
+            : "M 0.5 0.5 L 9.5 9.5 M 9.5 0.5 L 0.5 9.5";
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+    accessible-role: button;
+    accessible-label: kind == "min" ? "Küçült" : kind == "close" ? "Kapat" : "Büyüt";
+    accessible-action-default => { root.clicked(); }
+}
+
+component TitleBar inherits Rectangle {
+    in property <int> unread;
+    in property <bool> maximized;
+    callback drag;
+    callback toggle-maximize;
+    callback minimize;
+    callback close;
+    TouchArea {
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                root.drag();
+            }
+        }
+        double-clicked => { root.toggle-maximize(); }
+    }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 6px;
+        spacing: 8px;
+        Image {
+            width: 16px;
+            height: 16px;
+            y: (parent.height - self.height) / 2;
+            source: @image-url("../assets/icon.png");
+        }
+        Text {
+            text: "Hafif";
+            color: Theme.muted;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        if root.unread > 0: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 18px;
+                width: max(18px, ut.preferred-width + 10px);
+                border-radius: 9px;
+                background: #ffffff18;
+                border-width: 1px;
+                border-color: Theme.edge-soft;
+                ut := Text { text: root.unread; color: Theme.text; font-size: 11px; font-weight: 600; }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        HorizontalLayout {
+            spacing: 2px;
+            alignment: end;
+            VerticalLayout {
+                alignment: center;
+                CaptionButton { kind: "min"; clicked => { root.minimize(); } }
+            }
+            VerticalLayout {
+                alignment: center;
+                CaptionButton { kind: root.maximized ? "restore" : "max"; clicked => { root.toggle-maximize(); } }
+            }
+            VerticalLayout {
+                alignment: center;
+                CaptionButton { kind: "close"; clicked => { root.close(); } }
+            }
+        }
+    }
+}
 
 export component AppWindow inherits Window {
     in property <int> total-unread;
     title: total-unread > 0 ? "Hafif (" + total-unread + ")" : "Hafif";
-    preferred-width: 1280px;
-    preferred-height: 800px;
-    min-width: 980px;
-    min-height: 560px;
-    background: #050b1f;
+    icon: @image-url("../assets/icon.png");
+    preferred-width: 1200px;
+    preferred-height: 780px;
+    min-width: 820px;
+    min-height: 520px;
+    background: Theme.base;
     default-font-size: 14px;
-    // The system title bar does not match the glass look; ours replaces it.
+    // Our own glass title bar replaces the system one.
     no-frame: true;
-    icon: @image-url("assets/icon-256.png");
-
     in property <bool> is-maximized;
-    callback start-drag();
-    callback start-resize(string);
-    callback minimize();
+    callback drag-window();
     callback toggle-maximize();
+    callback minimize();
     callback close-window();
+    callback resize-window(string);
 
-    init => {
-        Backdrop.width = self.width;
-        Backdrop.height = self.height;
-    }
-    changed width => { Backdrop.width = self.width; }
-    changed height => { Backdrop.height = self.height; }
-
-    in property <View> view: View.connecting;
+    // "connecting" | "login" | "main"
+    in property <string> view: "connecting";
     in property <string> connection-status;
     in property <bool> online;
 
@@ -60,39 +1680,41 @@ export component AppWindow inherits Window {
     in property <bool> has-qr;
     in property <string> pair-code;
     in property <string> login-status;
+    in-out property <string> phone;
     callback request-pair-code(string);
 
     // main
     in property <[ChatItem]> chats;
-    in property <[ChatItem]> pinned;
-    in-out property <ListFilter> list-filter;
-    in property <int> unread-chats;
-    in property <int> archived-chats;
     in-out property <string> current-chat-id;
     in property <ChatItem> current-chat;
     in property <string> current-subtitle;
-    in property <bool> current-read-only;
-    in property <bool> current-pinned;
-    in property <bool> current-muted;
-    in property <bool> current-archived;
+    in property <bool> current-subtitle-live;
     in property <[MsgItem]> messages;
     in-out property <string> search;
+    in-out property <string> filter: "all";
+    in property <string> pinned-text;
+    in property <int> pinned-count;
+    in-out property <string> reply-id;
+    in property <string> reply-sender;
+    in property <string> reply-text;
+    in-out property <string> editing-id;
     callback open-chat(string);
-    callback toggle-community(string);
     callback search-changed(string);
-    callback filter-changed();
+    callback filter-changed(string);
     callback send-text(string, string);
-    callback retry-send(string, string);
-    callback load-older();
-    callback open-media(string, string);
-    callback attach();
-    in property <bool> drop-hover;
-    callback copy-text(string);
-    callback chat-action(string, ChatAction);
+    callback typed(string);
+    callback msg-action(string, string, string);
+    callback chat-action(string, string);
+    callback cancel-compose();
+    in property <[StickerItem]> stickers;
+    callback attach(string);
+    callback send-sticker(string);
+    callback send-poll(string, string, string, string, string);
+    in property <bool> show-mic;
+    callback mic-pressed();
     in-out property <string> draft;
     in-out property <bool> show-jump;
     in property <string> toast;
-    in-out property <bool> show-settings;
 
     public function scroll-to-bottom() {
         chat-view.scroll-to-bottom();
@@ -102,134 +1724,231 @@ export component AppWindow inherits Window {
         chat-view.focus-input();
     }
 
-    public pure function bottom-offset() -> length {
-        chat-view.bottom-offset()
-    }
-
-    public function keep-bottom-offset(offset: length) {
-        chat-view.keep-bottom-offset(offset);
-    }
-
     public pure function at-bottom() -> bool {
         chat-view.at-bottom
     }
 
-    // The photo behind everything, darkened towards the bottom so text on
-    // the glass stays readable.
-    if !Settings.show-background: Rectangle {
-        background: @radial-gradient(circle, #1c2d63 0%, #0a1230 60%, #050914 100%);
-    }
-    if Settings.show-background: Image {
-        width: root.width;
-        height: root.height;
-        source: @image-url("assets/background.jpg");
-        image-fit: cover;
-    }
-    Rectangle {
-        background: @linear-gradient(180deg, Colors.black.with-alpha(0.6 * Settings.dim) 0%, Colors.black.with-alpha(0.15 + 0.6 * Settings.dim) 100%);
+    Backdrop { }
+
+    if root.view == "connecting": Rectangle {
+        VerticalLayout {
+            alignment: center;
+            spacing: 10px;
+            Text { text: "Hafif"; font-size: 38px; font-weight: 700; color: Theme.text; horizontal-alignment: center; }
+            Text { text: root.connection-status; color: Theme.muted; horizontal-alignment: center; }
+        }
     }
 
-    if root.view == View.connecting: Splash {
-        logo: true;
-        title: "Hafif";
-        subtitle: root.connection-status;
-    }
-
-    if root.view == View.login: LoginView {
+    if root.view == "login": LoginView {
         qr: root.qr;
         has-qr: root.has-qr;
         pair-code: root.pair-code;
         status: root.login-status;
+        phone <=> root.phone;
         request-pair-code(p) => { root.request-pair-code(p); }
     }
 
     HorizontalLayout {
-        visible: root.view == View.main;
-        padding: 24px;
-        padding-top: 52px;
-        spacing: 20px;
+        visible: root.view == "main";
+        padding: 12px;
+        padding-top: 40px;
+        spacing: 12px;
 
-        // Above the chat window, so the rail's hover labels are not hidden
-        // behind it.
-        VerticalLayout {
-            alignment: center;
-            z: 10;
-            NavRail {
-                filter <=> root.list-filter;
-                unread-chats: root.unread-chats;
-                archived-chats: root.archived-chats;
-                filter-changed => { root.filter-changed(); }
-                open-settings => { root.show-settings = true; }
+        Glass {
+            width: 372px;
+            VerticalLayout {
+                padding-top: 6px;
+                HorizontalLayout {
+                    height: 58px;
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    Text { text: "Sohbetler"; color: Theme.text; font-size: 22px; font-weight: 700; vertical-alignment: center; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: end;
+                        horizontal-stretch: 1;
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                glyph: "✨";
+                                clicked => { AiState.settings-open = true; }
+                                accessible-role: button;
+                                accessible-label: "Asistan ayarları aç";
+                                accessible-action-default => { AiState.settings-open = true; }
+                            }
+                        }
+                        if !root.online: Text {
+                            text: root.connection-status;
+                            color: Theme.muted;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            max-width: 190px;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 9px;
+                                height: 9px;
+                                border-radius: 4.5px;
+                                background: root.online ? Theme.online : Theme.warn;
+                                drop-shadow-blur: 8px;
+                                drop-shadow-color: root.online ? Theme.online : Theme.warn;
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    padding-bottom: 10px;
+                    GlassField {
+                        height: 38px;
+                        radius: 19px;
+                        placeholder: "Ara";
+                        text <=> root.search;
+                        edited(t) => { root.search-changed(t); }
+                    }
+                }
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-bottom: 8px;
+                    spacing: 5px;
+                    alignment: start;
+                    for f in [
+                        { key: "all", label: "Tümü" },
+                        { key: "unread", label: "Okunmamış" },
+                        { key: "groups", label: "Gruplar" },
+                        { key: "communities", label: "Topluluklar" },
+                        { key: "archived", label: "Arşiv" },
+                    ]: Chip {
+                        label: f.label;
+                        active: root.filter == f.key;
+                        clicked => {
+                            root.filter = f.key;
+                            root.filter-changed(f.key);
+                        }
+                    }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    ListView {
+                        for c in root.chats: ChatRow {
+                            chat: c;
+                            active: c.id == root.current-chat-id;
+                            clicked => {
+                                root.current-chat-id = c.id;
+                                root.open-chat(c.id);
+                            }
+                            action(a) => { root.chat-action(a, c.id); }
+                        }
+                    }
+                    if root.chats.length == 0: Text {
+                        y: 40px;
+                        height: 20px;
+                        text: root.search != "" ? "Sonuç yok"
+                            : root.filter == "unread" ? "Okunmamış sohbet yok"
+                            : root.filter == "archived" ? "Arşiv boş"
+                            : root.filter == "communities" ? "Topluluk sohbeti yok"
+                            : root.filter == "groups" ? "Grup yok"
+                            : "Sohbetler yükleniyor…";
+                        color: Theme.muted;
+                        horizontal-alignment: center;
+                    }
+                }
             }
         }
 
-        Rectangle {
+        Glass {
             horizontal-stretch: 1;
+            clip: true;
             chat-view := ChatView {
                 visible: root.current-chat-id != "";
-                chat: root.current-chat;
+                title: root.current-chat.name;
                 subtitle: root.current-subtitle;
+                subtitle-live: root.current-subtitle-live;
+                chat: root.current-chat;
                 messages: root.messages;
+                pinned-text: root.pinned-text;
+                pinned-count: root.pinned-count;
+                reply-sender: root.reply-sender;
+                reply-text: root.reply-text;
+                editing: root.editing-id != "";
                 draft <=> root.draft;
                 show-jump <=> root.show-jump;
                 toast: root.toast;
-                read-only: root.current-read-only;
-                pinned: root.current-pinned;
-                muted: root.current-muted;
-                archived: root.current-archived;
                 send(t) => { root.send-text(root.current-chat-id, t); }
-                retry(id) => { root.retry-send(root.current-chat-id, id); }
-                load-older => { root.load-older(); }
-                open-media(id) => { root.open-media(root.current-chat-id, id); }
-                attach => { root.attach(); }
-                drop-hover: root.drop-hover;
-                copy(t) => { root.copy-text(t); }
-                action(a) => { root.chat-action(root.current-chat-id, a); }
+                typed => { root.typed(root.current-chat-id); }
+                msg-action(a, id, extra) => { root.msg-action(a, id, extra); }
+                cancel-compose => { root.cancel-compose(); }
+                stickers: root.stickers;
+                show-mic: root.show-mic;
+                attach(k) => { root.attach(k); }
+                send-sticker(id) => { root.send-sticker(id); }
+                send-poll(q, a, b, c, d) => { root.send-poll(q, a, b, c, d); }
+                mic-pressed => { root.mic-pressed(); }
             }
-            if root.current-chat-id == "": Splash {
-                title: "Bir sohbet seç";
-                title-size: 22px;
-                title-weight: 600;
-                subtitle: "Mesajların uçtan uca şifreli.";
+            if root.current-chat-id == "": Rectangle {
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        alignment: center;
+                        Image {
+                            width: 72px;
+                            height: 72px;
+                            source: @image-url("../assets/icon.png");
+                        }
+                    }
+                    Text { text: "Bir sohbet seç"; color: Theme.text; font-size: 20px; font-weight: 600; horizontal-alignment: center; }
+                    Text { text: "Mesajların uçtan uca şifreli."; color: Theme.muted; horizontal-alignment: center; }
+                }
+                TouchArea { }
             }
         }
 
-        ChatsPanel {
-            width: 360px;
-            chats: root.chats;
-            pinned: root.pinned;
-            current-chat-id: root.current-chat-id;
-            filter: root.list-filter;
-            online: root.online;
-            connection-status: root.connection-status;
-            search <=> root.search;
-            search-changed(t) => { root.search-changed(t); }
-            toggle-community(id) => { root.toggle-community(id); }
-            chat-action(id, a) => { root.chat-action(id, a); }
-            copy-text(t) => { root.copy-text(t); }
-            open-chat(id) => {
-                root.current-chat-id = id;
-                root.open-chat(id);
-            }
+        if AiState.panel-open && root.current-chat-id != "": AiPanel {
+            width: 340px;
         }
     }
 
+    if AiState.settings-open: AiSettings { }
+
     TitleBar {
+        x: 0;
         y: 0;
-        width: root.width;
+        width: parent.width;
+        height: 36px;
         unread: root.total-unread;
         maximized: root.is-maximized;
-        start-drag => { root.start-drag(); }
-        minimize => { root.minimize(); }
+        drag => { root.drag-window(); }
         toggle-maximize => { root.toggle-maximize(); }
+        minimize => { root.minimize(); }
         close => { root.close-window(); }
     }
 
-    if root.show-settings: SettingsPanel {
-        close => { root.show-settings = false; }
-    }
-
-    if !root.is-maximized: ResizeEdges {
-        resize(side) => { root.start-resize(side); }
+    // Invisible grips along the edges for resizing the frameless window.
+    if !root.is-maximized: Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        TouchArea { x: 0; y: 6px; width: 5px; height: parent.height - 12px; mouse-cursor: ew-resize;
+            pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.resize-window("w"); } } }
+        TouchArea { x: parent.width - 5px; y: 6px; width: 5px; height: parent.height - 12px; mouse-cursor: ew-resize;
+            pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.resize-window("e"); } } }
+        TouchArea { x: 6px; y: 0; width: parent.width - 12px; height: 4px; mouse-cursor: ns-resize;
+            pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.resize-window("n"); } } }
+        TouchArea { x: 6px; y: parent.height - 5px; width: parent.width - 12px; height: 5px; mouse-cursor: ns-resize;
+            pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.resize-window("s"); } } }
+        TouchArea { x: 0; y: 0; width: 8px; height: 8px; mouse-cursor: nwse-resize;
+            pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.resize-window("nw"); } } }
+        TouchArea { x: parent.width - 8px; y: 0; width: 8px; height: 8px; mouse-cursor: nesw-resize;
+            pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.resize-window("ne"); } } }
+        TouchArea { x: 0; y: parent.height - 8px; width: 8px; height: 8px; mouse-cursor: nesw-resize;
+            pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.resize-window("sw"); } } }
+        TouchArea { x: parent.width - 8px; y: parent.height - 8px; width: 8px; height: 8px; mouse-cursor: nwse-resize;
+            pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.resize-window("se"); } } }
     }
 }

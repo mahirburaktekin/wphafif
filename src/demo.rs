@@ -1,421 +1,321 @@
 //! Sample data for `HAFIF_DEMO`, so the UI can be checked without an account.
+//! Modes: login, main, group, community, long, extras, empty, ai, ai-settings,
+//! voice, voice-live.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use slint::ComponentHandle;
 
-use crate::backend::media;
-use crate::state::Shared;
-use crate::store::{Data, GroupKind, MUTED_FOREVER, Media, MediaKind, Msg};
-use crate::{AppWindow, View, ui};
+use crate::AppWindow;
+use crate::store::{self, Data, Msg, Quote, Reaction, Typing};
+use crate::ui::{self, Shared};
 
-/// (from me, sender, text, seconds ago)
-type SampleMsg = (bool, &'static str, &'static str, i64);
+pub const DM: &str = "905551112233@s.whatsapp.net";
+pub const GROUP: &str = "120363000000000001@g.us";
+pub const COMMUNITY: &str = "120363000000000099@g.us";
+pub const ANNOUNCE: &str = "120363000000000100@g.us";
+pub const BLOCK: &str = "120363000000000101@g.us";
+pub const FRIEND: &str = "4915112345678@s.whatsapp.net";
+
+fn msg(id: &str, me: bool, sender: &str, text: &str, ts: i64) -> Msg {
+    Msg {
+        id: id.into(),
+        from_me: me,
+        sender: if me { "Sen".into() } else { sender.into() },
+        sender_id: if me { String::new() } else { format!("{}@s.whatsapp.net", sender.to_lowercase()) },
+        text: text.into(),
+        ts,
+        ack: store::ACK_READ,
+        seen: true,
+        ..Default::default()
+    }
+}
+
+/// Fills `data` with chats that show every kind of message and chat state.
+pub fn sample(data: &mut Data, now: i64, mode: &str) {
+    // Direct chat: ticks, reply, reaction, pinned and deleted messages.
+    let mut m = vec![
+        msg("a1", false, "Ayşe", "Akşam geliyor musun?", now - 7200),
+        msg("a2", true, "", "Evet 8 gibi oradayım", now - 7000),
+        msg("a3", false, "Ayşe", "Adres: Moda Cad. No 12, zil 3", now - 6800),
+        msg("a4", false, "Ayşe", "", now - 6000),
+        msg("a5", true, "", "Bu fotoğraf nerede çekildi?", now - 5000),
+        msg("a6", false, "Ayşe", "Süper, pizza söyleriz o zaman. Bir de şu Rust projesi ne oldu, uygulama hızlı çalışıyor mu artık?", now - 300),
+        msg("a7", true, "", "Uçuyor 🚀 RAM 30 MB", now - 240),
+        msg("a8", true, "", "Bir de mesaj silme geldi", now - 120),
+        msg("a9", true, "", "Yolda", now - 60),
+    ];
+    m[2].pinned = true;
+    m[3].media = "image".into();
+    m[3].text = "📷 Fotoğraf".into();
+    m[4].quote = Some(Quote { id: "a4".into(), sender: "Ayşe".into(), text: "📷 Fotoğraf".into() });
+    m[4].ack = store::ACK_DELIVERED;
+    m[5].reactions = vec![Reaction { by: String::new(), emoji: "❤️".into() }];
+    m[6].reactions = vec![
+        Reaction { by: "ayse@s.whatsapp.net".into(), emoji: "😂".into() },
+        Reaction { by: String::new(), emoji: "😂".into() },
+    ];
+    m[6].edited = true;
+    m[7].deleted = true;
+    m[8].ack = store::ACK_SENT;
+    if mode == "extras" {
+        m[8].failed = true;
+    }
+    for x in m {
+        data.add_msg(DM, x);
+    }
+    if mode == "long" {
+        for k in 0..40 {
+            data.add_msg(DM, msg(&format!("long-{k}"), k % 3 == 0, "Ayşe", &format!("Uzun sohbet mesajı {k}"), now - 30 + k));
+        }
+    }
+    let c = data.chat_mut(DM);
+    c.name = Some("Ayşe".into());
+    c.pinned = true;
+
+    // Group with several senders and unread messages.
+    for x in [
+        msg("g1", false, "Mert", "Bu hafta kim var?", now - 90000),
+        msg("g2", false, "Can", "Ben varım", now - 86000),
+        msg("g3", true, "", "Ben de", now - 3600),
+        msg("g4", false, "Mert", "Tamam 10 kişi olduk", now - 1300),
+        msg("g5", false, "Can", "Kaleci kim?", now - 1250),
+        msg("g6", false, "Mert", "Saat 21:00, sahayı ayırttım", now - 1200),
+    ] {
+        data.add_msg(GROUP, x);
+    }
+    let g = data.chat_mut(GROUP);
+    g.name = Some("Halı saha".into());
+    g.unread = 3;
+    g.typing = Some(Typing { who: "Mert".into(), until: i64::MAX });
+
+    // A community with its announcement group and one more group.
+    data.communities.insert(COMMUNITY.into(), "Site Sakinleri".into());
+    data.add_msg(ANNOUNCE, msg("c1", false, "Yönetim", "Yarın 10:00-12:00 arası su kesintisi var.", now - 20000));
+    data.add_msg(BLOCK, msg("c2", false, "Selin", "Otopark kapısı yine bozuk", now - 15000));
+    data.chat_mut(ANNOUNCE).name = Some("Duyurular".into());
+    data.chat_mut(BLOCK).name = Some("B Blok".into());
+    data.chat_mut(BLOCK).unread = 1;
+    data.set_community(ANNOUNCE, COMMUNITY, true);
+    data.set_community(BLOCK, COMMUNITY, false);
+
+    data.add_msg("905553334455@s.whatsapp.net", msg("m1", false, "Annem", "Yemek yedin mi oğlum", now - 20000));
+    data.chat_mut("905553334455@s.whatsapp.net").name = Some("Annem".into());
+
+    data.add_msg("905556667788@s.whatsapp.net", msg("e1", true, "", "Dosyayı attım", now - 200000));
+    let e = data.chat_mut("905556667788@s.whatsapp.net");
+    e.name = Some("Emre".into());
+    e.muted_until = i64::MAX;
+
+    let mut photo = msg("p1", false, "", "📷 Fotoğraf", now - 400000);
+    photo.media = "image".into();
+    data.add_msg("905559990011@s.whatsapp.net", photo);
+
+    data.add_msg("905557778899@s.whatsapp.net", msg("o1", false, "Kargo", "Siparişiniz yola çıktı", now - 900000));
+    let o = data.chat_mut("905557778899@s.whatsapp.net");
+    o.name = Some("Kargo".into());
+    o.archived = true;
+
+    if mode.starts_with("voice") {
+        voice_sample(data, now);
+    }
+}
+
+/// Speech-like sample audio (syllables of a few tones) for the voice demo.
+pub fn sample_speech(secs: f32, seed: u32) -> Vec<f32> {
+    let rate = crate::voice::VOICE_RATE as f32;
+    (0..(secs * rate) as usize)
+        .map(|i| {
+            let t = i as f32 / rate;
+            let syllable = ((t * 3.1 + seed as f32).sin() * (t * 1.3).cos()).abs();
+            let pitch = 140.0 + 40.0 * (t * 0.8 + seed as f32).sin();
+            0.5 * syllable * (t * pitch * std::f32::consts::TAU).sin()
+        })
+        .collect()
+}
+
+fn voice_sample(data: &mut Data, now: i64) {
+    let voice = |id: &str, me: bool, secs: u32, seed: u32, ts: i64| {
+        let mut m = msg(id, me, "Lena", "🎤 Ses kaydı", ts);
+        m.media = "audio".into();
+        m.voice = true;
+        m.seconds = secs;
+        m.waveform = crate::voice::waveform(&sample_speech(secs as f32, seed));
+        m
+    };
+    let mut v1 = voice("v1", false, 12, 1, now - 900);
+    v1.transcript = "Hallo! Ich komme morgen gegen acht nach Istanbul, kannst du mich am Flughafen abholen?".into();
+    v1.translation = "Merhaba! Yarın saat sekiz civarı İstanbul'a geliyorum, beni havalimanından alabilir misin?".into();
+    v1.translated_from = "de".into();
+    let mut t1 = msg("t1", false, "Lena", "See you tomorrow, I can't wait!", now - 600);
+    t1.translation = "Yarın görüşürüz, sabırsızlanıyorum!".into();
+    t1.translated_from = "en".into();
+    let v2 = voice("v2", true, 7, 2, now - 300);
+    let mut v3 = voice("v3", false, 23, 3, now - 60);
+    v3.busy = "Yazıya dökülüyor…".into();
+    for m in [v1, t1, v2, v3] {
+        data.add_msg(FRIEND, m);
+    }
+    let f = data.chat_mut(FRIEND);
+    f.name = Some("Lena".into());
+    f.auto_translate = true;
+}
 
 pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
-    fake_sending(app, shared);
     if mode == "login" {
-        app.set_view(View::Login);
+        app.set_view("login".into());
         app.set_pair_code("K7QD-2M9X".into());
         app.set_login_status("Telefonunda: Bağlı cihazlar > Cihaz bağla > Bunun yerine telefon numarasıyla bağla, sonra bu kodu gir.".into());
         app.set_has_qr(false);
         return;
     }
     let now = chrono::Utc::now().timestamp();
-    let chats: [(&str, &str, &[SampleMsg]); 5] = [
-        (
-            "905551112233@s.whatsapp.net",
-            "Ayşe",
-            &[
-                (false, "Ayşe", "Akşam geliyor musun?", 7200),
-                (true, "Sen", "Evet 8 gibi oradayım", 7000),
-                (
-                    false,
-                    "Ayşe",
-                    "Süper, pizza söyleriz o zaman. Bir de şu Rust projesi ne oldu, uygulama hızlı çalışıyor mu artık?",
-                    300,
-                ),
-            ],
-        ),
-        (
-            "120363000000000001@g.us",
-            "Halı saha",
-            &[
-                (false, "Mert", "Bu hafta kim var?", 90000),
-                (false, "Can", "Ben varım", 86000),
-                (true, "Sen", "Ben de", 3600),
-                (false, "Mert", "Tamam 10 kişi olduk", 1200),
-            ],
-        ),
-        ("905553334455@s.whatsapp.net", "Annem", &[(false, "Annem", "Yemek yedin mi oğlum", 20000)]),
-        ("905556667788@s.whatsapp.net", "Emre", &[(true, "Sen", "Dosyayı attım", 200000)]),
-        ("905559990011@s.whatsapp.net", "", &[(false, "", "[Fotoğraf]", 400000)]),
-    ];
     {
         let mut data = shared.data.lock().unwrap();
-        for (i, (id, name, msgs)) in chats.iter().enumerate() {
-            for (j, (me, sender, text, ago)) in msgs.iter().enumerate() {
-                data.add_msg(
-                    id,
-                    Msg {
-                        id: format!("{i}-{j}"),
-                        from_me: *me,
-                        sender: sender.to_string(),
-                        sender_id: String::new(),
-                        text: text.to_string(),
-                        ts: now - ago,
-                        failed: mode == "extras" && *me && i == 0 && j == 1,
-                        media: None,
-                        ..Default::default()
-                    },
-                );
-            }
-            let chat = data.chat_mut(id);
-            if !name.is_empty() {
-                chat.name = Some(name.to_string());
-            }
-            chat.unread = if i == 1 { 3 } else { 0 };
-        }
-        add_community(&mut data, now);
-        // Pinned tiles and an archived chat.
-        for (i, id) in
-            ["905551112233@s.whatsapp.net", "120363000000000102@g.us", "905553334455@s.whatsapp.net"]
-                .iter()
-                .enumerate()
-        {
-            data.chat_mut(id).pinned = now - i as i64;
-        }
-        data.chat_mut("905556667788@s.whatsapp.net").archived = true;
-        if mode == "media" {
-            add_media(shared, &mut data, now);
-        }
-        // Pictures dropped into the demo folder show up as avatars.
-        let ids: Vec<String> = data.chats.keys().cloned().collect();
-        for id in ids {
-            if shared.pic_path(&id).exists() {
-                data.chat_mut(&id).pic_id = Some("demo".into());
-            }
+        *data = Data::default();
+        if mode != "empty" {
+            sample(&mut data, now, mode);
         }
     }
+    if mode != "empty" {
+        demo_stickers(shared, now);
+    }
+    shared.presence.lock().unwrap().insert(DM.into(), "çevrimiçi".into());
+    app.set_view("main".into());
     if mode == "empty" {
-        shared.data.lock().unwrap().chats.clear();
         app.set_connection_status("Bağlantı koptu, tekrar deneniyor…".into());
         app.set_online(false);
-        app.set_view(View::Main);
         ui::refresh(app, shared);
         return;
     }
     app.set_connection_status("Çevrimiçi".into());
     app.set_online(true);
-    app.set_view(View::Main);
     if mode == "extras" {
-        // Shows the jump button and the copy toast together.
+        // Shows the jump button, a reply bar and the copy toast together.
         app.set_toast("Kopyalandı".into());
         let weak = app.as_weak();
-        slint::Timer::single_shot(Duration::from_millis(300), move || {
+        slint::Timer::single_shot(std::time::Duration::from_millis(300), move || {
             if let Some(app) = weak.upgrade() {
                 app.set_show_jump(true);
             }
         });
+    }
+    if mode.starts_with("voice") {
+        // Real files, so the notes play in the demo.
+        let _ = std::fs::create_dir_all(shared.media_dir());
+        for (id, secs, seed) in [("v1", 12.0, 1), ("v2", 7.0, 2), ("v3", 23.0, 3)] {
+            if let Ok(ogg) = crate::voice::encode_ogg(&sample_speech(secs, seed)) {
+                let _ = std::fs::write(crate::voice_ui::ogg_path(shared, id), ogg);
+            }
+        }
+    }
+    let open = match mode {
+        "voice" | "voice-live" => FRIEND,
+        "group" => GROUP,
+        "community" => BLOCK,
+        _ => DM,
+    };
+    if mode == "community" {
+        app.set_filter("communities".into());
+    }
+    ui::open_chat(app, shared, open);
+    if mode == "voice-live" {
+        // A note half played and a recording in progress, for the design.
+        let v = app.global::<crate::VoiceState>();
+        v.set_playing_id("v1".into());
+        v.set_progress(0.42);
+        v.set_elapsed("0:05".into());
+        v.set_recording(true);
+        v.set_rec_time("0:14".into());
+        let bars: Vec<f32> = crate::voice::bars(&crate::voice::waveform(&sample_speech(4.0, 9))).into_iter().take(40).collect();
+        v.set_rec_bars(slint::ModelRc::new(slint::VecModel::from(bars)));
+    }
+    if mode == "extras" {
+        ui::msg_action(app, shared, "reply", "a6", "");
         app.set_draft("Yarın görüşürüz".into());
     }
-    if mode == "community" {
-        app.invoke_toggle_community(COMMUNITY.into());
+    if mode.starts_with("ai") {
+        fill_ai(app, shared);
+        if mode == "ai-settings" {
+            app.global::<crate::AiState>().set_settings_open(true);
+        }
     }
-    app.set_show_settings(mode == "settings");
-    let open = match mode {
-        "group" => "120363000000000001@g.us",
-        "community" => "120363000000000101@g.us",
-        _ => "905551112233@s.whatsapp.net",
-    };
-    app.set_current_chat_id(open.into());
+}
+
+/// Assistant panel with a suggestion and an answer, using a canned model.
+/// Nothing here is written to the real settings file.
+fn fill_ai(app: &AppWindow, shared: &Arc<Shared>) {
+    let ai = &shared.ai;
+    *ai.llm_override.lock().unwrap() = Some(Arc::new(crate::ai::Canned("8 gibi oradayım, pizza bende 🍕".into())));
+    {
+        let mut cfg = ai.cfg.lock().unwrap();
+        cfg.set_mode(DM, crate::ai::Mode::Suggest);
+        if cfg.persona.is_empty() {
+            cfg.persona = "Genel ton: samimi, rahat, esprili.\nHitap: \"kanka\", \"ya\" sık; selamlaşmayı atlar.\n\
+Argo ve yazım: küçük harfle başlar, \"tmm\", \"olur\" gibi kısaltmalar.\nEmoji: az ama yerinde; 😂 ve 🚀 favori.\n\
+Uzunluk: kısa, 3-6 kelime; uzun şeyleri birkaç mesaja böler.\nÖrnek: \"yolda 5 dk\", \"uçuyor 🚀\""
+                .into();
+        }
+    }
+    ai.suggestions.lock().unwrap().insert(DM.into(), "8 gibi oradayım, pizza bende 🍕".into());
+    ai.notes.lock().unwrap().insert(
+        DM.into(),
+        vec![
+            ("you".into(), "Sohbeti özetle".into()),
+            (
+                "ai".into(),
+                "• Akşam 8'de Ayşe'de buluşuyorsunuz, adres sabitlendi.\n• Pizza söylenecek.\n• Ayşe Rust projesinin hızını sordu, sen \"30 MB RAM\" dedin.".into(),
+            ),
+        ],
+    );
+    let g = app.global::<crate::AiState>();
+    g.set_persona(ai.cfg.lock().unwrap().persona.clone().into());
+    g.set_api_key("demo-anahtar".into());
+    g.set_persona_status("142 mesajından oluşturuldu. İstersen düzenleyip kaydet.".into());
+    g.set_panel_open(true);
     ui::refresh(app, shared);
 }
 
-/// Sending in the demo: a message is "sent" after a short wait, or fails
-/// when it contains "hata", so both states and retrying can be tried out.
-fn fake_sending(app: &AppWindow, shared: &Arc<Shared>) {
-    {
-        let s = shared.clone();
-        app.on_chat_action(move |chat, action| {
-            s.apply_action(&chat, ui::chat_action(action));
-        });
-    }
-    fn answer(shared: &Arc<Shared>, chat: String, id: String, ok: bool) {
-        let s = shared.clone();
-        slint::Timer::single_shot(Duration::from_millis(700), move || {
-            let result = if ok { Ok(format!("demo-{id}")) } else { Err("demo".into()) };
-            s.finish_outgoing(&chat, &id, result);
-        });
-    }
-    {
-        let s = shared.clone();
-        app.on_send_text(move |chat, text| {
-            let text = text.trim();
-            if chat.is_empty() || text.is_empty() {
-                return;
-            }
-            let id = s.add_outgoing(&chat, text);
-            answer(&s, chat.into(), id, !text.to_lowercase().contains("hata"));
-        });
-    }
-    {
-        let s = shared.clone();
-        app.on_retry_send(move |chat, id| {
-            // A retry always goes through.
-            if s.take_for_retry(&chat, &id).is_some() {
-                answer(&s, chat.into(), id.into(), true);
-            }
-        });
-    }
-    {
-        let s = shared.clone();
-        let weak = app.as_weak();
-        app.on_open_media(move |chat, id| {
-            let file = {
-                let data = s.data.lock().unwrap();
-                data.chats
-                    .get(chat.as_str())
-                    .and_then(|c| c.msgs.iter().find(|m| m.id == id.as_str()))
-                    .and_then(|m| m.media.as_ref())
-                    .and_then(|m| m.file.clone())
+/// Draws a few simple stickers so the picker and sticker messages have
+/// something to show without an account.
+fn demo_stickers(shared: &Arc<Shared>, now: i64) {
+    let dir = shared.media_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let colors = [[245, 196, 80], [120, 190, 240], [240, 130, 150], [150, 220, 170]];
+    let mut ids = Vec::new();
+    for (i, c) in colors.iter().enumerate() {
+        let mut img = image::RgbaImage::new(256, 256);
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            let (dx, dy) = (x as f32 - 128.0, y as f32 - 128.0);
+            let d = (dx * dx + dy * dy).sqrt();
+            let eye = ((dx - 40.0).powi(2) + (dy + 25.0).powi(2)).sqrt() < 14.0
+                || ((dx + 40.0).powi(2) + (dy + 25.0).powi(2)).sqrt() < 14.0;
+            let smile = (d - 62.0).abs() < 7.0 && dy > 15.0;
+            *p = if d > 118.0 {
+                image::Rgba([0, 0, 0, 0])
+            } else if eye || smile {
+                image::Rgba([40, 40, 48, 255])
+            } else if d > 110.0 {
+                image::Rgba([255, 255, 255, 255])
+            } else {
+                image::Rgba([c[0], c[1], c[2], 255])
             };
-            match file.filter(|f| std::path::Path::new(f).exists()) {
-                Some(f) => ui::open_file(std::path::Path::new(&f)),
-                None => {
-                    if let Some(app) = weak.upgrade() {
-                        ui::show_toast(&app, "Demoda indirme yok");
-                    }
-                }
-            }
-        });
-    }
-    {
-        let s = shared.clone();
-        let weak = app.as_weak();
-        app.on_attach(move || {
-            let Some(app) = weak.upgrade() else { return };
-            for (chat, path, caption) in ui::pick_files(&app) {
-                let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                let (kind, mimetype) = media::classify(&path, size);
-                let preview = (kind == MediaKind::Image)
-                    .then(|| std::fs::read(&path).ok())
-                    .flatten()
-                    .and_then(|b| media::make_jpeg(&b, 720))
-                    .and_then(|(jpeg, _, _)| {
-                        let p = path.with_extension("hafif-preview.jpg");
-                        std::env::temp_dir()
-                            .join("hafif-demo")
-                            .join(p.file_name()?)
-                            .into_os_string()
-                            .into_string()
-                            .ok()
-                            .filter(|p| std::fs::write(p, jpeg).is_ok())
-                    });
-                let id = s.new_local_id();
-                let media = Media {
-                    kind,
-                    mimetype,
-                    size,
-                    file_name: path.file_name().map(|n| n.to_string_lossy().into_owned()),
-                    file: Some(path.to_string_lossy().into_owned()),
-                    preview,
-                    ..Default::default()
-                };
-                s.add_outgoing_media(&chat, &id, &caption, media);
-                answer(&s, chat, id, true);
-            }
-        });
-    }
-}
-
-/// Photos, a sticker, a video, a file and a voice message in Ayşe's chat,
-/// drawn on the spot so nothing has to be shipped.
-fn add_media(shared: &Shared, data: &mut Data, now: i64) {
-    let chat = "905551112233@s.whatsapp.net";
-    let gradient = |w: u32, h: u32, a: [u8; 3], b: [u8; 3]| {
-        image::RgbImage::from_fn(w, h, |x, y| {
-            let t = (x as f32 / w as f32 + y as f32 / h as f32) / 2.0;
-            let mix = |i: usize| (a[i] as f32 * (1.0 - t) + b[i] as f32 * t) as u8;
-            image::Rgb([mix(0), mix(1), mix(2)])
-        })
-    };
-    let save = |img: &image::RgbImage, path: &std::path::Path| {
-        let _ = std::fs::create_dir_all(path.parent().unwrap());
-        let _ = img.save(path);
-        path.to_string_lossy().into_owned()
-    };
-
-    let photo =
-        save(&gradient(1200, 800, [30, 60, 160], [240, 140, 90]), &shared.media_path(chat, "m-photo", "jpg"));
-    let preview = save(
-        &gradient(720, 480, [30, 60, 160], [240, 140, 90]),
-        &shared.media_path(chat, "m-photo", "preview.jpg"),
-    );
-    let video_thumb =
-        save(&gradient(96, 54, [20, 120, 110], [200, 220, 120]), &shared.thumb_path(chat, "m-video"));
-    let loading_thumb =
-        save(&gradient(80, 100, [120, 50, 160], [250, 180, 220]), &shared.thumb_path(chat, "m-loading"));
-    let sticker = shared.media_path(chat, "m-sticker", "webp");
-    let disc = image::RgbaImage::from_fn(256, 256, |x, y| {
-        let (dx, dy) = (x as f32 - 128.0, y as f32 - 128.0);
-        let d = (dx * dx + dy * dy).sqrt();
-        if d < 110.0 { image::Rgba([255, 200 - (d as u8), 60, 255]) } else { image::Rgba([0, 0, 0, 0]) }
-    });
-    let _ = disc.save(&sticker);
-
-    let msgs = [
-        (
-            false,
-            "Dün akşam 🌌",
-            50,
-            Media {
-                kind: MediaKind::Image,
-                width: 1200,
-                height: 800,
-                file: Some(photo),
-                preview: Some(preview),
-                ..Default::default()
-            },
-        ),
-        (
-            true,
-            "",
-            40,
-            Media {
-                kind: MediaKind::Sticker,
-                mimetype: "image/webp".into(),
-                file: Some(sticker.to_string_lossy().into_owned()),
-                ..Default::default()
-            },
-        ),
-        (
-            false,
-            "Konserden kısa bir parça",
-            30,
-            Media {
-                kind: MediaKind::Video,
-                width: 1920,
-                height: 1080,
-                seconds: 42,
-                size: 8_400_000,
-                thumb: Some(video_thumb),
-                ..Default::default()
-            },
-        ),
-        (
-            false,
-            "",
-            20,
-            Media {
-                kind: MediaKind::Document,
-                file_name: Some("Kira sözleşmesi.pdf".into()),
-                size: 1_258_291,
-                ..Default::default()
-            },
-        ),
-        (true, "", 10, Media { kind: MediaKind::Voice, seconds: 17, size: 30_000, ..Default::default() }),
-        (
-            false,
-            "",
-            5,
-            Media {
-                kind: MediaKind::Image,
-                width: 800,
-                height: 1000,
-                size: 2_100_000,
-                thumb: Some(loading_thumb),
-                loading: true,
-                ..Default::default()
-            },
-        ),
-    ];
-    for (i, (me, text, ago, media)) in msgs.into_iter().enumerate() {
-        data.add_msg(
-            chat,
-            Msg {
-                id: format!("m-{i}"),
-                from_me: me,
-                sender: if me { "Sen".into() } else { "Ayşe".into() },
-                text: text.into(),
-                ts: now - ago,
-                media: Some(media),
-                ..Default::default()
-            },
-        );
-    }
-}
-
-const COMMUNITY: &str = "120363000000000100@g.us";
-
-/// A community with an announcement group only admins write in, a muted
-/// group and a few others.
-fn add_community(data: &mut Data, now: i64) {
-    let community = data.chat_mut(COMMUNITY);
-    community.kind = GroupKind::Community;
-    community.name = Some("GDGoC DEÜ | Core Team 2026".into());
-    let groups: [(&str, &str, GroupKind, &[SampleMsg]); 5] = [
-        (
-            "120363000000000101@g.us",
-            "GDGoC DEÜ | Core Team 2026",
-            GroupKind::Announcement,
-            &[(false, "avni gdg", "Etkinlik Fikirleri grubu açıldı, katılmayı unutmayın", 21 * 86400)],
-        ),
-        (
-            "120363000000000102@g.us",
-            "Core Team | Genel",
-            GroupKind::Subgroup,
-            &[(false, "Mehmet Hakan", "Mis gibi keşif oldu bugün", 600)],
-        ),
-        (
-            "120363000000000103@g.us",
-            "CORE TEAM DUYURU",
-            GroupKind::Subgroup,
-            &[(false, "avni gdg", "Mailleri kontrol edelim", 86400)],
-        ),
-        (
-            "120363000000000104@g.us",
-            "FOUNDRY",
-            GroupKind::Subgroup,
-            &[(true, "Sen", "rica ederim basarilar", 4 * 86400)],
-        ),
-        (
-            "120363000000000105@g.us",
-            "Etkinlik Fikirleri",
-            GroupKind::Subgroup,
-            &[(false, "avni gdg", "Grubun açıklamasını güncelledim", 9 * 86400)],
-        ),
-    ];
-    for (i, (id, name, kind, msgs)) in groups.iter().enumerate() {
-        for (j, (me, sender, text, ago)) in msgs.iter().enumerate() {
-            data.add_msg(
-                id,
-                Msg {
-                    id: format!("c{i}-{j}"),
-                    from_me: *me,
-                    sender: sender.to_string(),
-                    sender_id: String::new(),
-                    text: text.to_string(),
-                    ts: now - ago,
-                    failed: false,
-                    media: None,
-                    ..Default::default()
-                },
-            );
         }
-        let chat = data.chat_mut(id);
-        chat.name = Some(name.to_string());
-        chat.kind = *kind;
-        chat.parent = Some(COMMUNITY.into());
-        chat.read_only = *kind == GroupKind::Announcement;
-        match i {
-            1 => {
-                chat.muted_until = MUTED_FOREVER;
-                chat.unread = 12;
-            }
-            2 => chat.unread = 2,
-            _ => {}
+        let mut png = std::io::Cursor::new(Vec::new());
+        if img.write_to(&mut png, image::ImageFormat::Png).is_err() {
+            return;
         }
+        let Ok(webp) = crate::media::make_sticker(png.get_ref()) else { return };
+        let id = format!("st{i}");
+        let _ = std::fs::write(dir.join(format!("{id}.webp")), webp);
+        ids.push(id);
     }
+    let mut data = shared.data.lock().unwrap();
+    for id in ids.iter().rev() {
+        data.remember_sticker(id);
+    }
+    let mut m = msg("st0", false, "Can", "Çıkartma", now - 1100);
+    m.media = "sticker".into();
+    m.has_thumb = true;
+    data.add_msg(GROUP, m);
 }
