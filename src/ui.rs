@@ -14,7 +14,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::backend::{self, Cmd};
 use crate::store::{self, Chat, Data, Filter, Msg, Quote};
-use crate::{AppWindow, ChatItem, MsgItem, StickerItem};
+use crate::{AppWindow, ChatItem, MsgItem, PollOption, StickerItem};
 
 /// Own text messages can be edited for this long, like in WhatsApp.
 const EDIT_WINDOW_SECS: i64 = 15 * 60;
@@ -80,9 +80,15 @@ impl Shared {
                     Some(Quote { id: m.id.clone(), sender: data.sender_name(m).into(), text: m.preview() })
                 });
                 let now = chrono::Utc::now();
+                let mentions = if chat.ends_with("@g.us") {
+                    crate::mentions::outgoing(&text, data.members.get(&chat).map(Vec::as_slice).unwrap_or(&[]))
+                } else {
+                    Vec::new()
+                };
                 data.add_msg(
                     &chat,
                     Msg {
+                        mentions,
                         id: format!("demo-{}", now.timestamp_nanos_opt().unwrap_or_default()),
                         from_me: true,
                         sender: "Sen".into(),
@@ -131,17 +137,20 @@ impl Shared {
                         id: format!("demo-poll-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()),
                         from_me: true,
                         sender: "Sen".into(),
-                        text: format!("📊 {question}\n{}", options.iter().map(|o| format!("○ {o}")).collect::<Vec<_>>().join("\n")),
+                        text: format!("📊 {question}"),
                         ts: chrono::Utc::now().timestamp(),
                         ack: store::ACK_SENT,
                         seen: true,
                         media: "poll".into(),
+                        poll: Some(Box::new(store::Poll { options, selectable: 1, ..Default::default() })),
                         ..Default::default()
                     },
                 );
                 drop(data);
                 self.changed();
             }
+            Cmd::Forward { from, ids, to } => crate::forward::offline(self, &from, &ids, &to),
+            Cmd::Logout { wipe } => crate::account::offline_logout(self, wipe),
             c @ (Cmd::SendVoice { .. } | Cmd::PlayVoice { .. } | Cmd::Transcribe { .. } | Cmd::Translate { .. }) => {
                 crate::voice_ui::offline(self, c)
             }
@@ -227,6 +236,111 @@ thread_local! {
     /// Waveform bars per message, reused so an unchanged message compares
     /// equal and the list is not rebuilt.
     static WAVES: RefCell<HashMap<String, (Vec<u8>, ModelRc<f32>)>> = RefCell::default();
+    /// Poll options per message, kept for the same reason.
+    static POLLS: RefCell<HashMap<String, (Vec<PollOption>, ModelRc<PollOption>)>> = RefCell::default();
+    /// Links found in each message's text.
+    static LINKS: RefCell<HashMap<String, (Vec<SharedString>, ModelRc<SharedString>)>> = RefCell::default();
+}
+
+/// Web addresses in a message ("https://…", "http://…", "www.…"), at most
+/// three, without trailing punctuation, made openable.
+pub fn find_links(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for word in text.split(|c: char| c.is_whitespace() || c == '<' || c == '>' || c == '"') {
+        let lower = word.to_ascii_lowercase();
+        let start = ["https://", "http://", "www."].iter().filter_map(|p| lower.find(p)).min();
+        let Some(start) = start else { continue };
+        let url = word[start..].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '\'', '*', '_', '~']);
+        if url.len() < 8 || !url[url.find("://").map_or(0, |i| i + 3)..].contains('.') {
+            continue;
+        }
+        let url = if url.to_ascii_lowercase().starts_with("www.") { format!("https://{url}") } else { url.to_string() };
+        if !out.contains(&url) {
+            out.push(url);
+        }
+        if out.len() == 3 {
+            break;
+        }
+    }
+    out
+}
+
+/// "github.com/foo" for a chip: the address without scheme or "www.".
+pub fn short_link(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let rest = rest.strip_prefix("www.").unwrap_or(rest).trim_end_matches('/');
+    if rest.chars().count() > 40 { format!("{}…", rest.chars().take(39).collect::<String>()) } else { rest.to_string() }
+}
+
+/// Only web and map links are handed to the system; nothing that could run
+/// a program.
+pub fn safe_to_open(url: &str) -> bool {
+    let l = url.to_ascii_lowercase();
+    (l.starts_with("https://") || l.starts_with("http://")) && !url.chars().any(|c| c.is_control() || c == ' ')
+}
+
+fn links_model(id: &str, items: Vec<SharedString>) -> ModelRc<SharedString> {
+    if items.is_empty() {
+        return ModelRc::default();
+    }
+    LINKS.with_borrow_mut(|p| {
+        if let Some((src, model)) = p.get(id)
+            && *src == items
+        {
+            return model.clone();
+        }
+        let model = ModelRc::new(VecModel::from(items.clone()));
+        p.insert(id.to_string(), (items, model.clone()));
+        model
+    })
+}
+
+/// Name of a voter or other person known by JID ("" is us).
+pub fn person_name(data: &Data, jid: &str) -> String {
+    if jid.is_empty() {
+        return "Sen".into();
+    }
+    data.contacts
+        .get(jid)
+        .or_else(|| data.contacts.get(data.resolve(jid)))
+        .or_else(|| data.names.get(jid))
+        .or_else(|| data.names.get(data.resolve(jid)))
+        .cloned()
+        .unwrap_or_else(|| backend::fallback_name(data, jid))
+}
+
+pub fn poll_options(data: &Data, poll: &store::Poll) -> Vec<PollOption> {
+    let total = poll.voters().max(1) as f32;
+    poll.tally()
+        .into_iter()
+        .map(|t| PollOption {
+            name: t.name.into(),
+            count: t.voters.len() as i32,
+            share: t.voters.len() as f32 / total,
+            mine: t.mine,
+            voters: t.voters.iter().map(|v| person_name(data, v)).collect::<Vec<_>>().join(", ").into(),
+        })
+        .collect()
+}
+
+fn poll_model(id: &str, items: Vec<PollOption>) -> ModelRc<PollOption> {
+    POLLS.with_borrow_mut(|p| {
+        if let Some((src, model)) = p.get(id)
+            && *src == items
+        {
+            return model.clone();
+        }
+        let model = ModelRc::new(VecModel::from(items.clone()));
+        p.insert(id.to_string(), (items, model.clone()));
+        model
+    })
+}
+
+pub fn poll_summary(poll: &store::Poll) -> String {
+    match poll.voters() {
+        0 => "Henüz oy yok".into(),
+        n => format!("{n} kişi oy verdi"),
+    }
 }
 
 fn wave_model(id: &str, waveform: &[u8]) -> ModelRc<f32> {
@@ -253,7 +367,7 @@ fn clear_compose(app: &AppWindow) {
 }
 
 /// Binds the settings page to the saved settings.
-fn install_settings(app: &AppWindow) {
+fn install_settings(app: &AppWindow, shared: &Arc<Shared>) {
     use crate::Settings as Look;
     let st = crate::settings::get();
     let g = app.global::<Look>();
@@ -264,12 +378,17 @@ fn install_settings(app: &AppWindow) {
     g.set_show_background(st.show_background);
     g.set_notifications(st.notifications);
     g.set_notify_preview(st.notify_preview);
+    g.set_stealth_read(st.stealth_read);
+    g.set_stealth_typing(st.stealth_typing);
+    g.set_stealth_online(st.stealth_online);
     let weak = app.as_weak();
+    let shared = shared.clone();
     g.on_changed(move || {
         let Some(app) = weak.upgrade() else { return };
         let g = app.global::<Look>();
         let c = g.get_accent();
-        crate::settings::update(|s| {
+        let was_online = !crate::settings::get().stealth_online;
+        let now = crate::settings::update(|s| {
             s.glass = g.get_glass();
             s.blur = g.get_blur();
             s.dim = g.get_dim();
@@ -277,7 +396,13 @@ fn install_settings(app: &AppWindow) {
             s.show_background = g.get_show_background();
             s.notifications = g.get_notifications();
             s.notify_preview = g.get_notify_preview();
+            s.stealth_read = g.get_stealth_read();
+            s.stealth_typing = g.get_stealth_typing();
+            s.stealth_online = g.get_stealth_online();
         });
+        if was_online == now.stealth_online {
+            shared.send(Cmd::Presence(!now.stealth_online));
+        }
     });
     g.on_test_notification(crate::notify::test_notification);
 }
@@ -311,7 +436,7 @@ fn load_older(app: &AppWindow, s: &Arc<Shared>) {
 }
 
 pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
-    install_settings(app);
+    install_settings(app, shared);
     {
         let s = shared.clone();
         let weak = app.as_weak();
@@ -351,9 +476,10 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
             if !editing.is_empty() {
                 s.send(Cmd::Edit { chat: chat.to_string(), id: editing, text });
             } else {
+                app.global::<crate::MentionState>().set_open(false);
                 s.send(Cmd::Send {
                     chat: chat.to_string(),
-                    text,
+                    text: crate::mentions::take_encoded(&text),
                     reply_to: (!reply.is_empty()).then_some(reply),
                 });
             }
@@ -377,6 +503,7 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
         app.on_typed(move |chat| {
             if let Some(app) = weak.upgrade() {
                 glow_while_typing(&app);
+                crate::mentions::on_draft(&app, &s);
             }
             if !chat.is_empty() {
                 s.send(Cmd::Typing { chat: chat.to_string() });
@@ -403,6 +530,10 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     install_window_controls(app);
     install_compose_extras(app, shared);
     crate::voice_ui::install(app, shared);
+    crate::forward::install(app, shared);
+    crate::account::install(app, shared);
+    crate::schedule::install(app, shared);
+    crate::mentions::install(app, shared);
 
     // "typing…" fades out by itself after a few seconds.
     let s = shared.clone();
@@ -490,7 +621,7 @@ fn pick_file(kind: &str) -> Option<PathBuf> {
     }
     let dialog = rfd::FileDialog::new();
     let dialog = match kind {
-        "media" => dialog.add_filter("Fotoğraf ve video", &["jpg", "jpeg", "png", "gif", "webp", "mp4", "mov", "m4v", "3gp", "webm"]),
+        "media" | "view-once" => dialog.add_filter("Fotoğraf ve video", &["jpg", "jpeg", "png", "gif", "webp", "mp4", "mov", "m4v", "3gp", "webm"]),
         "audio" => dialog.add_filter("Ses", &["mp3", "ogg", "opus", "m4a", "aac", "wav"]),
         "sticker-file" => dialog.add_filter("Resim", &["png", "jpg", "jpeg", "webp", "gif"]),
         _ => dialog,
@@ -657,6 +788,61 @@ pub fn msg_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str, extr
             s.send(Cmd::Transcribe { chat, id });
         }
         "translate" => s.send(Cmd::Translate { chat, id }),
+        "open-url" | "open-link" => {
+            let url = {
+                let data = s.data.lock().unwrap();
+                let Some(m) = data.chats.get(&chat).and_then(|c| c.msgs.iter().find(|m| m.id == id)) else { return };
+                if action == "open-url" {
+                    m.card.as_ref().map(|c| c.url.clone())
+                } else {
+                    let card_url = m.card.as_ref().map(|c| c.url.clone()).unwrap_or_default();
+                    let links: Vec<String> = find_links(&m.text).into_iter().filter(|l| *l != card_url).collect();
+                    extra.parse::<usize>().ok().and_then(|i| links.get(i).cloned())
+                }
+            };
+            match url.filter(|u| safe_to_open(u)) {
+                Some(u) => {
+                    if opener::open_browser(&u).is_err() {
+                        show_toast(app, "Bağlantı açılamadı");
+                    }
+                }
+                None => show_toast(app, "Bağlantı açılamadı"),
+            }
+        }
+        "start-chat" => {
+            let card = {
+                let data = s.data.lock().unwrap();
+                data.chats.get(&chat).and_then(|c| c.msgs.iter().find(|m| m.id == id)).and_then(|m| m.card.clone())
+            };
+            let Some(card) = card.filter(|c| !c.jid.is_empty()) else {
+                show_toast(app, "Bu kişinin WhatsApp numarası kartta yok");
+                return;
+            };
+            {
+                let mut data = s.data.lock().unwrap();
+                let target = data.chat_id(&card.jid);
+                let c = data.chat_mut(&target);
+                if c.name.is_none() && !card.title.is_empty() {
+                    c.name = Some(card.title.clone());
+                }
+                if c.last_ts == 0 {
+                    c.last_ts = chrono::Utc::now().timestamp();
+                }
+            }
+            let target = s.data.lock().unwrap().chat_id(&card.jid);
+            open_chat(app, s, &target);
+        }
+        "vote" => {
+            let next = {
+                let mut data = s.data.lock().unwrap();
+                data.msg_mut(&chat, &id).and_then(|m| m.poll.as_ref()).map(|p| p.toggled(extra))
+            };
+            if let Some(options) = next {
+                s.send(Cmd::Vote { chat, id, options });
+            }
+        }
+        "forward" => crate::forward::start(app, s, &chat, vec![id]),
+        "info" => crate::receipts::show(app, s, &chat, &id),
         _ => log::warn!("unknown message action {action}"),
     }
 }
@@ -679,6 +865,24 @@ pub fn chat_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str) {
                 s.send(Cmd::Translate { chat: chat.clone(), id });
             }
             show_toast(app, "Otomatik çeviri açık");
+        }
+        "block" | "unblock" => s.send(Cmd::Block { chat, block: action == "block" }),
+        a if a.starts_with("ephemeral-") => {
+            let secs: u32 = a.trim_start_matches("ephemeral-").parse().unwrap_or(0);
+            s.send(Cmd::SetEphemeral { chat, secs });
+            show_toast(
+                app,
+                &if secs == 0 {
+                    "Süreli mesajlar kapalı".to_string()
+                } else {
+                    format!("Yeni mesajlar {} sonra kaybolacak", store::ephemeral_label(secs))
+                },
+            );
+        }
+        "stealth-on" | "stealth-off" => {
+            let on = action == "stealth-on";
+            s.send(Cmd::Stealth { chat, on });
+            show_toast(app, if on { "Bu sohbette gizli mod açık" } else { "Gizli mod kapalı" });
         }
         "translate-off" => {
             s.send(Cmd::AutoTranslate { chat, on: false });
@@ -766,14 +970,24 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
             m.limit = PAGE;
         }
         let from = chat.msgs.len().saturating_sub(m.limit);
-        let mut used = std::collections::HashSet::new();
-        let msgs = message_items_from(&data, chat, from, now, |msg| {
-            let shown = shown_media(&mut m.thumbs, &media_dir, msg);
-            used.insert(shown.key.clone());
-            shown
-        });
+        let used = RefCell::new(std::collections::HashSet::new());
+        let thumbs = RefCell::new(std::mem::take(&mut m.thumbs));
+        let msgs = message_items_from(
+            &data,
+            chat,
+            from,
+            now,
+            |msg| {
+                let shown = shown_media(&mut thumbs.borrow_mut(), &media_dir, msg);
+                used.borrow_mut().insert(shown.key.clone());
+                shown
+            },
+            |msg| card_picture(&mut thumbs.borrow_mut(), &media_dir, &msg.id),
+        );
+        m.thumbs = thumbs.into_inner();
         // Decoded photos stay in memory only while their bubble is shown;
-        // profile pictures and stickers are small and kept.
+        // profile pictures, stickers and link cards are small and kept.
+        let used = used.into_inner();
         m.thumbs.retain(|k, _| !is_media_key(k) || used.contains(k));
         if !same_items(&m.messages, &msgs) {
             m.messages.set_vec(msgs);
@@ -797,18 +1011,18 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
         }
     });
 
-    if MODELS.with_borrow(|m| m.sticker_ids != data.stickers) {
-        let items: Vec<StickerItem> = data
-            .stickers
+    let picker = data.picker_stickers();
+    if MODELS.with_borrow(|m| m.sticker_ids != picker) {
+        let items: Vec<StickerItem> = picker
             .iter()
             .filter_map(|id| {
                 let img = MODELS.with_borrow_mut(|m| thumb_for(&mut m.thumbs, &media_dir, id))?;
-                Some(StickerItem { id: id.clone().into(), image: img })
+                Some(StickerItem { id: id.clone().into(), image: img, favorite: data.favorite_stickers.contains(id) })
             })
             .collect();
         MODELS.with_borrow_mut(|m| {
             m.stickers.set_vec(items);
-            m.sticker_ids = data.stickers.clone();
+            m.sticker_ids = picker;
         });
     }
 
@@ -841,8 +1055,10 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
             app.set_pinned_count(0);
         }
     }
+    crate::account::sync_ui(app, &data);
     drop(presence);
     drop(data);
+    crate::schedule::sync_ui(app, s);
     crate::ai::sync_ui(app, s);
 
     if scroll {
@@ -890,6 +1106,21 @@ fn shown_media(cache: &mut HashMap<String, Image>, dir: &std::path::Path, m: &Ms
     MediaShown { picture, ratio, file_label: view.file_label, file_info: view.file_info, loading: view.loading, key }
 }
 
+/// Picture of a link preview or map, saved as `<id>.card.jpg`.
+fn card_picture(cache: &mut HashMap<String, Image>, dir: &std::path::Path, id: &str) -> Option<Image> {
+    let key = format!("card:{id}");
+    if let Some(img) = cache.get(&key) {
+        return Some(img.clone());
+    }
+    let path = dir.join(format!("{}.card.jpg", backend::media_stem(id)));
+    if !path.is_file() {
+        return None;
+    }
+    let img = Image::load_from_path(&path).ok()?;
+    cache.insert(key, img.clone());
+    Some(img)
+}
+
 fn thumb_for(cache: &mut HashMap<String, Image>, dir: &std::path::Path, id: &str) -> Option<Image> {
     if let Some(img) = cache.get(id) {
         return Some(img.clone());
@@ -905,7 +1136,7 @@ fn thumb_for(cache: &mut HashMap<String, Image>, dir: &std::path::Path, id: &str
 }
 
 /// Fills in the profile picture the WhatsApp side saved for this chat.
-fn set_photo(item: &mut ChatItem, data: &Data, media_dir: &std::path::Path) {
+pub(crate) fn set_photo(item: &mut ChatItem, data: &Data, media_dir: &std::path::Path) {
     let Some(pic) = data.avatars.get(item.id.as_str()).filter(|p| !p.is_empty()) else { return };
     let key = format!("avatar:{}:{pic}", item.id);
     let img = MODELS.with_borrow_mut(|m| {
@@ -953,6 +1184,7 @@ pub fn chat_item(data: &Data, c: &Chat, now: i64) -> ChatItem {
     let preview = last
         .map(|m| {
             let line = m.preview();
+            let line = if m.mentions.is_empty() || m.deleted { line } else { crate::mentions::render(data, &line, &m.mentions) };
             if c.is_group() && !m.from_me && !m.deleted {
                 format!("{}: {line}", data.sender_name(m))
             } else {
@@ -976,6 +1208,10 @@ pub fn chat_item(data: &Data, c: &Chat, now: i64) -> ChatItem {
         typing: c.typing_now(now).is_some(),
         last_ack: last.map(ack_level).unwrap_or(0),
         auto_translate: c.auto_translate,
+        stealth: c.stealth,
+        mention: c.mentioned && c.unread > 0,
+        blocked: data.is_blocked(&c.id),
+        ephemeral: store::ephemeral_label(c.ephemeral).into(),
         ..Default::default()
     }
 }
@@ -1007,8 +1243,14 @@ pub fn subtitle(data: &Data, c: &Chat, presence: Option<&str>, now: i64) -> (Str
 }
 
 #[cfg(test)]
-pub fn message_items(data: &Data, c: &Chat, now: i64, media: impl FnMut(&Msg) -> MediaShown) -> Vec<MsgItem> {
-    message_items_from(data, c, 0, now, media)
+pub fn message_items(
+    data: &Data,
+    c: &Chat,
+    now: i64,
+    media: impl FnMut(&Msg) -> MediaShown,
+    card_thumb: impl FnMut(&Msg) -> Option<Image>,
+) -> Vec<MsgItem> {
+    message_items_from(data, c, 0, now, media, card_thumb)
 }
 
 /// The bubbles for `c`'s messages from index `from` on.
@@ -1018,6 +1260,7 @@ pub fn message_items_from(
     from: usize,
     now: i64,
     mut media: impl FnMut(&Msg) -> MediaShown,
+    mut card_thumb: impl FnMut(&Msg) -> Option<Image>,
 ) -> Vec<MsgItem> {
     let group = c.is_group();
     let msgs = &c.msgs[from.min(c.msgs.len())..];
@@ -1041,10 +1284,28 @@ pub fn message_items_from(
         let image = shown.picture.clone();
         let quote = m.quote.as_ref().filter(|_| !m.deleted);
         let (label, text) = media_text(&m.media, &m.text);
+        let rendered;
+        let text = if m.mentions.is_empty() {
+            text
+        } else {
+            rendered = crate::mentions::render(data, text, &m.mentions);
+            rendered.as_str()
+        };
         let file_label = if shown.file_label.is_empty() { label.to_string() } else { shown.file_label.clone() };
+        let card = m.card.as_deref().filter(|_| !m.deleted);
+        let card_pic = card.and_then(|_| card_thumb(m));
+        // Places and contacts are all card; their text only repeats it.
+        let text = if card.is_some_and(|c| c.kind != "link") { "" } else { text };
+        let card_url = card.map(|c| c.url.as_str()).unwrap_or("");
+        let links: Vec<SharedString> = if m.deleted || !m.media.is_empty() {
+            Vec::new()
+        } else {
+            find_links(text).into_iter().filter(|l| l != card_url).map(|l| short_link(&l).into()).collect()
+        };
         out.push(MsgItem {
             id: m.id.clone().into(),
             text: text.into(),
+            mentions_me: !m.from_me && !m.deleted && crate::mentions::mentions_me(data, &m.mentions),
             time: dt.map(|d| d.format("%H:%M").to_string()).unwrap_or_default().into(),
             mine: m.from_me,
             sender: sender.into(),
@@ -1074,6 +1335,21 @@ pub fn message_items_from(
             translation_label: crate::translate::label(&m.translated_from).into(),
             busy: m.busy.clone().into(),
             forwarded: forward_label(m).into(),
+            poll_options: match m.poll.as_deref().filter(|_| !m.deleted) {
+                Some(p) => poll_model(&m.id, poll_options(data, p)),
+                None => ModelRc::default(),
+            },
+            poll_multi: m.poll.as_ref().is_some_and(|p| p.multi()),
+            poll_summary: m.poll.as_deref().map(poll_summary).unwrap_or_default().into(),
+            card_kind: card.map(|c| c.kind.clone()).unwrap_or_default().into(),
+            card_title: card.map(|c| c.title.clone()).unwrap_or_default().into(),
+            card_body: card.map(|c| c.body.clone()).unwrap_or_default().into(),
+            card_url: card.map(|c| c.url.clone()).unwrap_or_default().into(),
+            card_jid: card.map(|c| c.jid.clone()).unwrap_or_default().into(),
+            card_more: card.filter(|c| c.more > 0).map(|c| format!("+{} kişi daha", c.more)).unwrap_or_default().into(),
+            has_card_thumb: card_pic.is_some(),
+            card_thumb: card_pic.unwrap_or_default(),
+            links: links_model(&m.id, links),
         });
     }
     out
@@ -1088,6 +1364,9 @@ pub fn media_text<'a>(media: &str, text: &'a str) -> (&'a str, &'a str) {
         "image" => "📷 Fotoğraf",
         "video" => "🎥 Video",
         "audio" => "🎤 Ses kaydı",
+        "poll" => "📊",
+        // The bubble draws its own "1" badge in place of the emoji.
+        "view-once" => return ("", text.split_once(' ').map_or(text, |x| x.1)),
         "document" => return text.strip_prefix("📄 ").map_or(("", text), |name| (name, "")),
         _ => return ("", text),
     };
@@ -1344,7 +1623,7 @@ mod tests {
             };
             d.add_msg(g, m);
         }
-        let items = message_items(&d, &d.chats[g], base, |_| MediaShown::default());
+        let items = message_items(&d, &d.chats[g], base, |_| MediaShown::default(), |_| None);
         assert_eq!(items.len(), 3);
         assert!(items[0].show_sender && !items[1].show_sender && items[2].show_sender);
         assert!(!items[0].day_label.is_empty() && items[1].day_label.is_empty() && items[2].day_label.is_empty());
@@ -1356,12 +1635,27 @@ mod tests {
         let mut m = own("a", store::ACK_SENT, 0);
         m.quote = Some(Quote { id: "q".into(), sender: "Ali".into(), text: "eski".into() });
         d.add_msg("x@s.whatsapp.net", m);
-        let items = message_items(&d, &d.chats["x@s.whatsapp.net"], 0, |_| MediaShown::default());
+        let items = message_items(&d, &d.chats["x@s.whatsapp.net"], 0, |_| MediaShown::default(), |_| None);
         assert!(items[0].has_quote);
         assert_eq!(items[0].quote_text, "eski");
         d.revoke("x@s.whatsapp.net", "a");
-        let items = message_items(&d, &d.chats["x@s.whatsapp.net"], 0, |_| MediaShown::default());
+        let items = message_items(&d, &d.chats["x@s.whatsapp.net"], 0, |_| MediaShown::default(), |_| None);
         assert!(!items[0].has_quote && items[0].deleted);
+    }
+
+    #[test]
+    fn links_in_text() {
+        assert_eq!(
+            find_links("bak: https://a.com/x?y=1, sonra www.b.org. ve http://c"),
+            ["https://a.com/x?y=1", "https://www.b.org"]
+        );
+        assert!(find_links("hiç bağlantı yok").is_empty());
+        assert_eq!(find_links("(https://a.com/b)"), ["https://a.com/b"]);
+        assert_eq!(find_links("x https://a.io https://a.io https://b.io https://c.io https://d.io").len(), 3);
+        assert_eq!(short_link("https://www.github.com/foo/"), "github.com/foo");
+        assert!(safe_to_open("https://a.com"));
+        assert!(!safe_to_open("file:///etc/passwd"));
+        assert!(!safe_to_open("javascript:alert(1)"));
     }
 
     #[test]

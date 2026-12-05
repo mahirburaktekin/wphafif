@@ -20,16 +20,37 @@ export struct ChatItem {
     photo: image,
     has-photo: bool,
     auto-translate: bool,
+    // Stealth mode for this chat only (no read receipts or typing).
+    stealth: bool,
+    blocked: bool,
+    // An unread message mentions the user: "@" next to the count.
+    mention: bool,
+    // Disappearing messages timer: "24 saat", "7 gün", "90 gün" or "".
+    ephemeral: string,
 }
 
 export struct StickerItem {
     id: string,
     image: image,
+    // Favourited on the phone.
+    favorite: bool,
+}
+
+export struct PollOption {
+    name: string,
+    count: int,
+    // Share of the voters who picked it, 0..1.
+    share: float,
+    mine: bool,
+    // "Ali, Ayşe, Sen"
+    voters: string,
 }
 
 export struct MsgItem {
     id: string,
     text: string,
+    // Someone mentions the user here.
+    mentions-me: bool,
     time: string,
     mine: bool,
     sender: string,
@@ -69,4 +90,21 @@ export struct MsgItem {
     busy: string,
     // "İletildi" or "Çok kez iletildi"; empty when written by the sender.
     forwarded: string,
+    // Polls: options with their votes, whether several may be picked and
+    // "3 kişi oy verdi".
+    poll-options: [PollOption],
+    poll-multi: bool,
+    poll-summary: string,
+    // "link", "location" or "contact" card under the text, "" for none.
+    card-kind: string,
+    card-title: string,
+    card-body: string,
+    card-url: string,
+    // Contact cards: their WhatsApp JID ("" when unknown) and "+2 kişi".
+    card-jid: string,
+    card-more: string,
+    has-card-thumb: bool,
+    card-thumb: image,
+    // Web links in the text, each shown as a chip that opens it.
+    links: [string],
 }

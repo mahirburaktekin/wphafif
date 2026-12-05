@@ -20,6 +20,11 @@ pub struct Settings {
     pub notifications: bool,
     /// Show the message in notifications, not only who sent it.
     pub notify_preview: bool,
+    /// Stealth mode (see [`crate::stealth`]): no read receipts, no
+    /// "typing…", and appear offline.
+    pub stealth_read: bool,
+    pub stealth_typing: bool,
+    pub stealth_online: bool,
 }
 
 impl Default for Settings {
@@ -32,6 +37,9 @@ impl Default for Settings {
             show_background: true,
             notifications: true,
             notify_preview: true,
+            stealth_read: false,
+            stealth_typing: false,
+            stealth_online: false,
         }
     }
 }

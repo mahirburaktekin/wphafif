@@ -2,12 +2,45 @@
 // a floating input capsule at its bottom edge.
 
 import { ScrollView } from "std-widgets.slint";
-import { Theme } from "theme.slint";
-import { ChatItem, MsgItem, StickerItem } from "types.slint";
+import { Theme, Settings } from "theme.slint";
+import { ChatItem, MsgItem, PollOption, StickerItem } from "types.slint";
 import { Avatar, Glass, GlassField, JumpButton, PrimaryButton, SendButton, Toast } from "widgets.slint";
 import { AttachRow, Icons, MenuDivider, MenuPanel, MenuRow, MenuTitle, MoreButton, PinIcon, ReactionBar, Ticks, ToolButton } from "controls.slint";
 import { VoiceState, VoicePlayer, VoiceAurora, NoteText, TextChip } from "voice.slint";
 import { AiHeaderBadge } from "ai.slint";
+import { ScheduleState, ScheduledBubble, ClockIcon } from "schedule.slint";
+import { MentionState, MentionRow } from "mentions.slint";
+
+// Small "gizli" pill in the chat's title bar while stealth mode hides
+// receipts or typing there.
+component StealthBadge inherits Rectangle {
+    height: 24px;
+    width: row.preferred-width + 18px;
+    border-radius: 12px;
+    background: #ffffff14;
+    border-width: 1px;
+    border-color: #ffffff24;
+    accessible-role: text;
+    accessible-label: "Gizli mod";
+    row := HorizontalLayout {
+        alignment: center;
+        spacing: 5px;
+        VerticalLayout {
+            alignment: center;
+            // An eye with a line through it.
+            Path {
+                width: 14px;
+                height: 12px;
+                viewbox-width: 16;
+                viewbox-height: 14;
+                stroke: Theme.muted;
+                stroke-width: 1.4px;
+                commands: "M 1 7 Q 8 0 15 7 Q 8 14 1 7 Z M 8 5 A 2 2 0 1 0 8 9 A 2 2 0 1 0 8 5 Z M 2 13 L 14 1";
+            }
+        }
+        Text { text: "gizli"; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+    }
+}
 
 component DayLabel inherits HorizontalLayout {
     in property <string> text;
@@ -62,6 +95,326 @@ component FileBadge inherits Rectangle {
     }
 }
 
+// A poll: the question, one row per option with a vote bar, and who voted.
+component PollCard inherits VerticalLayout {
+    in property <MsgItem> msg;
+    callback vote(string);
+    property <bool> show-voters;
+    property <color> meta: msg.mine ? Theme.bubble-out-meta : Theme.faint;
+    property <color> fill: msg.mine ? #ffffffe0 : Theme.accent;
+    spacing: 8px;
+    min-width: 250px;
+    Text {
+        text: msg.text;
+        color: Theme.text;
+        font-size: 15px;
+        font-weight: 600;
+        wrap: word-wrap;
+    }
+    Text {
+        text: msg.poll-multi ? "Birden fazla seçebilirsin" : "Bir seçenek seç";
+        color: root.meta;
+        font-size: 11px;
+    }
+    for o in msg.poll-options: Rectangle {
+        border-radius: 10px;
+        background: ta.has-hover ? #ffffff12 : transparent;
+        accessible-role: button;
+        accessible-label: "Oy: " + o.name;
+        accessible-checked: o.mine;
+        accessible-action-default => { root.vote(o.name); }
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.vote(o.name); }
+        }
+        VerticalLayout {
+            padding: 4px;
+            padding-top: 5px;
+            spacing: 5px;
+            HorizontalLayout {
+                spacing: 9px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 18px;
+                        height: 18px;
+                        border-radius: msg.poll-multi ? 5px : 9px;
+                        border-width: o.mine ? 0px : 1.5px;
+                        border-color: #ffffff80;
+                        background: o.mine ? root.fill : transparent;
+                        if o.mine: Path {
+                            width: 11px;
+                            height: 11px;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            stroke: msg.mine ? Theme.accent.darker(30%) : white;
+                            stroke-width: 3px;
+                            commands: "M 4 12.5 L 9.5 18 L 20 6";
+                        }
+                    }
+                }
+                Text {
+                    text: o.name;
+                    color: Theme.text;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: o.count;
+                    color: root.meta;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+            Rectangle {
+                height: 5px;
+                border-radius: 2.5px;
+                background: #ffffff1c;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * clamp(o.share, 0, 1);
+                    border-radius: 2.5px;
+                    background: root.fill;
+                    animate width { duration: 250ms; easing: ease-out; }
+                }
+            }
+            if root.show-voters && o.voters != "": Text {
+                text: o.voters;
+                color: root.meta;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: msg.poll-summary;
+            color: root.meta;
+            font-size: 11px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        TextChip {
+            label: root.show-voters ? "Oyları gizle" : "Oyları gör";
+            clicked => { root.show-voters = !root.show-voters; }
+        }
+    }
+}
+
+// Link preview, place or contact under a message.
+component CardView inherits VerticalLayout {
+    in property <MsgItem> msg;
+    in property <length> card-width;
+    callback action(string, string);
+    property <color> meta: msg.mine ? Theme.bubble-out-meta : Theme.faint;
+    spacing: 6px;
+    // Link: picture on the left, title and description beside it.
+    if msg.card-kind == "link": Rectangle {
+        border-radius: 12px;
+        background: link-ta.has-hover ? #00000048 : #00000033;
+        clip: true;
+        accessible-role: button;
+        accessible-label: "Bağlantıyı aç: " + msg.card-title;
+        accessible-action-default => { root.action("open-url", ""); }
+        link-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.action("open-url", ""); }
+        }
+        HorizontalLayout {
+            Rectangle { width: 3px; background: msg.mine ? #ffffffc0 : Theme.accent; }
+            if msg.has-card-thumb: Image {
+                width: 72px;
+                height: 72px;
+                source: msg.card-thumb;
+                image-fit: cover;
+            }
+            VerticalLayout {
+                padding: 8px;
+                padding-left: 10px;
+                spacing: 2px;
+                alignment: center;
+                Text {
+                    text: msg.card-title;
+                    color: Theme.text;
+                    font-size: 13px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                    max-height: 36px;
+                    overflow: elide;
+                }
+                if msg.card-body != "": Text {
+                    text: msg.card-body;
+                    color: Theme.muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    max-height: 32px;
+                    overflow: elide;
+                }
+                Text {
+                    text: msg.card-url;
+                    color: msg.mine ? Theme.bubble-out-meta : #a9c2ff;
+                    font-size: 11px;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+    // Place: the map picture WhatsApp sends (or a drawn pin), and the address.
+    if msg.card-kind == "location": Rectangle {
+        width: root.card-width;
+        border-radius: 12px;
+        background: #00000033;
+        clip: true;
+        accessible-role: button;
+        accessible-label: "Haritada aç: " + msg.card-title;
+        accessible-action-default => { root.action("open-url", ""); }
+        map-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.action("open-url", ""); }
+        }
+        VerticalLayout {
+            Rectangle {
+                height: 130px;
+                background: @linear-gradient(160deg, #3b5f8a 0%, #2a4466 55%, #355a52 100%);
+                clip: true;
+                if msg.has-card-thumb: Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: msg.card-thumb;
+                    image-fit: cover;
+                }
+                if !msg.has-card-thumb: Path {
+                    width: parent.width;
+                    height: parent.height;
+                    viewbox-width: 300;
+                    viewbox-height: 130;
+                    stroke: #ffffff24;
+                    stroke-width: 1.5px;
+                    commands: "M 0 40 L 300 25 M 0 95 L 300 110 M 70 0 L 95 130 M 190 0 L 175 130 M 0 70 C 80 60 140 80 300 66";
+                }
+                Path {
+                    y: parent.height / 2 - 30px;
+                    width: 30px;
+                    height: 30px;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    fill: #ff6b6b;
+                    stroke: white;
+                    stroke-width: 1.5px;
+                    commands: "M 12 22 C 12 22 4 14.5 4 9 A 8 8 0 0 1 20 9 C 20 14.5 12 22 12 22 Z M 12 6 A 3 3 0 1 0 12 12 A 3 3 0 1 0 12 6 Z";
+                }
+                if map-ta.has-hover: Rectangle { background: #ffffff10; }
+            }
+            VerticalLayout {
+                padding: 8px;
+                padding-left: 10px;
+                spacing: 1px;
+                Text { text: msg.card-title; color: Theme.text; font-size: 13px; font-weight: 600; overflow: elide; }
+                if msg.card-body != "": Text { text: msg.card-body; color: root.meta; font-size: 11px; wrap: word-wrap; }
+            }
+        }
+    }
+    // Contact: initial, name, number and a button to write to them.
+    if msg.card-kind == "contact": VerticalLayout {
+        spacing: 8px;
+        min-width: 230px;
+        HorizontalLayout {
+            spacing: 10px;
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                border-radius: 20px;
+                background: msg.mine ? #ffffff33 : Theme.accent.with-alpha(0.45);
+                Path {
+                    width: 20px;
+                    height: 20px;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    stroke: white;
+                    stroke-width: 2px;
+                    commands: "M 12 12 A 4 4 0 1 0 12 4 A 4 4 0 1 0 12 12 Z M 4 21 C 4 16.5 7.5 14 12 14 C 16.5 14 20 16.5 20 21";
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 1px;
+                Text { text: msg.card-title == "" ? "Kişi" : msg.card-title; color: Theme.text; font-size: 14px; font-weight: 600; overflow: elide; }
+                if msg.card-body != "": Text { text: msg.card-body; color: root.meta; font-size: 12px; }
+                if msg.card-more != "": Text { text: msg.card-more; color: root.meta; font-size: 11px; }
+            }
+        }
+        Rectangle { height: 1px; background: #ffffff22; }
+        Rectangle {
+            height: 28px;
+            border-radius: 9px;
+            background: chat-ta.has-hover ? #ffffff1c : transparent;
+            accessible-role: button;
+            accessible-label: "Sohbet başlat";
+            accessible-action-default => { root.action("start-chat", ""); }
+            chat-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.action("start-chat", ""); }
+            }
+            Text {
+                text: msg.card-jid != "" ? "Sohbet başlat" : "WhatsApp numarası yok";
+                color: msg.card-jid != "" ? (msg.mine ? white : #a9c2ff) : root.meta;
+                font-size: 13px;
+                font-weight: 600;
+            }
+        }
+    }
+}
+
+// Web links found in the text, as chips that open them.
+component LinkChips inherits HorizontalLayout {
+    in property <[string]> links;
+    in property <bool> mine;
+    callback open(int);
+    spacing: 6px;
+    alignment: start;
+    for l[i] in root.links: Rectangle {
+        height: 22px;
+        max-width: 260px;
+        border-radius: 11px;
+        background: lta.has-hover ? #ffffff2c : #ffffff16;
+        border-width: 1px;
+        border-color: #ffffff22;
+        accessible-role: button;
+        accessible-label: "Aç: " + l;
+        accessible-action-default => { root.open(i); }
+        lta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.open(i); }
+        }
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 9px;
+            spacing: 4px;
+            Path {
+                width: 11px;
+                height: 11px;
+                y: 5.5px;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                stroke: root.mine ? white : #a9c2ff;
+                stroke-width: 2.5px;
+                commands: "M 10 14 L 20 4 M 14 4 L 20 4 L 20 10 M 18 14 L 18 20 L 4 20 L 4 6 L 10 6";
+            }
+            lt := Text {
+                text: l;
+                color: root.mine ? white : #a9c2ff;
+                font-size: 11px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}
+
 component Bubble inherits VerticalLayout {
     in property <MsgItem> msg;
     in property <length> max-bubble-width;
@@ -77,6 +430,7 @@ component Bubble inherits VerticalLayout {
     property <bool> visual: !msg.deleted && msg.has-thumb && (sticker || msg.media == "image" || msg.media == "video");
     property <bool> file: !msg.deleted && !msg.voice && !visual
         && (msg.media == "document" || msg.media == "audio" || msg.media == "image" || msg.media == "video");
+    property <bool> poll: !msg.deleted && msg.poll-options.length > 0;
     property <length> frame-width: sticker ? 150px : min(root.max-bubble-width - 16px, 300px);
     property <length> frame-height: sticker ? 150px
         : clamp(frame-width * (msg.ratio > 0 ? msg.ratio : 0.75), 90px, 380px);
@@ -87,8 +441,8 @@ component Bubble inherits VerticalLayout {
             max-width: root.max-bubble-width;
             background: root.sticker ? transparent : msg.deleted ? #ffffff10 : msg.mine ? Theme.bubble-out : Theme.bubble-in;
             border-radius: Theme.radius;
-            border-width: root.sticker ? 0px : 1px;
-            border-color: msg.mine ? #ffffff33 : #ffffff1f;
+            border-width: root.sticker ? 0px : msg.mentions-me ? 1.5px : 1px;
+            border-color: msg.mentions-me ? Theme.accent : msg.mine ? #ffffff33 : #ffffff1f;
             drop-shadow-blur: msg.mine && !root.sticker && !msg.deleted ? 14px : 0px;
             drop-shadow-color: Theme.accent.darker(40%).with-alpha(0.25);
             accessible-role: text;
@@ -136,6 +490,14 @@ component Bubble inherits VerticalLayout {
                         label: "Kopyala";
                         clicked => { root.action("copy", ""); }
                     }
+                    if msg.mine && !msg.deleted && msg.status != "pending" && msg.status != "failed": MenuRow {
+                        label: "Bilgi";
+                        clicked => { root.action("info", ""); }
+                    }
+                    if !msg.deleted && msg.media != "poll" && msg.status != "pending" && msg.status != "failed": MenuRow {
+                        label: "İlet";
+                        clicked => { root.action("forward", ""); }
+                    }
                     if msg.voice: MenuRow {
                         label: msg.transcript == "" ? "Yazıya dök" : "Yeniden yazıya dök";
                         clicked => { root.action("transcribe", ""); }
@@ -144,7 +506,7 @@ component Bubble inherits VerticalLayout {
                         label: msg.translation == "" ? "Türkçeye çevir" : "Yeniden çevir";
                         clicked => { root.action("translate", ""); }
                     }
-                    if msg.media != "" && msg.media != "poll" && !msg.deleted && !msg.voice: MenuRow {
+                    if msg.media != "" && msg.media != "poll" && msg.media != "view-once" && !msg.deleted && !msg.voice: MenuRow {
                         label: "Aç / indir";
                         clicked => { root.action("open", ""); }
                     }
@@ -281,6 +643,41 @@ component Bubble inherits VerticalLayout {
                     duration: msg.duration;
                     mine: msg.mine;
                 }
+                if msg.media == "view-once" && !msg.deleted: HorizontalLayout {
+                    spacing: 10px;
+                    padding-top: 2px;
+                    min-width: 220px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 38px;
+                            height: 38px;
+                            border-radius: 19px;
+                            border-width: 2px;
+                            border-color: msg.mine ? #ffffffc0 : Theme.accent;
+                            Text {
+                                text: "1";
+                                color: Theme.text;
+                                font-size: 15px;
+                                font-weight: 700;
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        Text { text: msg.text; color: Theme.text; font-size: 14px; font-weight: 600; }
+                        Text {
+                            text: msg.mine ? "Karşı taraf bir kez açabilir" : "Telefonunda aç";
+                            color: msg.mine ? Theme.bubble-out-meta : Theme.faint;
+                            font-size: 11px;
+                        }
+                    }
+                }
+                if root.poll: PollCard {
+                    msg: msg;
+                    vote(o) => { root.action("vote", o); }
+                }
                 // Document, audio file, or a picture without a preview yet.
                 if root.file: HorizontalLayout {
                     spacing: 10px;
@@ -318,7 +715,7 @@ component Bubble inherits VerticalLayout {
                         clicked => { root.action("open", ""); }
                     }
                 }
-                if !root.sticker && !msg.voice && (msg.deleted || msg.text != ""): HorizontalLayout {
+                if !root.sticker && !msg.voice && !root.poll && msg.media != "view-once" && (msg.deleted || msg.text != ""): HorizontalLayout {
                     padding-left: root.visual ? 8px : 0px;
                     padding-right: root.visual ? 8px : 0px;
                     Text {
@@ -328,6 +725,16 @@ component Bubble inherits VerticalLayout {
                         font-size: 14px;
                         wrap: word-wrap;
                     }
+                }
+                if msg.card-kind != "" && !msg.deleted: CardView {
+                    msg: msg;
+                    card-width: min(root.max-bubble-width - 28px, 280px);
+                    action(a, e) => { root.action(a, e); }
+                }
+                if msg.links.length > 0 && !msg.deleted: LinkChips {
+                    links: msg.links;
+                    mine: msg.mine;
+                    open(i) => { root.action("open-link", i); }
                 }
                 if msg.voice && msg.transcript != "": NoteText {
                     title: "Yazıya döküldü";
@@ -541,6 +948,40 @@ export component ChatView inherits VerticalLayout {
                     overflow: elide;
                 }
             }
+            if chat.ephemeral != "": VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 24px;
+                    width: eph.preferred-width + 34px;
+                    border-radius: 12px;
+                    background: #ffffff14;
+                    border-width: 1px;
+                    border-color: #ffffff22;
+                    accessible-role: text;
+                    accessible-label: "Süreli mesajlar: " + chat.ephemeral;
+                    Path {
+                        x: 9px;
+                        width: 12px;
+                        height: 12px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        stroke: Theme.muted;
+                        stroke-width: 2.2px;
+                        commands: "M 12 3 A 9 9 0 1 0 21 12 M 12 7 L 12 12 L 15.5 14 M 16 3.5 L 21 3.5 L 21 8.5";
+                    }
+                    eph := Text {
+                        x: 25px;
+                        text: chat.ephemeral;
+                        color: Theme.muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            if chat.stealth || Settings.stealth-read || Settings.stealth-typing: VerticalLayout {
+                alignment: center;
+                StealthBadge { }
+            }
             AiHeaderBadge { }
             VerticalLayout {
                 alignment: center;
@@ -582,7 +1023,34 @@ export component ChatView inherits VerticalLayout {
                     label: "Okunmadı olarak işaretle";
                     clicked => { root.chat-action("unread"); }
                 }
+                MenuRow {
+                    label: chat.stealth ? "Gizli modu kapat" : "Bu sohbette gizli mod";
+                    clicked => { root.chat-action(chat.stealth ? "stealth-off" : "stealth-on"); }
+                }
                 MenuDivider { }
+                MenuTitle { text: "Süreli mesajlar"; }
+                MenuRow {
+                    label: (chat.ephemeral == "" ? "✓  " : "     ") + "Kapalı";
+                    clicked => { root.chat-action("ephemeral-0"); }
+                }
+                MenuRow {
+                    label: (chat.ephemeral == "24 saat" ? "✓  " : "     ") + "24 saat";
+                    clicked => { root.chat-action("ephemeral-86400"); }
+                }
+                MenuRow {
+                    label: (chat.ephemeral == "7 gün" ? "✓  " : "     ") + "7 gün";
+                    clicked => { root.chat-action("ephemeral-604800"); }
+                }
+                MenuRow {
+                    label: (chat.ephemeral == "90 gün" ? "✓  " : "     ") + "90 gün";
+                    clicked => { root.chat-action("ephemeral-7776000"); }
+                }
+                MenuDivider { }
+                if !chat.group: MenuRow {
+                    label: chat.blocked ? "Engeli kaldır" : "Engelle";
+                    danger: !chat.blocked;
+                    clicked => { root.chat-action(chat.blocked ? "unblock" : "block"); }
+                }
                 MenuRow {
                     label: "Sohbeti sil";
                     danger: true;
@@ -621,6 +1089,10 @@ export component ChatView inherits VerticalLayout {
                         max-bubble-width: scroller.visible-width * 0.66;
                         action(a, extra) => { root.msg-action(a, m.id, extra); }
                     }
+                }
+                for p in ScheduleState.items: ScheduledBubble {
+                    item: p;
+                    max-bubble-width: scroller.visible-width * 0.66;
                 }
             }
         }
@@ -704,6 +1176,23 @@ export component ChatView inherits VerticalLayout {
             }
         }
 
+        // Group members to mention, while a word starting with "@" is typed.
+        if MentionState.open: Glass {
+            x: 18px;
+            width: min(320px, parent.width - 36px);
+            height: mention-list.preferred-height;
+            y: parent.height - 60px - 18px - self.height - 8px - (root.composing ? 56px : 0px);
+            radius: 18px;
+            film: Theme.glass-strong;
+            opaque: true;
+            lifted: false;
+            mention-list := VerticalLayout {
+                padding: 6px;
+                spacing: 2px;
+                for m in MentionState.items: MentionRow { item: m; }
+            }
+        }
+
         // Input capsule.
         capsule := Glass {
             x: 18px;
@@ -749,7 +1238,7 @@ export component ChatView inherits VerticalLayout {
                 }
                 input := GlassField {
                     bare: true;
-                    placeholder: root.editing ? "Yeni metin" : "Mesaj yaz";
+                    placeholder: root.editing ? "Yeni metin" : root.chat.blocked ? "Engellediğin kişiye mesaj gidemez" : "Mesaj yaz";
                     text <=> root.draft;
                     edited => { root.typed(); }
                     accepted => { root.submit(); }
@@ -762,10 +1251,23 @@ export component ChatView inherits VerticalLayout {
                         clicked => { root.mic-pressed(); }
                     }
                 }
+                if root.draft != "" && !root.editing: VerticalLayout {
+                    alignment: center;
+                    ToolButton {
+                        icon: "M 8 1.5 A 6.5 6.5 0 1 0 8 14.5 A 6.5 6.5 0 1 0 8 1.5 Z M 8 4.5 L 8 8 L 10.5 9.5";
+                        label: "Planla";
+                        clicked => { ScheduleState.open-new(); }
+                    }
+                }
                 SendButton {
                     enabled: root.draft != "";
                     editing: root.editing;
                     clicked => { root.submit(); }
+                    secondary => {
+                        if !root.editing {
+                            ScheduleState.open-new();
+                        }
+                    }
                 }
             }
             attach-menu := PopupWindow {
@@ -775,6 +1277,7 @@ export component ChatView inherits VerticalLayout {
                 MenuPanel {
                     AttachRow { label: "Belge"; icon: Icons.doc; tint: #a9b8ff; clicked => { root.attach("document"); } }
                     AttachRow { label: "Fotoğraflar ve videolar"; icon: Icons.photo; tint: #8fc8ff; clicked => { root.attach("media"); } }
+                    AttachRow { label: "Tek seferlik fotoğraf / video"; icon: Icons.photo; tint: #ffb3c7; clicked => { root.attach("view-once"); } }
                     AttachRow { label: "Ses"; icon: Icons.audio; tint: #f0b48c; clicked => { root.attach("audio"); } }
                     AttachRow { label: "Anket"; icon: Icons.poll; tint: #e8d38c; clicked => { root.poll-open = true; } }
                     AttachRow { label: "Yeni çıkartma"; icon: Icons.sticker; tint: #8fd6b4; clicked => { root.attach("sticker-file"); } }
@@ -789,7 +1292,7 @@ export component ChatView inherits VerticalLayout {
                     if root.stickers.length == 0: HorizontalLayout {
                         padding: 10px;
                         Text {
-                            text: "Henüz çıkartma yok. Gelen çıkartmalar burada birikir; dosyadan eklemek için 📎 > Yeni çıkartma.";
+                            text: "Henüz çıkartma yok. Telefondaki favori çıkartmaların ve gelen çıkartmalar burada görünür; dosyadan eklemek için 📎 > Yeni çıkartma.";
                             color: Theme.faint;
                             font-size: 12px;
                             wrap: word-wrap;
@@ -810,6 +1313,18 @@ export component ChatView inherits VerticalLayout {
                                 height: 60px;
                                 source: st.image;
                                 image-fit: contain;
+                            }
+                            if st.favorite: Path {
+                                x: parent.width - 17px;
+                                y: 3px;
+                                width: 13px;
+                                height: 13px;
+                                viewbox-width: 24;
+                                viewbox-height: 24;
+                                fill: #ffd36b;
+                                stroke: #00000055;
+                                stroke-width: 1px;
+                                commands: "M 12 2 L 15 8.6 L 22 9.3 L 16.8 14 L 18.2 21 L 12 17.4 L 5.8 21 L 7.2 14 L 2 9.3 L 9 8.6 Z";
                             }
                             sta := TouchArea {
                                 mouse-cursor: pointer;

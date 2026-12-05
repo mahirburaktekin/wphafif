@@ -157,7 +157,7 @@ fn rename_media(s: &Shared, from: &str, to: &str) {
     }
 }
 
-fn finish(s: &Arc<Shared>, chat: &str, local: &str, result: Result<String, String>, sent: Option<&wa::Message>) {
+pub(crate) fn finish(s: &Arc<Shared>, chat: &str, local: &str, result: Result<String, String>, sent: Option<&wa::Message>) {
     {
         let mut data = s.data.lock().unwrap();
         match &result {
@@ -206,7 +206,14 @@ macro_rules! fill_upload {
 }
 
 pub async fn send_file(s: Arc<Shared>, client: Arc<Client>, chat: String, path: std::path::PathBuf, choice: String) {
-    let kind = FileKind::detect(&choice, &path);
+    // View once: a photo or video the other side can open a single time.
+    // We keep no preview of it either.
+    let view_once = choice == "view-once";
+    let kind = FileKind::detect(if view_once { "media" } else { &choice }, &path);
+    if view_once && !matches!(kind, FileKind::Image | FileKind::Video) {
+        s.toast("Tek seferlik olarak yalnızca fotoğraf ve video gönderilebilir");
+        return;
+    }
     let bytes = match std::fs::read(&path) {
         Ok(b) => b,
         Err(e) => {
@@ -239,11 +246,17 @@ pub async fn send_file(s: Arc<Shared>, client: Arc<Client>, chat: String, path: 
         k => k.label().to_string(),
     };
     let preview = match kind {
+        _ if view_once => None,
         FileKind::Sticker => Some((bytes.as_slice(), "webp")),
         _ => thumb.as_ref().map(|t| (t.0.as_slice(), "jpg")),
     };
-    let local = add_pending(&s, &chat, &text, kind.media_name(), preview);
-    {
+    let (text, media) = match kind {
+        FileKind::Video if view_once => ("🎥 Tek seferlik video".to_string(), "view-once"),
+        _ if view_once => ("📷 Tek seferlik fotoğraf".to_string(), "view-once"),
+        _ => (text, kind.media_name()),
+    };
+    let local = add_pending(&s, &chat, &text, media, preview);
+    if !view_once {
         // Details the bubble shows: size, name, the photo's shape.
         let photo = if kind == FileKind::Image { save_preview(&s.media_dir(), &local, &bytes) } else { None };
         let mut data = s.data.lock().unwrap();
@@ -286,11 +299,17 @@ pub async fn send_file(s: Arc<Shared>, client: Arc<Client>, chat: String, path: 
                 m.width = Some(*w);
                 m.height = Some(*h);
             }
+            if view_once {
+                m.view_once = Some(true);
+            }
             msg.image_message = MessageField::some(m);
         }
         FileKind::Video => {
             let mut m = wa::message::VideoMessage::default();
             fill_upload!(m, upload, mime);
+            if view_once {
+                m.view_once = Some(true);
+            }
             msg.video_message = MessageField::some(m);
         }
         FileKind::Audio => {
@@ -315,10 +334,10 @@ pub async fn send_file(s: Arc<Shared>, client: Arc<Client>, chat: String, path: 
         }
     }
     let result = match chat.parse::<Jid>() {
-        Ok(jid) => client.send_message(jid, msg.clone()).await.map(|r| r.message_id.to_string()).map_err(|e| e.to_string()),
+        Ok(_) => crate::backend::send_to_chat(&s, &client, &chat, msg.clone()).await.map(|r| r.message_id.to_string()),
         Err(e) => Err(e.to_string()),
     };
-    finish(&s, &chat, &local, result, Some(&msg));
+    finish(&s, &chat, &local, result, if view_once { None } else { Some(&msg) });
 }
 
 /// Sends a sticker we already have (received or sent before) again.
@@ -338,7 +357,7 @@ pub async fn send_sticker(s: Arc<Shared>, client: Arc<Client>, chat: String, fro
     let mut msg = wa::Message::default();
     msg.sticker_message = MessageField::some(sticker);
     let result = match chat.parse::<Jid>() {
-        Ok(jid) => client.send_message(jid, msg.clone()).await.map(|r| r.message_id.to_string()).map_err(|e| e.to_string()),
+        Ok(_) => crate::backend::send_to_chat(&s, &client, &chat, msg.clone()).await.map(|r| r.message_id.to_string()),
         Err(e) => Err(e.to_string()),
     };
     finish(&s, &chat, &local, result, Some(&msg));
@@ -346,12 +365,24 @@ pub async fn send_sticker(s: Arc<Shared>, client: Arc<Client>, chat: String, fro
 
 pub async fn send_poll(s: Arc<Shared>, client: Arc<Client>, chat: String, question: String, options: Vec<String>) {
     let local = add_pending(&s, &chat, &format!("📊 {question}"), "poll", None);
+    if let Some(m) = s.data.lock().unwrap().msg_mut(&chat, &local) {
+        m.poll = Some(Box::new(store::Poll { options: options.clone(), selectable: 1, ..Default::default() }));
+    }
     let result = match chat.parse::<Jid>() {
         Ok(jid) => client
             .polls()
             .create(jid, &question, &options, 1)
             .await
-            .map(|p| p.send_result().message_id.to_string())
+            .map(|p| {
+                // Kept so votes can be read and cast later.
+                if let Some(m) = s.data.lock().unwrap().msg_mut(&chat, &local)
+                    && let Some(poll) = m.poll.as_mut()
+                {
+                    poll.secret = p.secret().as_bytes().to_vec();
+                    poll.creator = p.creator().to_non_ad_string();
+                }
+                p.send_result().message_id.to_string()
+            })
             .map_err(|e| e.to_string()),
         Err(e) => Err(e.to_string()),
     };
@@ -386,6 +417,98 @@ pub async fn fetch_sticker(s: Arc<Shared>, client: Arc<Client>, chat: String, id
         }
         Err(e) => log::debug!("sticker download failed: {e}"),
     }
+}
+
+/// Decodes standard or URL-safe base64 (padding optional).
+pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in s.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=') {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        } as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Id under which a favourite sticker is kept, from its file hash.
+pub fn favorite_id(filehash: &str) -> String {
+    let stem: String = filehash.chars().filter(|c| c.is_ascii_alphanumeric()).take(40).collect();
+    format!("fav-{stem}")
+}
+
+/// A sticker message that can be sent again, built from the phone's
+/// favourite-sticker entry.
+pub fn sticker_from_favorite(filehash: &str, a: &wa::sync_action_value::StickerAction) -> wa::Message {
+    let mut st = wa::message::StickerMessage::default();
+    st.url = a.url.clone();
+    st.direct_path = a.direct_path.clone();
+    st.media_key = a.media_key.clone();
+    st.file_enc_sha256 = a.file_enc_sha256.clone();
+    st.file_sha256 = base64_decode(filehash).filter(|h| h.len() == 32);
+    st.mimetype = a.mimetype.clone().or_else(|| Some("image/webp".into()));
+    st.width = a.width;
+    st.height = a.height;
+    st.file_length = a.file_length;
+    st.is_lottie = a.is_lottie;
+    st.is_avatar = a.is_avatar_sticker;
+    let mut msg = wa::Message::default();
+    msg.sticker_message = MessageField::some(st);
+    msg
+}
+
+/// A sticker was (un)favourited on the phone: keep its message and picture
+/// so the picker shows it and can send it.
+pub async fn favorite_sticker(
+    s: Arc<Shared>,
+    client: Arc<Client>,
+    filehash: String,
+    action: wa::sync_action_value::StickerAction,
+) {
+    let id = favorite_id(&filehash);
+    if action.is_favorite != Some(true) {
+        if s.data.lock().unwrap().set_favorite_sticker(&id, false) {
+            s.changed();
+        }
+        return;
+    }
+    let dir = s.media_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let stem = media_stem(&id);
+    let msg = sticker_from_favorite(&filehash, &action);
+    let _ = std::fs::write(dir.join(format!("{stem}.pb")), prost_encode(&msg));
+    let webp = dir.join(format!("{stem}.webp"));
+    if !webp.exists() {
+        if action.is_lottie == Some(true) {
+            log::debug!("favourite sticker {id} is a Lottie animation, not shown");
+            return;
+        }
+        let Some(st) = msg.sticker_message.as_option() else { return };
+        match client.download(st, Default::default()).await {
+            Ok(bytes) => {
+                if std::fs::write(&webp, bytes).is_err() {
+                    return;
+                }
+            }
+            Err(e) => {
+                log::debug!("favourite sticker download failed: {e}");
+                return;
+            }
+        }
+    }
+    s.data.lock().unwrap().set_favorite_sticker(&id, true);
+    s.changed();
 }
 
 /// Stickers of a chat that are not on disk yet, newest first.
@@ -699,6 +822,32 @@ pub fn human_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base64_both_alphabets() {
+        assert_eq!(base64_decode("aGFmaWY=").unwrap(), b"hafif");
+        assert_eq!(base64_decode("aGFmaWY").unwrap(), b"hafif");
+        assert_eq!(base64_decode("-_8").unwrap(), base64_decode("+/8=").unwrap());
+        assert!(base64_decode("a*b").is_none());
+    }
+
+    #[test]
+    fn favourite_becomes_sendable_sticker() {
+        let hash = "n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=";
+        let mut a = wa::sync_action_value::StickerAction::default();
+        a.direct_path = Some("/v/t62/abc".into());
+        a.media_key = Some(vec![1; 32]);
+        a.file_enc_sha256 = Some(vec![2; 32]);
+        a.width = Some(512);
+        a.is_favorite = Some(true);
+        let m = sticker_from_favorite(hash, &a);
+        let st = m.sticker_message.as_option().unwrap();
+        assert_eq!(st.direct_path.as_deref(), Some("/v/t62/abc"));
+        assert_eq!(st.file_sha256.as_ref().unwrap().len(), 32);
+        assert_eq!(st.mimetype.as_deref(), Some("image/webp"));
+        let id = favorite_id(hash);
+        assert!(id.starts_with("fav-n4bQ") && media_stem(&id).len() <= 64);
+    }
 
     #[test]
     fn kinds_follow_choice_and_extension() {

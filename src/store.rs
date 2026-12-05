@@ -6,7 +6,7 @@
 //! behaviour of receipts, deletes, edits, pins and so on is unit tested
 //! without a network connection.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -36,6 +36,20 @@ fn is_zero_u64(n: &u64) -> bool {
     *n == 0
 }
 
+fn is_zero_i64(n: &i64) -> bool {
+    *n == 0
+}
+
+/// "24 saat", "7 gün", "90 gün" or "" for off.
+pub fn ephemeral_label(secs: u32) -> String {
+    match secs {
+        0 => String::new(),
+        s if s % 86_400 == 0 && s >= 2 * 86_400 => format!("{} gün", s / 86_400),
+        s if s % 3600 == 0 => format!("{} saat", s / 3600),
+        s => format!("{} dk", s.div_ceil(60)),
+    }
+}
+
 fn is_zero_u8(n: &u8) -> bool {
     *n == 0
 }
@@ -52,6 +66,100 @@ pub struct Quote {
     pub id: String,
     pub sender: String,
     pub text: String,
+}
+
+/// A poll and everyone's latest vote on it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Poll {
+    pub options: Vec<String>,
+    /// How many options one person may pick; 0 means any number.
+    #[serde(default)]
+    pub selectable: u32,
+    /// The poll message's secret, which votes are encrypted with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret: Vec<u8>,
+    /// JID of whoever created the poll.
+    #[serde(default)]
+    pub creator: String,
+    /// Each voter's current choice by JID ("" for us).
+    #[serde(default)]
+    pub votes: BTreeMap<String, Vec<String>>,
+}
+
+/// One option of a poll as the bubble shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PollTally {
+    pub name: String,
+    pub voters: Vec<String>,
+    pub mine: bool,
+}
+
+impl Poll {
+    pub fn multi(&self) -> bool {
+        self.selectable != 1
+    }
+
+    pub fn mine(&self) -> &[String] {
+        self.votes.get("").map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Number of people who voted.
+    pub fn voters(&self) -> usize {
+        self.votes.values().filter(|v| !v.is_empty()).count()
+    }
+
+    /// Per option: who picked it (JIDs, "" for us) and whether we did.
+    pub fn tally(&self) -> Vec<PollTally> {
+        self.options
+            .iter()
+            .map(|o| PollTally {
+                name: o.clone(),
+                voters: self.votes.iter().filter(|(_, v)| v.contains(o)).map(|(k, _)| k.clone()).collect(),
+                mine: self.mine().contains(o),
+            })
+            .collect()
+    }
+
+    /// Our choice after clicking an option: toggles it in multi-choice polls,
+    /// replaces (or clears) the choice in single-choice ones.
+    pub fn toggled(&self, option: &str) -> Vec<String> {
+        let mine = self.mine();
+        let picked = mine.iter().any(|o| o == option);
+        if !self.multi() {
+            return if picked { Vec::new() } else { vec![option.to_string()] };
+        }
+        let mut next: Vec<String> = mine.iter().filter(|o| *o != option).cloned().collect();
+        if !picked {
+            next.push(option.to_string());
+        }
+        // Keep the poll's order.
+        next.sort_by_key(|o| self.options.iter().position(|x| x == o));
+        if self.selectable > 1 && next.len() > self.selectable as usize {
+            return mine.to_vec();
+        }
+        next
+    }
+}
+
+/// A link preview, a location or a contact card shown under the text.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Card {
+    /// "link", "location" or "contact".
+    pub kind: String,
+    #[serde(default)]
+    pub title: String,
+    /// Link description, address, or the contact's phone number.
+    #[serde(default)]
+    pub body: String,
+    /// What a click opens: the link, or the location on a map.
+    #[serde(default)]
+    pub url: String,
+    /// Contact cards: WhatsApp JID of the person, when the card has one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub jid: String,
+    /// Contact cards holding several people: how many more.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub more: u32,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -130,6 +238,18 @@ pub struct Msg {
     /// passed on), at least 1; 0 when it was written by its sender.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub forwarded: u8,
+    /// People mentioned with "@" (JIDs); the text holds their numbers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<String>,
+    /// Disappearing message: when it goes away (unix seconds), 0 for never.
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub expires: i64,
+    /// Link preview, location or contact card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<Box<Card>>,
+    /// Options and votes of a poll.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll: Option<Box<Poll>>,
     /// Work in progress on this message ("Yazıya dökülüyor…"); not saved.
     #[serde(skip)]
     pub busy: String,
@@ -209,6 +329,15 @@ pub struct Chat {
     /// Incoming messages are translated as they arrive.
     #[serde(default)]
     pub auto_translate: bool,
+    /// An unread message here mentions the user.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mentioned: bool,
+    /// Stealth mode for this chat only: no read receipts, no "typing…".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stealth: bool,
+    /// Disappearing messages timer in seconds, 0 when off.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub ephemeral: u32,
     #[serde(skip)]
     pub typing: Option<Typing>,
 }
@@ -307,10 +436,25 @@ pub struct Data {
     /// Ids of messages whose sticker is on disk, newest first.
     #[serde(default)]
     pub stickers: Vec<String>,
+    /// Stickers favourited on the phone ("fav-…" ids), newest first.
+    #[serde(default)]
+    pub favorite_stickers: Vec<String>,
+    /// Whether the favourites were asked for once after linking.
+    #[serde(default)]
+    pub stickers_synced: bool,
     /// Phone-number JID for each LID JID seen. WhatsApp addresses a person
     /// by either, so chats are kept under the phone number.
     #[serde(default)]
     pub lid_to_pn: HashMap<String, String>,
+    /// The user's own JIDs (phone number and LID), for mentions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub me: Vec<String>,
+    /// Members of each group, as the group addresses them.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub members: HashMap<String, Vec<String>>,
+    /// Chats (phone-number JIDs where known) the user blocked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked: Vec<String>,
     /// Removals and moves not yet written to disk.
     #[serde(skip)]
     pub disk_ops: Vec<DiskOp>,
@@ -480,8 +624,12 @@ impl Data {
 
     /// Adds a message unless a message with the same id is already there.
     /// Returns whether it was new.
-    pub fn add_msg(&mut self, chat_id: &str, msg: Msg) -> bool {
+    pub fn add_msg(&mut self, chat_id: &str, mut msg: Msg) -> bool {
         let chat = self.chat_mut(chat_id);
+        // What we write in a chat with a timer disappears like the rest.
+        if msg.from_me && msg.expires == 0 && chat.ephemeral > 0 && msg.id.starts_with("local-") {
+            msg.expires = msg.ts + chat.ephemeral as i64;
+        }
         if chat.msgs.iter().rev().take(200).any(|m| m.id == msg.id) {
             return false;
         }
@@ -505,8 +653,9 @@ impl Data {
     pub fn merge_older(&mut self, chat_id: &str, older: Vec<Msg>) -> usize {
         let Some(chat) = self.chats.get_mut(chat_id) else { return 0 };
         let mut added = 0;
+        let now = chrono::Utc::now().timestamp();
         for m in older.into_iter().rev() {
-            if chat.msgs.iter().any(|k| k.id == m.id) {
+            if chat.msgs.iter().any(|k| k.id == m.id) || (m.expires > 0 && m.expires <= now) {
                 continue;
             }
             // Newest first, each before messages of the same second, so ties
@@ -683,6 +832,7 @@ impl Data {
     pub fn mark_read(&mut self, chat_id: &str) -> Vec<(String, String)> {
         let Some(chat) = self.chats.get_mut(chat_id) else { return Vec::new() };
         chat.unread = 0;
+        chat.mentioned = false;
         chat.msgs
             .iter_mut()
             .filter(|m| !m.from_me && !m.seen)
@@ -691,6 +841,26 @@ impl Data {
                 (m.id.clone(), m.sender_id.clone())
             })
             .collect()
+    }
+
+    pub fn is_blocked(&self, chat_id: &str) -> bool {
+        self.blocked.iter().any(|b| b == chat_id)
+    }
+
+    /// Adds or removes a chat from the blocked list. Returns whether it
+    /// changed.
+    pub fn set_blocked(&mut self, chat_id: &str, blocked: bool) -> bool {
+        match (blocked, self.is_blocked(chat_id)) {
+            (true, false) => {
+                self.blocked.push(chat_id.to_string());
+                true
+            }
+            (false, true) => {
+                self.blocked.retain(|b| b != chat_id);
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn delete_chat(&mut self, chat_id: &str) -> bool {
@@ -716,6 +886,63 @@ impl Data {
             })
             .collect();
         out.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.last_ts.cmp(&a.last_ts)).then(a.id.cmp(&b.id)));
+        out
+    }
+
+    /// Removes disappearing messages whose time is up. Returns whether any
+    /// went.
+    pub fn expire(&mut self, now: i64) -> bool {
+        let mut gone = Vec::new();
+        for c in self.chats.values_mut() {
+            let chat = c.id.clone();
+            c.msgs.retain(|m| {
+                let keep = m.expires == 0 || m.expires > now;
+                if !keep {
+                    gone.push((chat.clone(), m.id.clone()));
+                }
+                keep
+            });
+        }
+        let any = !gone.is_empty();
+        for (chat, id) in gone {
+            self.disk_ops.push(DiskOp::DeleteMsg { chat, id });
+        }
+        any
+    }
+
+    /// Records someone's vote ("" for us); an empty choice takes it back.
+    /// Voters known by LID and by phone number count once.
+    pub fn set_vote(&mut self, chat_id: &str, poll_id: &str, voter: &str, choice: Vec<String>) -> bool {
+        let voter = self.resolve(voter).to_string();
+        let Some(m) = self.msg_mut(chat_id, poll_id) else { return false };
+        let Some(poll) = m.poll.as_mut() else { return false };
+        let choice: Vec<String> = choice.into_iter().filter(|c| poll.options.contains(c)).collect();
+        let before = poll.votes.get(&voter).cloned();
+        if choice.is_empty() {
+            poll.votes.remove(&voter);
+        } else {
+            poll.votes.insert(voter.clone(), choice);
+        }
+        before != poll.votes.get(&voter).cloned()
+    }
+
+    /// Adds or removes a favourite sticker. Returns whether the list changed.
+    pub fn set_favorite_sticker(&mut self, id: &str, favorite: bool) -> bool {
+        let had = self.favorite_stickers.iter().any(|x| x == id);
+        if favorite {
+            self.favorite_stickers.retain(|x| x != id);
+            self.favorite_stickers.insert(0, id.to_string());
+            self.favorite_stickers.truncate(200);
+        } else {
+            self.favorite_stickers.retain(|x| x != id);
+        }
+        had != favorite || (favorite && had)
+    }
+
+    /// What the sticker picker lists: favourites first, then recent ones.
+    pub fn picker_stickers(&self) -> Vec<String> {
+        let mut out = self.favorite_stickers.clone();
+        out.extend(self.stickers.iter().filter(|s| !self.favorite_stickers.contains(s)).cloned());
         out
     }
 
@@ -756,6 +983,108 @@ mod tests {
 
     const DM: &str = "905551@s.whatsapp.net";
     const GROUP: &str = "1203@g.us";
+
+    fn poll(selectable: u32) -> Msg {
+        let mut m = msg("p", false, 1);
+        m.poll = Some(Box::new(Poll {
+            options: vec!["a".into(), "b".into(), "c".into()],
+            selectable,
+            ..Default::default()
+        }));
+        m
+    }
+
+    #[test]
+    fn single_choice_poll_votes() {
+        let mut d = Data::default();
+        d.add_msg(GROUP, poll(1));
+        assert!(d.set_vote(GROUP, "p", "x@s.whatsapp.net", vec!["a".into()]));
+        assert!(!d.set_vote(GROUP, "p", "x@s.whatsapp.net", vec!["a".into()]));
+        // The same person by LID replaces, not adds.
+        d.lid_to_pn.insert("9@lid".into(), "x@s.whatsapp.net".into());
+        assert!(d.set_vote(GROUP, "p", "9@lid", vec!["b".into(), "zzz".into()]));
+        let p = d.chats[GROUP].msgs[0].poll.clone().unwrap();
+        assert_eq!(p.voters(), 1);
+        assert_eq!(p.votes["x@s.whatsapp.net"], ["b"]);
+        assert_eq!(p.toggled("a"), ["a"]);
+        assert!(d.set_vote(GROUP, "p", "", vec!["a".into()]));
+        let p = d.chats[GROUP].msgs[0].poll.clone().unwrap();
+        assert!(p.toggled("a").is_empty());
+        assert_eq!(p.toggled("c"), ["c"]);
+        let t = p.tally();
+        assert_eq!((t[0].voters.len(), t[0].mine), (1, true));
+        assert_eq!(t[1].voters, ["x@s.whatsapp.net"]);
+        // An empty vote takes it back.
+        assert!(d.set_vote(GROUP, "p", "x@s.whatsapp.net", vec![]));
+        assert_eq!(d.chats[GROUP].msgs[0].poll.as_ref().unwrap().voters(), 1);
+        assert!(!d.set_vote(GROUP, "nope", "", vec!["a".into()]));
+    }
+
+    #[test]
+    fn multi_choice_poll_toggles() {
+        let mut p = *poll(0).poll.unwrap();
+        assert!(p.multi());
+        p.votes.insert(String::new(), vec!["c".into()]);
+        assert_eq!(p.toggled("a"), ["a", "c"]);
+        assert_eq!(p.toggled("c"), Vec::<String>::new());
+        p.selectable = 2;
+        p.votes.insert(String::new(), vec!["a".into(), "c".into()]);
+        // At most two: a third pick is refused.
+        assert_eq!(p.toggled("b"), ["a", "c"]);
+        assert_eq!(p.toggled("a"), ["c"]);
+    }
+
+    #[test]
+    fn poll_survives_json() {
+        let mut m = poll(1);
+        m.poll.as_mut().unwrap().votes.insert(String::new(), vec!["b".into()]);
+        let back: Msg = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert_eq!(back.poll, m.poll);
+        let plain: Msg = serde_json::from_str(&serde_json::to_string(&msg("t", true, 1)).unwrap()).unwrap();
+        assert!(plain.poll.is_none());
+    }
+
+    #[test]
+    fn disappearing_messages_expire() {
+        let mut d = Data::default();
+        d.chat_mut(DM).ephemeral = 86_400;
+        // Our own new message gets the chat's timer; history does not.
+        let mut mine = msg("local-1", true, 1000);
+        mine.ack = ACK_PENDING;
+        d.add_msg(DM, mine);
+        d.add_msg(DM, msg("old", true, 900));
+        d.add_msg(DM, Msg { expires: 2000, ..msg("theirs", false, 1100) });
+        assert_eq!(d.chats[DM].msgs.iter().find(|m| m.id == "local-1").unwrap().expires, 1000 + 86_400);
+        assert_eq!(d.chats[DM].msgs.iter().find(|m| m.id == "old").unwrap().expires, 0);
+        assert!(!d.expire(1999));
+        assert!(d.expire(2000));
+        let ids: Vec<&str> = d.chats[DM].msgs.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["old", "local-1"]);
+        assert!(d.disk_ops.contains(&DiskOp::DeleteMsg { chat: DM.into(), id: "theirs".into() }));
+        // Expired messages read back from disk are dropped too.
+        assert_eq!(d.merge_older(DM, vec![Msg { expires: 1, ..msg("ancient", false, 5) }]), 0);
+    }
+
+    #[test]
+    fn ephemeral_labels() {
+        assert_eq!(ephemeral_label(0), "");
+        assert_eq!(ephemeral_label(86_400), "24 saat");
+        assert_eq!(ephemeral_label(604_800), "7 gün");
+        assert_eq!(ephemeral_label(7_776_000), "90 gün");
+    }
+
+    #[test]
+    fn favourite_stickers_lead_the_picker() {
+        let mut d = Data::default();
+        d.remember_sticker("a");
+        d.remember_sticker("b");
+        assert!(d.set_favorite_sticker("fav-1", true));
+        assert!(d.set_favorite_sticker("a", true));
+        assert_eq!(d.picker_stickers(), ["a", "fav-1", "b"]);
+        assert!(d.set_favorite_sticker("a", false));
+        assert!(!d.set_favorite_sticker("a", false));
+        assert_eq!(d.picker_stickers(), ["fav-1", "b", "a"]);
+    }
 
     #[test]
     fn add_msg_ignores_duplicates() {

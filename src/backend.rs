@@ -12,7 +12,7 @@ use whatsapp_rust::pair_code::PairCodeOptions;
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::types::message::MessageSource;
 use whatsapp_rust::types::presence::{ChatActivity, PresenceStatus, ReceiptType};
-use whatsapp_rust::{PinDuration, WAPatchName};
+use whatsapp_rust::{PinDuration, SendOptions, SendRequest, SendResult, WAPatchName};
 
 use crate::store::{self, Msg, Quote, Typing};
 use crate::ui::Shared;
@@ -41,6 +41,10 @@ pub enum Cmd {
     /// Downloads a photo so its bubble shows it (see `media::download`).
     FetchMedia { chat: String, id: String },
     Poll { chat: String, question: String, options: Vec<String> },
+    /// Disappearing-messages timer of a chat in seconds; 0 turns it off.
+    SetEphemeral { chat: String, secs: u32 },
+    /// Our choice in a poll; empty takes the vote back.
+    Vote { chat: String, id: String, options: Vec<String> },
     PairPhone(String),
     /// Voice note: mono samples at `voice::VOICE_RATE`.
     SendVoice { chat: String, pcm: Vec<f32> },
@@ -48,6 +52,16 @@ pub enum Cmd {
     Transcribe { chat: String, id: String },
     Translate { chat: String, id: String },
     AutoTranslate { chat: String, on: bool },
+    /// Stealth mode for one chat.
+    Stealth { chat: String, on: bool },
+    /// Appear online (true) or offline.
+    Presence(bool),
+    Block { chat: String, block: bool },
+    /// Removes this device from the account; `wipe` also forgets the chats
+    /// kept on this computer.
+    Logout { wipe: bool },
+    /// Copies of messages of `from` (in their order there) to each of `to`.
+    Forward { from: String, ids: Vec<String>, to: Vec<String> },
     Quit,
 }
 
@@ -82,8 +96,14 @@ async fn run(shared: Arc<Shared>, db_path: PathBuf, mut rx: UnboundedReceiver<Cm
     let saver = {
         let s = shared.clone();
         tokio::spawn(async move {
+            let mut ticks = 0u32;
             loop {
                 tokio::time::sleep(Duration::from_secs(3)).await;
+                // Disappearing messages are checked every 30 seconds.
+                ticks += 1;
+                if ticks % 10 == 1 && s.expire_messages(chrono::Utc::now().timestamp()) {
+                    s.changed();
+                }
                 s.save_if_dirty();
             }
         })
@@ -107,6 +127,29 @@ async fn run(shared: Arc<Shared>, db_path: PathBuf, mut rx: UnboundedReceiver<Cm
         }
         if matches!(cmd, Cmd::Quit) {
             break;
+        }
+        if let Cmd::Logout { wipe } = cmd {
+            let confirmed = match handle.take() {
+                Some(h) => {
+                    let client = h.client();
+                    let release = client.store_release();
+                    let report = client.logout().await;
+                    let _ = h.shutdown().await;
+                    release.wait().await;
+                    matches!(report.deregistration, whatsapp_rust::DeregistrationOutcome::Confirmed)
+                }
+                None => false,
+            };
+            crate::account::remove_session(&db_path);
+            if wipe {
+                crate::account::wipe_local(&shared);
+            }
+            crate::account::show_logged_out(&shared, wipe, confirmed);
+            handle = start_bot(&shared, &db_path, None).await;
+            continue;
+        }
+        if crate::stealth::blocks(&cmd, &crate::settings::get(), &shared.data.lock().unwrap()) {
+            continue;
         }
         if let Cmd::Typing { chat } = &cmd {
             // WhatsApp shows "typing" for a few seconds per signal.
@@ -163,6 +206,16 @@ pub fn apply_local(s: &Arc<Shared>, cmd: &Cmd) {
             data.chat_mut(chat).auto_translate = *on;
             true
         }
+        Cmd::Stealth { chat, on } => {
+            data.chat_mut(chat).stealth = *on;
+            true
+        }
+        Cmd::Block { chat, block } => data.set_blocked(chat, *block),
+        Cmd::Vote { chat, id, options } => data.set_vote(chat, id, "", options.clone()),
+        Cmd::SetEphemeral { chat, secs } => {
+            data.chat_mut(chat).ephemeral = *secs;
+            true
+        }
         Cmd::Transcribe { chat, id } => data.set_busy(chat, id, "Yazıya dökülüyor…"),
         Cmd::Translate { chat, id } => data.set_busy(chat, id, "Çevriliyor…"),
         _ => false,
@@ -171,6 +224,18 @@ pub fn apply_local(s: &Arc<Shared>, cmd: &Cmd) {
     if changed {
         s.changed();
     }
+}
+
+/// Sends `message` to `chat` with the chat's disappearing-messages timer, so
+/// it disappears on the other side too.
+pub async fn send_to_chat(s: &Shared, client: &Client, chat: &str, message: wa::Message) -> Result<SendResult, String> {
+    let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
+    let timer = s.data.lock().unwrap().chats.get(chat).map_or(0, |c| c.ephemeral);
+    let mut req = SendRequest::new(&jid, message);
+    if timer > 0 {
+        req = req.with_options(SendOptions::default().with_ephemeral_expiration(timer));
+    }
+    client.send(req).await.map_err(|e| e.to_string())
 }
 
 fn msg_id(id: &str) -> Option<MessageId> {
@@ -320,6 +385,32 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
                 crate::media::send_poll(s.clone(), client, chat, question, options).await;
                 Ok(())
             }
+            Cmd::Vote { chat, id, options } => {
+                let poll = {
+                    let mut data = s.data.lock().unwrap();
+                    data.msg_mut(&chat, &id).and_then(|m| m.poll.as_deref().cloned())
+                };
+                let poll = poll.ok_or("anket bulunamadı")?;
+                if poll.secret.is_empty() {
+                    return Err("bu ankete buradan oy verilemiyor, telefonundan ver".into());
+                }
+                let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
+                let creator: Jid = poll.creator.parse().map_err(|e| format!("{e}"))?;
+                client
+                    .polls()
+                    .vote_raw(jid, &id, &creator, &poll.secret, &options)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            }
+            Cmd::SetEphemeral { chat, secs } => {
+                let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
+                if chat.ends_with("@g.us") {
+                    client.groups().set_ephemeral(jid, secs).await.map_err(|e| e.to_string())
+                } else {
+                    client.set_chat_disappearing_timer(jid, secs).await.map(|_| ()).map_err(|e| e.to_string())
+                }
+            }
             Cmd::SendVoice { chat, pcm } => {
                 send_voice(s.clone(), client, chat, pcm).await;
                 Ok(())
@@ -348,7 +439,14 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
                     .await
                     .map_err(|e| e.to_string())?
             }
-            Cmd::AutoTranslate { .. } => Ok(()),
+            Cmd::AutoTranslate { .. } | Cmd::Stealth { .. } => Ok(()),
+            Cmd::Presence(online) => set_presence(&client, online).await,
+            Cmd::Block { chat, block } => crate::account::block(&s, &client, &chat, block).await,
+            Cmd::Logout { .. } => Ok(()),
+            Cmd::Forward { from, ids, to } => {
+                crate::forward::send(s.clone(), client, from, ids, to).await;
+                Ok(())
+            }
             Cmd::PairPhone(_) | Cmd::Quit => Ok(()),
         }
     }
@@ -401,6 +499,12 @@ async fn send_text(s: Arc<Shared>, client: Arc<Client>, chat: String, text: Stri
             m.from_me,
         ))
     });
+    let mentions = if chat.ends_with("@g.us") {
+        let data = s.data.lock().unwrap();
+        crate::mentions::outgoing(&text, data.members.get(&chat).map(Vec::as_slice).unwrap_or(&[]))
+    } else {
+        Vec::new()
+    };
     {
         let mut data = s.data.lock().unwrap();
         data.add_msg(
@@ -414,6 +518,7 @@ async fn send_text(s: Arc<Shared>, client: Arc<Client>, chat: String, text: Stri
                 ack: store::ACK_PENDING,
                 seen: true,
                 quote: quote.as_ref().map(|q| q.0.clone()),
+                mentions: mentions.clone(),
                 ..Default::default()
             },
         );
@@ -421,8 +526,14 @@ async fn send_text(s: Arc<Shared>, client: Arc<Client>, chat: String, text: Stri
     s.changed();
 
     let message = match &quote {
+        None if !mentions.is_empty() => {
+            let mut ctx = wa::ContextInfo::default();
+            ctx.mentioned_jid = mentions;
+            wa::Message::text_with_context(text, ctx)
+        }
         Some((q, sender, _from_me)) => {
             let mut ctx = wa::ContextInfo::default();
+            ctx.mentioned_jid = mentions;
             ctx.stanza_id = Some(q.id.clone());
             ctx.participant = sender.clone().filter(|p| !p.is_empty()).or_else(|| {
                 // Quoting ourselves: WhatsApp wants our own JID.
@@ -433,10 +544,7 @@ async fn send_text(s: Arc<Shared>, client: Arc<Client>, chat: String, text: Stri
         }
         None => wa::Message::text(text),
     };
-    let result = match chat.parse::<Jid>() {
-        Ok(jid) => client.send_message(jid, message).await.map_err(|e| e.to_string()),
-        Err(e) => Err(e.to_string()),
-    };
+    let result = send_to_chat(&s, &client, &chat, message).await;
 
     {
         let mut data = s.data.lock().unwrap();
@@ -493,12 +601,19 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
             let s = s.clone();
             let client = client.clone();
             tokio::spawn(async move {
-                // Typing and online status only arrive while we are "available".
-                if let Err(e) = client.presence().set_available().await {
+                // Typing and online status only arrive while we are
+                // "available"; stealth mode gives that up to look offline.
+                if let Err(e) = set_presence(&client, !crate::settings::get().stealth_online).await {
                     log::warn!("presence failed: {e}");
                 }
+                {
+                    let me: Vec<String> = [client.pn(), client.lid()].into_iter().flatten().map(|j| j.to_non_ad_string()).collect();
+                    s.data.lock().unwrap().me = me;
+                }
                 load_groups(s.clone(), client.clone()).await;
+                crate::account::load_blocklist(&s, &client).await;
                 sync_contacts(s.clone(), client.clone()).await;
+                sync_stickers(s.clone(), client.clone()).await;
                 load_avatars(s, client).await;
             });
         }
@@ -596,8 +711,10 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
                 _ => return,
             };
             let ids: Vec<String> = r.message_ids.iter().map(|i| i.to_string()).collect();
+            let id = s.data.lock().unwrap().chat_id(&chat_key(&r.source));
+            // Not while holding the data: saving locks the database first.
+            crate::receipts::record(s, &id, &ids, &r.source.sender.to_non_ad_string(), ack, r.timestamp.as_secs());
             let mut data = s.data.lock().unwrap();
-            let id = data.chat_id(&chat_key(&r.source));
             if data.apply_receipt(&id, &ids, ack) {
                 drop(data);
                 s.changed();
@@ -649,13 +766,23 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
         Event::TemporaryBan(b) => {
             s.set_connection_status(&format!("WhatsApp hesabı geçici olarak kısıtladı ({:?})", b.code));
         }
-        Event::Messages(batch) => on_messages(s, batch),
+        Event::Messages(batch) => on_messages(s, batch, client),
+        Event::FavoriteStickerUpdate(u) => {
+            let (s, client) = (s.clone(), client.clone());
+            let (hash, action) = (u.filehash.clone(), (*u.action).clone());
+            tokio::spawn(async move { crate::media::favorite_sticker(s, client, hash, action).await });
+        }
         Event::HistorySync(h) => {
             let Some(hs) = h.get() else { return };
-            on_history_sync(s, hs);
+            on_history_sync(s, hs, client.pn().map(|j| j.to_non_ad_string()));
         }
         _ => {}
     }
+}
+
+async fn set_presence(client: &Client, online: bool) -> Result<(), String> {
+    let r = if online { client.presence().set_available().await } else { client.presence().set_unavailable().await };
+    r.map_err(|e| e.to_string())
 }
 
 /// WhatsApp's mute end is in milliseconds; -1 (or 0 while muted) means
@@ -679,7 +806,150 @@ pub enum Inbound {
     Revoke { target: String },
     Edit { target: String, text: String },
     Pin { target: String, pinned: bool },
+    /// The chat's disappearing-messages timer changed (seconds, 0 = off).
+    Ephemeral { secs: u32 },
+    /// An encrypted poll vote for the poll with id `target`.
+    Vote { target: String, payload: Vec<u8>, iv: Vec<u8> },
     Ignore,
+}
+
+/// "📷 Tek seferlik fotoğraf" and the like.
+pub fn view_once_text(base: &wa::Message) -> String {
+    if base.video_message.is_set() {
+        "🎥 Tek seferlik video".into()
+    } else if base.audio_message.is_set() {
+        "🎤 Tek seferlik ses kaydı".into()
+    } else {
+        "📷 Tek seferlik fotoğraf".into()
+    }
+}
+
+/// Timer of a disappearing message, from its content (seconds, 0 if none).
+pub fn expiration_of(msg: &wa::Message) -> u32 {
+    context_info(msg.get_base_message()).and_then(|c| c.expiration).unwrap_or(0)
+}
+
+/// The poll in a message, whichever version of the poll message it uses.
+pub fn poll_creation(base: &wa::Message) -> Option<&wa::message::PollCreationMessage> {
+    [
+        &base.poll_creation_message,
+        &base.poll_creation_message_v2,
+        &base.poll_creation_message_v3,
+        &base.poll_creation_message_v5,
+        &base.poll_creation_message_v6,
+    ]
+    .into_iter()
+    .find_map(|p| p.as_option())
+}
+
+/// Options and secret of a poll message. `creator` is filled in by the caller.
+pub fn poll_of(msg: &wa::Message) -> Option<store::Poll> {
+    let p = poll_creation(msg.get_base_message())?;
+    let secret = [msg, msg.get_base_message()]
+        .into_iter()
+        .find_map(|m| m.message_context_info.as_option().and_then(|c| c.message_secret.clone()))
+        .unwrap_or_default();
+    Some(store::Poll {
+        options: p.options.iter().filter_map(|o| o.option_name.clone()).collect(),
+        selectable: p.selectable_options_count.unwrap_or(0),
+        secret,
+        ..Default::default()
+    })
+}
+
+/// Map link for a place. OpenStreetMap, so no account or tracking is needed.
+pub fn map_url(lat: f64, lon: f64) -> String {
+    format!("https://www.openstreetmap.org/?mlat={lat:.6}&mlon={lon:.6}#map=16/{lat:.6}/{lon:.6}")
+}
+
+/// Phone number and WhatsApp JID from a vCard's first TEL line
+/// ("TEL;type=CELL;waid=905551112233:+90 555 111 22 33").
+pub fn vcard_phone(vcard: &str) -> (String, String) {
+    for line in vcard.lines() {
+        let line = line.trim();
+        if !line.to_ascii_uppercase().starts_with("TEL") && !line.contains(".TEL") {
+            continue;
+        }
+        let Some((params, number)) = line.split_once(':') else { continue };
+        let waid = params
+            .split(';')
+            .find_map(|p| p.trim().strip_prefix("waid=").or_else(|| p.trim().strip_prefix("WAID=")))
+            .filter(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_digit()));
+        let jid = waid.map(|w| format!("{w}@s.whatsapp.net")).unwrap_or_default();
+        return (number.trim().to_string(), jid);
+    }
+    (String::new(), String::new())
+}
+
+/// Link preview, place or contact in a message, and the small picture that
+/// came with it.
+pub fn card_of(msg: &wa::Message) -> Option<(store::Card, Option<Vec<u8>>)> {
+    let base = msg.get_base_message();
+    let s = |v: &Option<String>| v.clone().unwrap_or_default().trim().to_string();
+    if let Some(e) = base.extended_text_message.as_option() {
+        let url = s(&e.matched_text);
+        let title = s(&e.title);
+        let thumb = e.jpeg_thumbnail.clone().filter(|t| !t.is_empty());
+        if url.is_empty() || (title.is_empty() && thumb.is_none()) {
+            return None;
+        }
+        let url = if url.contains("://") { url } else { format!("https://{url}") };
+        return Some((store::Card { kind: "link".into(), title, body: s(&e.description), url, ..Default::default() }, thumb));
+    }
+    if let Some(l) = base.location_message.as_option() {
+        let (lat, lon) = (l.degrees_latitude.unwrap_or(0.0), l.degrees_longitude.unwrap_or(0.0));
+        let name = s(&l.name);
+        let address = s(&l.address);
+        let card = store::Card {
+            kind: "location".into(),
+            title: if name.is_empty() { "Konum".into() } else { name },
+            body: if address.is_empty() { format!("{lat:.5}, {lon:.5}") } else { address },
+            url: map_url(lat, lon),
+            ..Default::default()
+        };
+        return Some((card, l.jpeg_thumbnail.clone().filter(|t| !t.is_empty())));
+    }
+    if let Some(l) = base.live_location_message.as_option() {
+        let (lat, lon) = (l.degrees_latitude.unwrap_or(0.0), l.degrees_longitude.unwrap_or(0.0));
+        let card = store::Card {
+            kind: "location".into(),
+            title: "Canlı konum".into(),
+            body: s(&l.caption),
+            url: map_url(lat, lon),
+            ..Default::default()
+        };
+        return Some((card, l.jpeg_thumbnail.clone().filter(|t| !t.is_empty())));
+    }
+    let contacts: Vec<&wa::message::ContactMessage> = match (base.contact_message.as_option(), base.contacts_array_message.as_option()) {
+        (Some(c), _) => vec![c],
+        (None, Some(a)) => a.contacts.iter().collect(),
+        _ => Vec::new(),
+    };
+    let first = contacts.first()?;
+    let (phone, jid) = vcard_phone(first.vcard.as_deref().unwrap_or(""));
+    Some((
+        store::Card {
+            kind: "contact".into(),
+            title: s(&first.display_name),
+            body: phone,
+            jid,
+            more: contacts.len().saturating_sub(1) as u32,
+            ..Default::default()
+        },
+        None,
+    ))
+}
+
+/// Option names whose hashes a decrypted vote lists.
+pub fn options_for_hashes(options: &[String], hashes: &[Vec<u8>]) -> Vec<String> {
+    options
+        .iter()
+        .filter(|o| {
+            let h = whatsapp_rust::wacore::poll::compute_option_hash(o);
+            hashes.iter().any(|x| x.as_slice() == h)
+        })
+        .cloned()
+        .collect()
 }
 
 pub fn classify(msg: &wa::Message) -> Inbound {
@@ -698,6 +968,7 @@ pub fn classify(msg: &wa::Message) -> Inbound {
         let target = p.key.as_option().and_then(|k| k.id.clone()).unwrap_or_default();
         return match p.r#type {
             Some(ProtoType::REVOKE) if !target.is_empty() => Inbound::Revoke { target },
+            Some(ProtoType::EPHEMERAL_SETTING) => Inbound::Ephemeral { secs: p.ephemeral_expiration.unwrap_or(0) },
             Some(ProtoType::MESSAGE_EDIT) if !target.is_empty() => {
                 match p.edited_message.as_option().and_then(describe) {
                     Some(text) => Inbound::Edit { target, text },
@@ -715,6 +986,27 @@ pub fn classify(msg: &wa::Message) -> Inbound {
             _ => Inbound::Ignore,
         };
     }
+    if let Some(u) = base.poll_update_message.as_option() {
+        let target = u.poll_creation_message_key.as_option().and_then(|k| k.id.clone()).unwrap_or_default();
+        let vote = u.vote.as_option();
+        let payload = vote.and_then(|v| v.enc_payload.clone()).unwrap_or_default();
+        let iv = vote.and_then(|v| v.enc_iv.clone()).unwrap_or_default();
+        if target.is_empty() || payload.is_empty() {
+            return Inbound::Ignore;
+        }
+        return Inbound::Vote { target, payload, iv };
+    }
+    if msg.is_view_once() {
+        // Shown only as a note: the photo itself is for the phone, and
+        // nothing of it (not even the preview) is kept here.
+        let text = view_once_text(base);
+        let quote = context_info(base).and_then(|c| {
+            let id = c.stanza_id.clone().filter(|i| !i.is_empty())?;
+            let text = c.quoted_message.as_option().and_then(describe).unwrap_or_default();
+            Some((id, c.participant.clone().unwrap_or_default(), text))
+        });
+        return Inbound::Show { text, media: "view-once", thumb: None, quote };
+    }
     let Some(text) = describe(msg) else { return Inbound::Ignore };
     let (media, thumb) = if let Some(i) = base.image_message.as_option() {
         ("image", i.jpeg_thumbnail.clone())
@@ -726,6 +1018,8 @@ pub fn classify(msg: &wa::Message) -> Inbound {
         ("document", d.jpeg_thumbnail.clone())
     } else if base.sticker_message.is_set() {
         ("sticker", None)
+    } else if poll_creation(base).is_some() {
+        ("poll", None)
     } else {
         ("", None)
     };
@@ -752,7 +1046,7 @@ pub fn forward_score(msg: &wa::Message) -> u8 {
     }
 }
 
-fn context_info(base: &wa::Message) -> Option<&wa::ContextInfo> {
+pub fn context_info(base: &wa::Message) -> Option<&wa::ContextInfo> {
     let candidates = [
         base.extended_text_message.as_option().and_then(|m| m.context_info.as_option()),
         base.image_message.as_option().and_then(|m| m.context_info.as_option()),
@@ -792,14 +1086,21 @@ pub fn describe(msg: &wa::Message) -> Option<String> {
     if base.sticker_message.is_set() {
         return Some("Çıkartma".into());
     }
-    if base.location_message.is_set() || base.live_location_message.is_set() {
-        return Some("📍 Konum".into());
+    if let Some(l) = base.location_message.as_option() {
+        let name = l.name.clone().or_else(|| l.address.clone()).filter(|n| !n.trim().is_empty());
+        return Some(name.map_or_else(|| "📍 Konum".into(), |n| format!("📍 {}", n.trim())));
+    }
+    if base.live_location_message.is_set() {
+        return Some("📍 Canlı konum".into());
+    }
+    if let Some(a) = base.contacts_array_message.as_option() {
+        return Some(format!("👤 {} kişi", a.contacts.len()));
     }
     if let Some(c) = base.contact_message.as_option() {
         let name = c.display_name.clone().unwrap_or_default();
         return Some(format!("👤 {name}").trim_end().to_string());
     }
-    if let Some(p) = base.poll_creation_message.as_option() {
+    if let Some(p) = poll_creation(base) {
         return Some(format!("📊 {}", p.name.clone().unwrap_or_default()).trim_end().to_string());
     }
     None
@@ -856,6 +1157,20 @@ pub fn chat_key(src: &MessageSource) -> String {
 /// File-name-safe form of a message id.
 pub fn media_stem(id: &str) -> String {
     id.chars().filter(|c| c.is_ascii_alphanumeric()).take(64).collect()
+}
+
+/// The message's card, with its picture saved as `<id>.card.jpg`.
+fn card_with_thumb(s: &Shared, id: &str, msg: &wa::Message) -> Option<Box<store::Card>> {
+    let (card, thumb) = card_of(msg)?;
+    if let Some(t) = thumb {
+        let stem = media_stem(id);
+        if !stem.is_empty() {
+            let dir = s.media_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join(format!("{stem}.card.jpg")), t);
+        }
+    }
+    Some(Box::new(card))
 }
 
 fn save_media(s: &Shared, id: &str, msg: &wa::Message, thumb: Option<&[u8]>) -> bool {
@@ -993,7 +1308,7 @@ async fn send_voice(s: Arc<Shared>, client: Arc<Client>, chat: String, pcm: Vec<
     s.changed();
 
     let result: Result<String, String> = async {
-        let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
+        let _: Jid = chat.parse().map_err(|e| format!("{e}"))?;
         let up = client
             .upload(note.ogg.clone(), whatsapp_rust::download::MediaType::Audio, Default::default())
             .await
@@ -1013,7 +1328,7 @@ async fn send_voice(s: Arc<Shared>, client: Arc<Client>, chat: String, pcm: Vec<
         a.waveform = Some(note.waveform.clone());
         let mut message = wa::Message::default();
         message.audio_message = MessageField::some(a);
-        let r = client.send_message(jid, message).await.map_err(|e| e.to_string())?;
+                let r = send_to_chat(&s, &client, &chat, message).await?;
         Ok(r.message_id.to_string())
     }
     .await;
@@ -1034,7 +1349,7 @@ async fn send_voice(s: Arc<Shared>, client: Arc<Client>, chat: String, pcm: Vec<
     s.changed();
 }
 
-fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
+fn on_messages(s: &Arc<Shared>, batch: &MessageBatch, client: &Arc<Client>) {
     let live = matches!(batch.origin, BatchOrigin::Live);
     let current = s.current.lock().unwrap().clone();
     let focused = s.focused.load(Ordering::Relaxed);
@@ -1044,6 +1359,7 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
     let mut answer = Vec::new();
     let mut translate_now = Vec::new();
     let mut learned = false;
+    let mut votes = Vec::new();
     for m in batch.iter() {
         let info = &m.info;
         if info.is_status_stanza {
@@ -1080,6 +1396,21 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
                 data.pin_msg(&chat_id, &target, pinned);
                 continue;
             }
+            Inbound::Ephemeral { secs } => {
+                data.chat_mut(&chat_id).ephemeral = secs;
+                continue;
+            }
+            Inbound::Vote { target, payload, iv } => {
+                votes.push(Vote {
+                    chat: chat_id.clone(),
+                    poll: target,
+                    voter_key: by.clone(),
+                    voter: info.source.sender.clone(),
+                    payload,
+                    iv,
+                });
+                continue;
+            }
             Inbound::Show { text, media, thumb, quote } => {
                 let push = info.push_name.to_string();
                 if !from_me && !push.is_empty() {
@@ -1105,8 +1436,21 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
                     Quote { id, sender: qsender, text: qtext }
                 });
                 let id = info.id.to_string();
-                let has_thumb = if media.is_empty() { false } else { save_media(s, &id, &m.message, thumb.as_deref()) };
+                let has_thumb = if media.is_empty() || media == "view-once" {
+                    false
+                } else {
+                    save_media(s, &id, &m.message, thumb.as_deref())
+                };
+                let card = card_with_thumb(s, &id, &m.message);
+                let timer = m.ephemeral_expiration.filter(|e| *e > 0).unwrap_or_else(|| expiration_of(&m.message));
+                if timer > 0 {
+                    data.chat_mut(&chat_id).ephemeral = timer;
+                }
+                let ts = info.timestamp.as_secs();
                 let open_and_seen = chat_id == current && focused;
+                let mentions = crate::mentions::mentioned(&m.message);
+                let for_me = !from_me && crate::mentions::mentions_me(&data, &mentions);
+                let shown = if mentions.is_empty() { text.clone() } else { crate::mentions::render(&data, &text, &mentions) };
                 let added = data.add_msg(
                     &chat_id,
                     Msg {
@@ -1115,14 +1459,21 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
                         sender: sender.clone(),
                         sender_id: sender_id.clone(),
                         text: text.clone(),
-                        ts: info.timestamp.as_secs(),
+                        ts,
+                        expires: if timer > 0 { ts + timer as i64 } else { 0 },
                         ack: store::ACK_SENT,
                         seen: from_me || !live || open_and_seen,
                         quote,
                         media: media.to_string(),
                         has_thumb,
                         forwarded: forward_score(&m.message),
-                        ..media_fields(&m.message)
+                        mentions: mentions.clone(),
+                        poll: poll_of(&m.message).map(|mut p| {
+                            p.creator = sender_id.clone();
+                            Box::new(p)
+                        }),
+                        card,
+                        ..if media == "view-once" { Msg::default() } else { media_fields(&m.message) }
                     },
                 );
                 let chat = data.chat_mut(&chat_id);
@@ -1132,6 +1483,7 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
                 }
                 if added && !from_me && live && !open_and_seen {
                     chat.unread += 1;
+                    chat.mentioned |= for_me;
                 }
                 if added && media == "sticker" && live {
                     s.send(Cmd::FetchSticker { chat: chat_id.clone(), id: id.clone() });
@@ -1154,13 +1506,16 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
                 if added && !from_me && live && open_and_seen {
                     read_now.push((id, sender_id.clone()));
                 }
-                if added && !from_me && live && !open_and_seen && !chat.is_muted(now) {
-                    let title = if chat.is_group() {
+                // Being mentioned gets through a muted group too.
+                if added && !from_me && live && !open_and_seen && (!chat.is_muted(now) || for_me) {
+                    let title = if for_me {
+                        format!("@ {} · {}", chat.display_name(), sender)
+                    } else if chat.is_group() {
                         format!("{} · {}", chat.display_name(), sender)
                     } else {
                         chat.display_name()
                     };
-                    notify.push((chat_id.clone(), title, text));
+                    notify.push((chat_id.clone(), title, shown));
                 }
             }
         }
@@ -1169,6 +1524,11 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
         s.merge_lid_chats();
     }
     s.changed();
+    for v in votes {
+        let s = s.clone();
+        let client = client.clone();
+        tokio::spawn(async move { apply_vote(&s, &client, v).await });
+    }
     if !read_now.is_empty() {
         s.send(Cmd::Read { chat: current, items: read_now });
     }
@@ -1183,6 +1543,43 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
     }
 }
 
+/// A poll vote waiting to be decrypted.
+struct Vote {
+    chat: String,
+    poll: String,
+    /// Key in `Poll::votes`: "" for us, else the voter's JID.
+    voter_key: String,
+    voter: Jid,
+    payload: Vec<u8>,
+    iv: Vec<u8>,
+}
+
+async fn apply_vote(s: &Arc<Shared>, client: &Client, v: Vote) {
+    let found = {
+        let mut data = s.data.lock().unwrap();
+        data.msg_mut(&v.chat, &v.poll).and_then(|m| m.poll.as_deref().cloned())
+    };
+    let Some(poll) = found else {
+        log::debug!("vote for unknown poll {}", v.poll);
+        return;
+    };
+    let Ok(creator) = poll.creator.parse::<Jid>() else { return };
+    if poll.secret.is_empty() {
+        log::debug!("poll {} has no secret, vote not readable", v.poll);
+        return;
+    }
+    let ct = whatsapp_rust::PollVoteCiphertext { enc_payload: &v.payload, enc_iv: &v.iv };
+    match client.polls().decrypt_vote_raw(ct, &poll.secret, &v.poll, &creator, &v.voter).await {
+        Ok(hashes) => {
+            let choice = options_for_hashes(&poll.options, &hashes);
+            if s.data.lock().unwrap().set_vote(&v.chat, &v.poll, &v.voter_key, choice) {
+                s.changed();
+            }
+        }
+        Err(e) => log::warn!("poll vote unreadable: {e}"),
+    }
+}
+
 /// WebMessageInfo.Status to our ack values.
 pub fn history_ack(status: Option<i32>) -> u8 {
     match status.unwrap_or(2) {
@@ -1193,7 +1590,7 @@ pub fn history_ack(status: Option<i32>) -> u8 {
     }
 }
 
-fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync) {
+fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync, own: Option<String>) {
     {
         let mut data = s.data.lock().unwrap();
         for m in &hs.phone_number_to_lid_mappings {
@@ -1262,16 +1659,47 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync) {
                             incoming_seen += 1;
                             incoming_seen > unread
                         };
-                        let has_thumb = !media.is_empty() && save_media(s, &msg_id, msg, thumb.as_deref());
+                        let has_thumb =
+                            !media.is_empty() && media != "view-once" && save_media(s, &msg_id, msg, thumb.as_deref());
+                        let timer = expiration_of(msg);
+                        let card = card_with_thumb(s, &msg_id, msg);
                         let quote = quote.map(|(qid, p, qtext)| Quote {
                             id: qid,
                             sender: data.names.get(&p).cloned().unwrap_or_else(|| "Mesaj".into()),
                             text: qtext,
                         });
+                        let poll = poll_of(msg).map(|mut p| {
+                            p.creator = if from_me { own.clone().unwrap_or_default() } else { participant.clone() };
+                            if p.secret.is_empty() {
+                                p.secret = wmi.message_secret.clone().unwrap_or_default();
+                            }
+                            // Votes that came with the history are already decrypted.
+                            for u in &wmi.poll_updates {
+                                let Some(key) = u.poll_update_message_key.as_option() else { continue };
+                                let voter = if key.from_me.unwrap_or(false) {
+                                    String::new()
+                                } else {
+                                    let v = key.participant.clone().or_else(|| key.remote_jid.clone()).unwrap_or_default();
+                                    data.resolve(&v).to_string()
+                                };
+                                let hashes =
+                                    u.vote.as_option().map(|v| v.selected_options.clone()).unwrap_or_default();
+                                let choice = options_for_hashes(&p.options, &hashes);
+                                if choice.is_empty() {
+                                    p.votes.remove(&voter);
+                                } else {
+                                    p.votes.insert(voter, choice);
+                                }
+                            }
+                            Box::new(p)
+                        });
                         data.add_msg(
                             &id,
                             Msg {
                                 id: msg_id,
+                                poll,
+                                card,
+                                expires: if timer > 0 { ts + timer as i64 } else { 0 },
                                 from_me,
                                 sender,
                                 sender_id: participant,
@@ -1283,7 +1711,8 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync) {
                                 media: media.to_string(),
                                 has_thumb,
                                 forwarded: forward_score(msg),
-                                ..media_fields(msg)
+                                mentions: crate::mentions::mentioned(msg),
+                                ..if media == "view-once" { Msg::default() } else { media_fields(msg) }
                             },
                         );
                     }
@@ -1299,7 +1728,7 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync) {
                     Inbound::Pin { target, pinned } => {
                         data.pin_msg(&id, &target, pinned);
                     }
-                    Inbound::Ignore => {}
+                    Inbound::Vote { .. } | Inbound::Ephemeral { .. } | Inbound::Ignore => {}
                 }
             }
             let known_name = data.names.get(&id).cloned();
@@ -1308,6 +1737,9 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync) {
                 chat.name = Some(n);
             }
             chat.unread = chat.unread.max(unread as u32);
+            if let Some(e) = conv.ephemeral_expiration {
+                chat.ephemeral = e;
+            }
             if chat.last_ts == 0 {
                 chat.last_ts = conv
                     .conversation_timestamp
@@ -1332,6 +1764,22 @@ async fn sync_contacts(s: Arc<Shared>, client: Arc<Client>) {
             s.changed();
         }
         Err(e) => log::warn!("contact sync failed: {e}"),
+    }
+}
+
+/// Favourite stickers come with the app state, which the phone sends in full
+/// only right after linking. Ask for that part again once, so devices
+/// linked before this existed see the favourites too.
+async fn sync_stickers(s: Arc<Shared>, client: Arc<Client>) {
+    if s.data.lock().unwrap().stickers_synced {
+        return;
+    }
+    match client.resync_app_state_collection(WAPatchName::RegularLow).await {
+        Ok(_) => {
+            s.data.lock().unwrap().stickers_synced = true;
+            s.changed();
+        }
+        Err(e) => log::warn!("sticker sync failed: {e}"),
     }
 }
 
@@ -1439,6 +1887,8 @@ async fn learn_members(s: &Arc<Shared>, client: &Client, group: &Jid) {
     let mut learned = false;
     {
         let mut data = s.data.lock().unwrap();
+        let members = meta.participants.iter().map(|p| p.jid.to_non_ad_string()).collect();
+        data.members.insert(group.to_non_ad_string(), members);
         for p in &meta.participants {
             let lid = p.lid.as_ref().or(Some(&p.jid).filter(|j| j.is_lid()));
             let pn = p.phone_number.as_ref().or(Some(&p.jid).filter(|j| j.is_pn()));
@@ -1562,7 +2012,7 @@ mod tests {
     fn classify_other_protocol_messages_are_ignored() {
         let mut m = wa::Message::default();
         let mut p = wa::message::ProtocolMessage::default();
-        p.r#type = Some(wa::message::protocol_message::Type::EPHEMERAL_SETTING);
+        p.r#type = Some(wa::message::protocol_message::Type::HISTORY_SYNC_NOTIFICATION);
         m.protocol_message = MessageField::some(p);
         assert_eq!(classify(&m), Inbound::Ignore);
         assert_eq!(classify(&wa::Message::default()), Inbound::Ignore);
@@ -1656,6 +2106,142 @@ mod tests {
         p.name = Some("Pizza mı?".into());
         m.poll_creation_message = MessageField::some(p);
         assert_eq!(describe(&m).unwrap(), "📊 Pizza mı?");
+    }
+
+    #[test]
+    fn classify_poll_and_vote() {
+        let mut m = wa::Message::default();
+        let mut p = wa::message::PollCreationMessage::default();
+        p.name = Some("Ne yiyelim?".into());
+        for o in ["Pizza", "Döner"] {
+            let mut opt = wa::message::poll_creation_message::Option::default();
+            opt.option_name = Some(o.into());
+            p.options.push(opt);
+        }
+        p.selectable_options_count = Some(1);
+        m.poll_creation_message_v3 = MessageField::some(p);
+        let mut ctx = wa::MessageContextInfo::default();
+        ctx.message_secret = Some(vec![7; 32]);
+        m.message_context_info = MessageField::some(ctx);
+        match classify(&m) {
+            Inbound::Show { text, media, .. } => assert_eq!((text.as_str(), media), ("📊 Ne yiyelim?", "poll")),
+            other => panic!("{other:?}"),
+        }
+        let poll = poll_of(&m).unwrap();
+        assert_eq!(poll.options, ["Pizza", "Döner"]);
+        assert_eq!(poll.selectable, 1);
+        assert_eq!(poll.secret, vec![7; 32]);
+
+        let hashes = vec![whatsapp_rust::wacore::poll::compute_option_hash("Döner").to_vec()];
+        assert_eq!(options_for_hashes(&poll.options, &hashes), ["Döner"]);
+        assert!(options_for_hashes(&poll.options, &[]).is_empty());
+
+        let mut v = wa::Message::default();
+        let mut u = wa::message::PollUpdateMessage::default();
+        u.poll_creation_message_key = key("POLL1");
+        let mut enc = wa::message::PollEncValue::default();
+        enc.enc_payload = Some(vec![1, 2]);
+        enc.enc_iv = Some(vec![3]);
+        u.vote = MessageField::some(enc);
+        v.poll_update_message = MessageField::some(u);
+        assert_eq!(classify(&v), Inbound::Vote { target: "POLL1".into(), payload: vec![1, 2], iv: vec![3] });
+    }
+
+    #[test]
+    fn cards_for_links_places_and_contacts() {
+        let mut e = wa::message::ExtendedTextMessage::default();
+        e.text = Some("bak github.com/x".into());
+        e.matched_text = Some("github.com/x".into());
+        e.title = Some("X projesi".into());
+        e.description = Some("açıklama".into());
+        e.jpeg_thumbnail = Some(vec![1, 2, 3]);
+        let mut m = wa::Message::default();
+        m.extended_text_message = MessageField::some(e);
+        let (card, thumb) = card_of(&m).unwrap();
+        assert_eq!((card.kind.as_str(), card.title.as_str(), card.url.as_str()), ("link", "X projesi", "https://github.com/x"));
+        assert_eq!(thumb.unwrap(), [1, 2, 3]);
+        assert_eq!(describe(&m).unwrap(), "bak github.com/x");
+        // Plain text without a preview has no card.
+        assert!(card_of(&text("merhaba")).is_none());
+
+        let mut l = wa::message::LocationMessage::default();
+        l.degrees_latitude = Some(41.0);
+        l.degrees_longitude = Some(29.0);
+        l.name = Some("Moda".into());
+        let mut m = wa::Message::default();
+        m.location_message = MessageField::some(l);
+        let (card, _) = card_of(&m).unwrap();
+        assert_eq!(card.kind, "location");
+        assert_eq!(card.title, "Moda");
+        assert!(card.url.starts_with("https://www.openstreetmap.org/?mlat=41.000000&mlon=29.000000"));
+        assert_eq!(describe(&m).unwrap(), "📍 Moda");
+
+        let mut c = wa::message::ContactMessage::default();
+        c.display_name = Some("Mert".into());
+        c.vcard = Some("BEGIN:VCARD\nVERSION:3.0\nFN:Mert\nitem1.TEL;waid=905551234567:+90 555 123 45 67\nEND:VCARD".into());
+        let mut m = wa::Message::default();
+        m.contact_message = MessageField::some(c.clone());
+        let (card, _) = card_of(&m).unwrap();
+        assert_eq!(card.title, "Mert");
+        assert_eq!(card.body, "+90 555 123 45 67");
+        assert_eq!(card.jid, "905551234567@s.whatsapp.net");
+        let mut a = wa::message::ContactsArrayMessage::default();
+        a.contacts = vec![c.clone(), c];
+        let mut m = wa::Message::default();
+        m.contacts_array_message = MessageField::some(a);
+        assert_eq!(card_of(&m).unwrap().0.more, 1);
+        assert_eq!(describe(&m).unwrap(), "👤 2 kişi");
+    }
+
+    #[test]
+    fn vcard_without_whatsapp_number() {
+        assert_eq!(vcard_phone("TEL;TYPE=CELL:+49 151 1234"), ("+49 151 1234".into(), String::new()));
+        assert_eq!(vcard_phone("FN:x"), (String::new(), String::new()));
+    }
+
+    #[test]
+    fn disappearing_timer_changes() {
+        let mut m = wa::Message::default();
+        let mut p = wa::message::ProtocolMessage::default();
+        p.r#type = Some(wa::message::protocol_message::Type::EPHEMERAL_SETTING);
+        p.ephemeral_expiration = Some(604_800);
+        m.protocol_message = MessageField::some(p);
+        assert_eq!(classify(&m), Inbound::Ephemeral { secs: 604_800 });
+        m.protocol_message.as_option_mut().unwrap().ephemeral_expiration = None;
+        assert_eq!(classify(&m), Inbound::Ephemeral { secs: 0 });
+
+        let mut ctx = wa::ContextInfo::default();
+        ctx.expiration = Some(86_400);
+        assert_eq!(expiration_of(&wa::Message::text_with_context("x", ctx)), 86_400);
+        assert_eq!(expiration_of(&text("x")), 0);
+    }
+
+    #[test]
+    fn view_once_keeps_nothing_of_the_media() {
+        let mut i = wa::message::ImageMessage::default();
+        i.view_once = Some(true);
+        i.jpeg_thumbnail = Some(vec![9, 9, 9]);
+        i.caption = Some("gizli".into());
+        let mut m = wa::Message::default();
+        m.image_message = MessageField::some(i);
+        assert_eq!(
+            classify(&m),
+            Inbound::Show { text: "📷 Tek seferlik fotoğraf".into(), media: "view-once", thumb: None, quote: None }
+        );
+        // The older wrapper form, with a video.
+        let mut inner = wa::Message::default();
+        inner.video_message = MessageField::some(Default::default());
+        let mut fp = wa::message::FutureProofMessage::default();
+        fp.message = MessageField::some(inner);
+        let mut m = wa::Message::default();
+        m.view_once_message_v2 = MessageField::some(fp);
+        match classify(&m) {
+            Inbound::Show { text, media, thumb, .. } => {
+                assert_eq!((text.as_str(), media), ("🎥 Tek seferlik video", "view-once"));
+                assert!(thumb.is_none());
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

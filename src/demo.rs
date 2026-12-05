@@ -1,6 +1,6 @@
 //! Sample data for `HAFIF_DEMO`, so the UI can be checked without an account.
 //! Modes: login, main, group, community, long, extras, empty, ai, ai-settings,
-//! voice, voice-live.
+//! voice, voice-live, forward, account, schedule, mention, info.
 
 use std::sync::Arc;
 
@@ -15,6 +15,8 @@ pub const GROUP: &str = "120363000000000001@g.us";
 pub const COMMUNITY: &str = "120363000000000099@g.us";
 pub const ANNOUNCE: &str = "120363000000000100@g.us";
 pub const BLOCK: &str = "120363000000000101@g.us";
+/// The user's own number in the samples.
+pub const ME: &str = "905550000000@s.whatsapp.net";
 pub const FRIEND: &str = "4915112345678@s.whatsapp.net";
 
 fn msg(id: &str, me: bool, sender: &str, text: &str, ts: i64) -> Msg {
@@ -65,6 +67,48 @@ pub fn sample(data: &mut Data, now: i64, mode: &str) {
     for x in m {
         data.add_msg(DM, x);
     }
+    if mode == "vanish" {
+        let mut once = msg("v-once", false, "Ayşe", "📷 Tek seferlik fotoğraf", now - 50);
+        once.media = "view-once".into();
+        let mut mine = msg("v-mine", true, "", "🎥 Tek seferlik video", now - 40);
+        mine.media = "view-once".into();
+        let soon = Msg { expires: now + 3600, ..msg("v-soon", false, "Ayşe", "Bu mesaj 7 gün sonra kaybolacak", now - 30) };
+        let gone = Msg { expires: now - 5, ..msg("v-gone", false, "Ayşe", "Süresi dolmuş mesaj", now - 20) };
+        for x in [once, mine, soon, gone] {
+            data.add_msg(DM, x);
+        }
+        data.chat_mut(DM).ephemeral = 604_800;
+        data.expire(now);
+    }
+    if mode == "cards" {
+        let mut link = msg("k1", false, "Ayşe", "Şuna bak: https://github.com/mahirburaktekin/wphafif çok hafif bir istemci, bir de www.example.org var", now - 50);
+        link.card = Some(Box::new(store::Card {
+            kind: "link".into(),
+            title: "wphafif: Hafif WhatsApp istemcisi".into(),
+            body: "Rust ve Slint ile yazılmış, hızlı ve az bellek kullanan masaüstü WhatsApp.".into(),
+            url: "https://github.com/mahirburaktekin/wphafif".into(),
+            ..Default::default()
+        }));
+        let mut place = msg("k2", true, "", "📍 Moda Sahili", now - 40);
+        place.card = Some(Box::new(store::Card {
+            kind: "location".into(),
+            title: "Moda Sahili".into(),
+            body: "Caferağa, Moda Cd., 34710 Kadıköy/İstanbul".into(),
+            url: crate::backend::map_url(40.9812, 29.0257),
+            ..Default::default()
+        }));
+        let mut person = msg("k3", false, "Ayşe", "👤 Mert Kaya", now - 30);
+        person.card = Some(Box::new(store::Card {
+            kind: "contact".into(),
+            title: "Mert Kaya".into(),
+            body: "+90 555 123 45 67".into(),
+            jid: "905551234567@s.whatsapp.net".into(),
+            ..Default::default()
+        }));
+        for x in [link, place, person] {
+            data.add_msg(DM, x);
+        }
+    }
     if mode == "long" {
         // More than one page, so paging can be tried.
         for k in 0..300 {
@@ -87,7 +131,41 @@ pub fn sample(data: &mut Data, now: i64, mode: &str) {
     ] {
         data.add_msg(GROUP, x);
     }
+    let mut poll = msg("g-poll", false, "Mert", "📊 Maç hangi gün olsun?", now - 1000);
+    poll.media = "poll".into();
+    poll.poll = Some(Box::new(store::Poll {
+        options: vec!["Salı".into(), "Çarşamba".into(), "Perşembe".into()],
+        selectable: 1,
+        creator: "mert@s.whatsapp.net".into(),
+        votes: [
+            ("mert@s.whatsapp.net".to_string(), vec!["Salı".to_string()]),
+            ("can@s.whatsapp.net".to_string(), vec!["Çarşamba".to_string()]),
+            (String::new(), vec!["Salı".to_string()]),
+        ]
+        .into(),
+        ..Default::default()
+    }));
+    data.add_msg(GROUP, poll);
+    data.names.insert("mert@s.whatsapp.net".into(), "Mert".into());
+    data.names.insert("can@s.whatsapp.net".into(), "Can".into());
+    data.names.insert("selin@s.whatsapp.net".into(), "Selin".into());
+    // Mentions: the user is mentioned once, Can too.
+    data.me = vec![ME.into()];
+    data.members.insert(
+        GROUP.into(),
+        vec!["mert@s.whatsapp.net".into(), "can@s.whatsapp.net".into(), "selin@s.whatsapp.net".into(), ME.into()],
+    );
+    data.names.insert("mert@s.whatsapp.net".into(), "Mert".into());
+    data.names.insert("can@s.whatsapp.net".into(), "Can".into());
+    data.add_msg(
+        GROUP,
+        Msg {
+            mentions: vec![ME.into(), "can@s.whatsapp.net".into()],
+            ..msg("g8", false, "Mert", "@905550000000 sen kaleye geç, @can forvet", now - 1000)
+        },
+    );
     let g = data.chat_mut(GROUP);
+    g.mentioned = true;
     g.name = Some("Halı saha".into());
     g.unread = 3;
     g.typing = Some(Typing { who: "Mert".into(), until: i64::MAX });
@@ -214,7 +292,7 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
     }
     let open = match mode {
         "voice" | "voice-live" => FRIEND,
-        "group" => GROUP,
+        "group" | "mention" | "info" => GROUP,
         "community" => BLOCK,
         _ => DM,
     };
@@ -234,8 +312,43 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
         let bars: Vec<f32> = crate::voice::bars(&crate::voice::waveform(&sample_speech(4.0, 9))).into_iter().take(40).collect();
         v.set_rec_bars(slint::ModelRc::new(slint::VecModel::from(bars)));
     }
-    if mode == "settings" {
+    if mode == "settings" || mode == "account" {
         app.set_show_settings(true);
+    }
+    if mode == "account" {
+        // Tall, so the blocked list and logout at the end of the page show.
+        shared.data.lock().unwrap().set_blocked("905556667788@s.whatsapp.net", true);
+        app.window().set_size(slint::LogicalSize::new(1280., 1500.));
+        ui::refresh(app, shared);
+    }
+    if mode == "schedule" {
+        // One plan under the chat, and the dialog open for another.
+        let at = chrono::Local::now() + chrono::Duration::days(1);
+        if let Some(db) = shared.db.lock().unwrap().as_ref() {
+            let _ = db.schedule_add(DM, "Doğum günün kutlu olsun! 🎂", at.timestamp());
+        }
+        ui::refresh(app, shared);
+        app.set_draft("Toplantıyı unutma, 10'da".into());
+        app.global::<crate::ScheduleState>().invoke_open_new();
+    }
+    if mode == "group" || mode == "info" {
+        // Who got and read "Ben de".
+        if let Some(db) = shared.db.lock().unwrap().as_ref() {
+            let _ = db.receipt_add(GROUP, "g3", "mert@s.whatsapp.net", store::ACK_DELIVERED, now - 3500);
+            let _ = db.receipt_add(GROUP, "g3", "mert@s.whatsapp.net", store::ACK_READ, now - 3000);
+            let _ = db.receipt_add(GROUP, "g3", "can@s.whatsapp.net", store::ACK_DELIVERED, now - 3400);
+        }
+    }
+    if mode == "info" {
+        ui::msg_action(app, shared, "info", "g3", "");
+    }
+    if mode == "mention" {
+        app.set_draft("Maçtan sonra @".into());
+        crate::mentions::on_draft(app, shared);
+    }
+    if mode == "forward" {
+        ui::msg_action(app, shared, "forward", "a3", "");
+        app.global::<crate::ForwardState>().invoke_toggle(GROUP.into());
     }
     if mode == "extras" {
         ui::msg_action(app, shared, "reply", "a6", "");
@@ -317,10 +430,13 @@ fn demo_stickers(shared: &Arc<Shared>, now: i64) {
         let _ = std::fs::write(dir.join(format!("{id}.webp")), webp);
         ids.push(id);
     }
+    // One favourited on the phone, which the picker lists first.
+    let _ = std::fs::copy(dir.join("st2.webp"), dir.join("favdemo.webp"));
     let mut data = shared.data.lock().unwrap();
     for id in ids.iter().rev() {
         data.remember_sticker(id);
     }
+    data.set_favorite_sticker("fav-demo", true);
     let mut m = msg("st0", false, "Can", "Çıkartma", now - 1100);
     m.media = "sticker".into();
     m.has_thumb = true;

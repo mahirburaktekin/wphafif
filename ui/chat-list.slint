@@ -2,6 +2,7 @@
 // Groups of a community carry its name as a small tag.
 
 import { ListView } from "std-widgets.slint";
+import { MentionBadge } from "mentions.slint";
 import { Theme } from "theme.slint";
 import { ChatItem } from "types.slint";
 import { Avatar, Glass, GlassField, MutedIcon } from "widgets.slint";
@@ -210,6 +211,7 @@ component ChatRow inherits Rectangle {
                     alignment: center;
                     PinIcon { tint: Theme.faint; }
                 }
+                if chat.mention: MentionBadge { }
                 if chat.unread > 0: Badge { count: chat.unread; muted: chat.muted; }
             }
         }

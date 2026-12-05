@@ -71,6 +71,16 @@ impl Plan {
     }
 }
 
+/// A message planned to go out later (see [`crate::schedule`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scheduled {
+    pub id: i64,
+    pub chat: String,
+    pub text: String,
+    /// Unix seconds.
+    pub at: i64,
+}
+
 pub struct Db {
     conn: Connection,
     written: Written,
@@ -132,9 +142,77 @@ impl Db {
                  PRIMARY KEY (chat, id)
              );
              CREATE INDEX IF NOT EXISTS messages_by_time ON messages (chat, ts);
-             CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, json TEXT NOT NULL);",
+             CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, json TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS receipts (
+                 chat TEXT NOT NULL,
+                 msg TEXT NOT NULL,
+                 who TEXT NOT NULL,
+                 kind INTEGER NOT NULL,
+                 ts INTEGER NOT NULL,
+                 PRIMARY KEY (chat, msg, who, kind)
+             );
+             CREATE TABLE IF NOT EXISTS scheduled (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 chat TEXT NOT NULL,
+                 text TEXT NOT NULL,
+                 at INTEGER NOT NULL
+             );",
         )?;
         Ok(Self { conn, written: Written::default() })
+    }
+
+    /// Forgets every chat, message and name (logging out).
+    pub fn wipe(&mut self) -> rusqlite::Result<()> {
+        self.conn.execute_batch(
+            "DELETE FROM messages; DELETE FROM chats; DELETE FROM meta; DELETE FROM scheduled; DELETE FROM receipts;",
+        )?;
+        self.written = Written::default();
+        Ok(())
+    }
+
+    /// Notes that `who` got (kind [`crate::store::ACK_DELIVERED`]) or read
+    /// ([`crate::store::ACK_READ`]) message `msg` at `ts`. The first time
+    /// counts.
+    pub fn receipt_add(&self, chat: &str, msg: &str, who: &str, kind: u8, ts: i64) -> rusqlite::Result<()> {
+        self.conn
+            .prepare_cached("INSERT OR IGNORE INTO receipts (chat, msg, who, kind, ts) VALUES (?1, ?2, ?3, ?4, ?5)")?
+            .execute(params![chat, msg, who, kind, ts])?;
+        Ok(())
+    }
+
+    /// (who, kind, ts) of every receipt for one message, oldest first.
+    pub fn receipts(&self, chat: &str, msg: &str) -> rusqlite::Result<Vec<(String, u8, i64)>> {
+        let mut stmt =
+            self.conn.prepare_cached("SELECT who, kind, ts FROM receipts WHERE chat = ?1 AND msg = ?2 ORDER BY ts, who")?;
+        let rows = stmt.query_map([chat, msg], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect()
+    }
+
+    /// Plans a message for `at` (unix seconds). Returns its id.
+    pub fn schedule_add(&self, chat: &str, text: &str, at: i64) -> rusqlite::Result<i64> {
+        self.conn.execute("INSERT INTO scheduled (chat, text, at) VALUES (?1, ?2, ?3)", params![chat, text, at])?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn schedule_update(&self, id: i64, text: &str, at: i64) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE scheduled SET text = ?2, at = ?3 WHERE id = ?1", params![id, text, at])?;
+        Ok(())
+    }
+
+    pub fn schedule_remove(&self, id: i64) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM scheduled WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Planned messages, soonest first; of one chat, or all.
+    pub fn scheduled(&self, chat: Option<&str>) -> rusqlite::Result<Vec<Scheduled>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, chat, text, at FROM scheduled WHERE ?1 IS NULL OR chat = ?1 ORDER BY at, id",
+        )?;
+        let rows = stmt.query_map([chat], |r| {
+            Ok(Scheduled { id: r.get(0)?, chat: r.get(1)?, text: r.get(2)?, at: r.get(3)? })
+        })?;
+        rows.collect()
     }
 
     pub fn is_empty(&self) -> rusqlite::Result<bool> {
@@ -407,6 +485,15 @@ impl Db {
         tx.commit()
     }
 
+    /// Deletes disappearing messages whose time is up, also those no longer
+    /// in memory. Returns how many went.
+    pub fn purge_expired(&mut self, now: i64) -> rusqlite::Result<usize> {
+        self.conn.execute(
+            "DELETE FROM messages WHERE json_extract(json, '$.expires') > 0 AND json_extract(json, '$.expires') <= ?1",
+            [now],
+        )
+    }
+
     /// Plans and writes `data` in one go (tests and the JSON import).
     pub fn save(&mut self, data: &mut Data) -> rusqlite::Result<()> {
         let plan = self.plan(data).map_err(sql_err)?;
@@ -564,6 +651,17 @@ impl crate::ui::Shared {
         }
     }
 
+    /// Drops disappearing messages whose time is up, in memory and on disk.
+    pub fn expire_messages(&self, now: i64) -> bool {
+        let changed = self.data.lock().unwrap().expire(now);
+        if let Some(db) = self.db.lock().unwrap().as_mut()
+            && let Err(e) = db.purge_expired(now)
+        {
+            log::warn!("removing expired messages failed: {e}");
+        }
+        changed
+    }
+
     /// Reads up to `limit` messages of `chat` older than `before_ts` (unix
     /// seconds) from disk and puts them into memory, so the chat shows them.
     /// Returns them, oldest first; empty when there is nothing older.
@@ -687,6 +785,69 @@ mod tests {
         let loaded = reopen(&mut db);
         assert_eq!(loaded.chats["c"].msgs[0].forwarded, 6);
         assert_eq!(loaded.chats["c"].msgs[1].forwarded, 0);
+    }
+
+    #[test]
+    fn wipe_forgets_everything_and_blocked_list_is_kept_until_then() {
+        let mut db = Db::memory().unwrap();
+        let mut d = Data::default();
+        d.add_msg("c", msg("1", 1));
+        d.names.insert("c".into(), "Ali".into());
+        assert!(d.set_blocked("c", true));
+        assert!(!d.set_blocked("c", true));
+        db.save(&mut d).unwrap();
+        let loaded = reopen(&mut db);
+        assert!(loaded.is_blocked("c"));
+        db.wipe().unwrap();
+        assert_eq!(db.count("c").unwrap(), 0);
+        let loaded = reopen(&mut db);
+        assert!(loaded.chats.is_empty() && loaded.names.is_empty() && loaded.blocked.is_empty());
+    }
+
+    #[test]
+    fn expired_messages_are_purged_from_disk() {
+        let mut db = Db::memory().unwrap();
+        let mut d = Data::default();
+        d.add_msg("c", Msg { expires: 100, ..msg("soon", 1) });
+        d.add_msg("c", Msg { expires: 900, ..msg("later", 2) });
+        d.add_msg("c", msg("keep", 3));
+        db.save(&mut d).unwrap();
+        assert_eq!(db.purge_expired(500).unwrap(), 1);
+        let ids: Vec<String> = db.recent("c", i64::MAX, 10).unwrap().into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["later", "keep"]);
+    }
+
+    #[test]
+    fn scheduled_messages_are_kept_edited_and_removed() {
+        let mut db = Db::memory().unwrap();
+        let a = db.schedule_add("c", "sonra", 200).unwrap();
+        let b = db.schedule_add("c", "önce", 100).unwrap();
+        db.schedule_add("d", "başka", 150).unwrap();
+        let c: Vec<String> = db.scheduled(Some("c")).unwrap().into_iter().map(|s| s.text).collect();
+        assert_eq!(c, ["önce", "sonra"]);
+        assert_eq!(db.scheduled(None).unwrap().len(), 3);
+        db.schedule_update(a, "değişti", 50).unwrap();
+        assert_eq!(db.scheduled(Some("c")).unwrap()[0], Scheduled { id: a, chat: "c".into(), text: "değişti".into(), at: 50 });
+        db.schedule_remove(b).unwrap();
+        assert_eq!(db.scheduled(Some("c")).unwrap().len(), 1);
+        db.wipe().unwrap();
+        assert!(db.scheduled(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn receipts_keep_the_first_time_per_person_and_kind() {
+        let mut db = Db::memory().unwrap();
+        db.receipt_add("g", "m1", "a", 2, 100).unwrap();
+        db.receipt_add("g", "m1", "a", 2, 150).unwrap();
+        db.receipt_add("g", "m1", "a", 3, 200).unwrap();
+        db.receipt_add("g", "m1", "b", 2, 120).unwrap();
+        db.receipt_add("g", "m2", "a", 2, 90).unwrap();
+        assert_eq!(
+            db.receipts("g", "m1").unwrap(),
+            [("a".to_string(), 2, 100), ("b".to_string(), 2, 120), ("a".to_string(), 3, 200)]
+        );
+        db.wipe().unwrap();
+        assert!(db.receipts("g", "m1").unwrap().is_empty());
     }
 
     #[test]

@@ -342,13 +342,15 @@ fn cache_survives_restart() {
 #[test]
 fn sticker_picker_lists_and_sends() {
     let t = setup("main");
-    assert_eq!(t.app.get_stickers().row_count(), 4);
+    assert_eq!(t.app.get_stickers().row_count(), 5);
+    let first = t.app.get_stickers().row_data(0).unwrap();
+    assert_eq!((first.id.as_str(), first.favorite), ("fav-demo", true), "phone favourites come first");
     t.app.invoke_send_sticker("st1".into());
     t.refresh();
     let last = t.app.get_messages().iter().last().unwrap();
     assert_eq!(last.media, "sticker");
     assert!(last.has_thumb, "sent sticker shows its picture");
-    assert_eq!(t.app.get_stickers().row_data(0).unwrap().id, "st1", "used sticker moves to the front");
+    assert_eq!(t.app.get_stickers().row_data(1).unwrap().id, "st1", "used sticker moves to the front of the recent ones");
 }
 
 #[test]
@@ -366,13 +368,84 @@ fn poll_is_sent_with_options() {
     t.app.invoke_send_poll("Nerede?".into(), "Kadıköy".into(), "Beşiktaş".into(), "".into(), "".into());
     t.refresh();
     let last = t.app.get_messages().iter().last().unwrap();
-    assert!(last.text.starts_with("📊 Nerede?"));
-    assert!(last.text.contains("○ Beşiktaş"));
+    assert_eq!(last.text, "Nerede?");
+    assert_eq!(last.media, "poll");
+    let names: Vec<String> = last.poll_options.iter().map(|o| o.name.to_string()).collect();
+    assert_eq!(names, ["Kadıköy", "Beşiktaş"]);
     // A poll needs a question and two options.
     let before = t.app.get_messages().row_count();
     t.app.invoke_send_poll("Tek".into(), "a".into(), "".into(), "".into(), "".into());
     t.refresh();
     assert_eq!(t.app.get_messages().row_count(), before);
+}
+
+#[test]
+fn poll_shows_votes_and_takes_ours() {
+    let t = setup("group");
+    let p = t.msg("g-poll");
+    assert_eq!(p.text, "Maç hangi gün olsun?");
+    assert!(!p.poll_multi);
+    assert_eq!(p.poll_summary, "3 kişi oy verdi");
+    let salı = p.poll_options.row_data(0).unwrap();
+    assert_eq!((salı.count, salı.mine), (2, true));
+    assert_eq!(salı.voters, "Sen, Mert");
+    // Clicking another option moves our vote there.
+    // Clicking an option (the testing backend cannot reach rows of a
+    // nested repeater reliably, so through the bubble's action).
+    ui::msg_action(&t.app, &t.s, "vote", "g-poll", "Perşembe");
+    t.refresh();
+    let p = t.msg("g-poll");
+    let counts: Vec<(i32, bool)> = p.poll_options.iter().map(|o| (o.count, o.mine)).collect();
+    assert_eq!(counts, [(1, false), (1, false), (1, true)]);
+    // Clicking it again takes the vote back.
+    ui::msg_action(&t.app, &t.s, "vote", "g-poll", "Perşembe");
+    t.refresh();
+    assert_eq!(t.msg("g-poll").poll_summary, "2 kişi oy verdi");
+    assert!(t.msg("g-poll").poll_options.iter().all(|o| !o.mine));
+}
+
+#[test]
+fn cards_show_link_place_and_contact() {
+    let t = setup("cards");
+    let link = t.msg("k1");
+    assert_eq!(link.card_kind, "link");
+    assert_eq!(link.card_title, "wphafif: Hafif WhatsApp istemcisi");
+    // The previewed link is not repeated as a chip; the other one is.
+    let chips: Vec<String> = link.links.iter().map(|l| l.to_string()).collect();
+    assert_eq!(chips, ["example.org"]);
+    let place = t.msg("k2");
+    assert_eq!(place.card_kind, "location");
+    assert_eq!(place.text, "", "the card says it all");
+    assert!(place.card_url.contains("openstreetmap.org"));
+    // "Sohbet başlat" opens a chat with the person on the card.
+    ui::msg_action(&t.app, &t.s, "start-chat", "k3", "");
+    assert_eq!(t.app.get_current_chat_id(), "905551234567@s.whatsapp.net");
+    t.refresh();
+    assert_eq!(t.app.get_current_chat().name, "Mert Kaya");
+    assert!(t.chat_names().contains(&"Mert Kaya".to_string()));
+}
+
+#[test]
+fn view_once_and_disappearing_messages() {
+    let t = setup("vanish");
+    let once = t.msg("v-once");
+    assert_eq!((once.media.as_str(), once.text.as_str(), once.has_thumb), ("view-once", "Tek seferlik fotoğraf", false));
+    assert!(t.app.get_messages().iter().all(|m| m.id != "v-gone"), "expired message is gone");
+    assert_eq!(t.app.get_current_chat().ephemeral, "7 gün");
+    assert!(!t.by_label("Süreli mesajlar: 7 gün").is_empty());
+    // Turning the timer off from the chat menu.
+    ui::chat_action(&t.app, &t.s, "ephemeral-0", DM);
+    t.refresh();
+    assert_eq!(t.app.get_current_chat().ephemeral, "");
+    ui::chat_action(&t.app, &t.s, "ephemeral-86400", DM);
+    t.refresh();
+    assert_eq!(t.app.get_current_chat().ephemeral, "24 saat");
+    // What we send now disappears after a day.
+    let now = chrono::Utc::now().timestamp();
+    let mut data = t.s.data.lock().unwrap();
+    data.add_msg(DM, store::Msg { id: "local-x".into(), from_me: true, ts: now, ack: store::ACK_PENDING, ..Default::default() });
+    let last = data.chats[DM].msgs.last().unwrap();
+    assert_eq!(last.expires, now + 86_400);
 }
 
 #[test]
@@ -760,4 +833,257 @@ fn long_chat_shows_one_page_and_grows_when_scrolled_up() {
     t.click("Halı saha");
     t.click("Ayşe");
     assert_eq!(t.app.get_messages().row_count(), ui::PAGE);
+}
+
+#[test]
+fn forward_a_message_to_two_chats() {
+    let t = setup("main");
+    let fs = t.app.global::<crate::ForwardState>();
+    t.app.invoke_msg_action("forward".into(), "a3".into(), "".into());
+    assert!(fs.get_open());
+    assert_eq!(fs.get_what(), "1 mesaj");
+    // Search narrows the list; picking needs at least one chat.
+    fs.set_search("hal".into());
+    fs.invoke_search_changed("hal".into());
+    let names: Vec<String> = fs.get_chats().iter().map(|c| c.name.to_string()).collect();
+    assert_eq!(names, ["Halı saha"]);
+    let row = t
+        .by_label("Halı saha")
+        .into_iter()
+        .find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Checkbox))
+        .expect("picker row");
+    row.invoke_accessible_default_action();
+    assert_eq!(fs.get_picked(), 1);
+    assert_eq!(row.accessible_checked(), Some(true));
+    fs.set_search("".into());
+    fs.invoke_search_changed("".into());
+    assert!(fs.get_chats().iter().any(|c| c.id == GROUP && c.selected));
+    fs.invoke_toggle("905553334455@s.whatsapp.net".into());
+    assert_eq!(fs.get_picked(), 2);
+    fs.invoke_send();
+    assert!(!fs.get_open());
+
+    let data = t.s.data.lock().unwrap();
+    for chat in [GROUP, "905553334455@s.whatsapp.net"] {
+        let last = data.chats[chat].msgs.last().unwrap();
+        assert!(last.from_me);
+        assert_eq!(last.text, "Adres: Moda Cad. No 12, zil 3");
+        // a3 was itself forwarded once in the sample.
+        assert_eq!(last.forwarded, 2);
+    }
+    drop(data);
+    t.app.invoke_open_chat(GROUP.into());
+    t.app.set_current_chat_id(GROUP.into());
+    t.refresh();
+    assert_eq!(t.app.get_messages().iter().last().unwrap().forwarded, "İletildi");
+}
+
+#[test]
+fn deleted_message_cannot_be_forwarded() {
+    let t = setup("main");
+    t.app.invoke_msg_action("forward".into(), "a8".into(), "".into());
+    assert!(!t.app.global::<crate::ForwardState>().get_open());
+}
+
+#[test]
+fn stealth_mode_per_chat_from_the_menu() {
+    let t = setup("main");
+    assert!(!t.app.get_current_chat().stealth);
+    t.app.invoke_chat_action("stealth-on".into(), DM.into());
+    assert!(t.s.data.lock().unwrap().chats[DM].stealth);
+    assert!(t.app.get_current_chat().stealth);
+    assert!(!t.by_label("Gizli mod").is_empty());
+    // Read receipts and typing for this chat are held back; others still go.
+    let st = crate::settings::Settings::default();
+    let data = t.s.data.lock().unwrap();
+    assert!(crate::stealth::blocks(&crate::backend::Cmd::Typing { chat: DM.into() }, &st, &data));
+    assert!(!crate::stealth::blocks(&crate::backend::Cmd::Typing { chat: GROUP.into() }, &st, &data));
+    drop(data);
+    t.app.invoke_chat_action("stealth-off".into(), DM.into());
+    assert!(!t.app.get_current_chat().stealth);
+    assert!(t.by_label("Gizli mod").is_empty());
+}
+
+#[test]
+fn block_from_chat_menu_and_unblock_from_settings() {
+    let t = setup("main");
+    let acc = t.app.global::<crate::AccountState>();
+    assert_eq!(acc.get_blocked().row_count(), 0);
+    t.app.invoke_chat_action("block".into(), DM.into());
+    assert!(t.app.get_current_chat().blocked);
+    let blocked: Vec<String> = acc.get_blocked().iter().map(|b| b.name.to_string()).collect();
+    assert_eq!(blocked, ["Ayşe"]);
+    acc.invoke_unblock(DM.into());
+    t.refresh();
+    assert!(!t.app.get_current_chat().blocked);
+    assert_eq!(acc.get_blocked().row_count(), 0);
+}
+
+#[test]
+fn logout_with_wipe_returns_to_login_without_chats() {
+    let t = setup("main");
+    t.app.set_show_settings(true);
+    // Tall enough that the account part of the page is not scrolled away.
+    t.app.window().set_size(slint::LogicalSize::new(1200., 1800.));
+    t.click("Çıkış yap");
+    // Asks first; the switch chooses whether local data goes too.
+    assert_eq!(t.app.get_view(), "main");
+    t.click("Yerel verileri sil");
+    t.click("Çıkış yap ve sil");
+    assert!(t.s.data.lock().unwrap().chats.is_empty());
+    assert!(t.s.current.lock().unwrap().is_empty());
+    t.refresh();
+    assert_eq!(t.app.get_chats().row_count(), 0);
+}
+
+fn planned(t: &Ui) -> Vec<crate::db::Scheduled> {
+    t.s.db.lock().unwrap().as_ref().unwrap().scheduled(None).unwrap()
+}
+
+#[test]
+fn plan_a_message_edit_it_and_let_it_go() {
+    let t = setup("main");
+    let g = t.app.global::<crate::ScheduleState>();
+    t.app.set_draft("Doğum günün kutlu olsun!".into());
+    g.invoke_open_new();
+    assert!(g.get_open());
+    assert_eq!(g.get_text(), "Doğum günün kutlu olsun!");
+    // A time in the past is refused.
+    g.set_date("01.01.2020".into());
+    g.set_time("10:00".into());
+    g.invoke_save();
+    assert!(g.get_open());
+    assert_eq!(g.get_error(), "Gelecekte bir zaman seç");
+    g.invoke_preset("morning".into());
+    g.invoke_save();
+    assert!(!g.get_open());
+    assert_eq!(t.app.get_draft(), "");
+    assert_eq!(crate::schedule::planned_count(), 1);
+    let p = &planned(&t)[0];
+    assert_eq!((p.chat.as_str(), p.text.as_str()), (DM, "Doğum günün kutlu olsun!"));
+    assert_eq!(g.get_items().row_data(0).unwrap().when.split(' ').next(), Some("yarın"));
+
+    // Edit the text; then nothing goes out before its time.
+    g.invoke_action("edit".into(), p.id as i32);
+    assert!(g.get_editing());
+    g.set_text("İyi ki doğdun!".into());
+    g.invoke_save();
+    assert_eq!(planned(&t)[0].text, "İyi ki doğdun!");
+    let before = t.s.data.lock().unwrap().chats[DM].msgs.len();
+    crate::schedule::tick_now(&t.app, &t.s);
+    assert_eq!(t.s.data.lock().unwrap().chats[DM].msgs.len(), before);
+
+    // Once due, it is sent and leaves the plan.
+    let id = planned(&t)[0].id;
+    t.s.db.lock().unwrap().as_ref().unwrap().schedule_update(id, "İyi ki doğdun!", 1).unwrap();
+    crate::schedule::tick_now(&t.app, &t.s);
+    assert_eq!(t.s.data.lock().unwrap().chats[DM].msgs.last().unwrap().text, "İyi ki doğdun!");
+    assert!(planned(&t).is_empty());
+    t.refresh();
+    assert_eq!(crate::schedule::planned_count(), 0);
+}
+
+#[test]
+fn cancel_a_planned_message() {
+    let t = setup("main");
+    let g = t.app.global::<crate::ScheduleState>();
+    let id = t.s.db.lock().unwrap().as_ref().unwrap().schedule_add(DM, "belki", i64::MAX / 2).unwrap();
+    t.refresh();
+    assert_eq!(crate::schedule::planned_count(), 1);
+    g.invoke_action("cancel".into(), id as i32);
+    assert!(planned(&t).is_empty());
+    assert_eq!(crate::schedule::planned_count(), 0);
+}
+
+#[test]
+fn missed_plans_wait_for_the_user() {
+    let t = setup("main");
+    let g = t.app.global::<crate::ScheduleState>();
+    let db = || t.s.db.lock();
+    db().unwrap().as_ref().unwrap().schedule_add(DM, "kaçtı 1", 10).unwrap();
+    db().unwrap().as_ref().unwrap().schedule_add(GROUP, "kaçtı 2", 20).unwrap();
+    // As on start: they are found, but the timer leaves them alone.
+    crate::schedule::check_missed_now(&t.app, &t.s);
+    assert!(g.get_missed_open());
+    assert_eq!(g.get_missed().row_count(), 2);
+    assert_eq!(g.get_missed().row_data(1).unwrap().chat, "Halı saha");
+    let before = t.s.data.lock().unwrap().chats[DM].msgs.len();
+    crate::schedule::tick_now(&t.app, &t.s);
+    assert_eq!(t.s.data.lock().unwrap().chats[DM].msgs.len(), before);
+    assert_eq!(planned(&t).len(), 2);
+    // Sending them is the user's choice.
+    g.invoke_send_missed();
+    assert!(!g.get_missed_open());
+    assert!(planned(&t).is_empty());
+    assert_eq!(t.s.data.lock().unwrap().chats[DM].msgs.last().unwrap().text, "kaçtı 1");
+
+    // Dropping them sends nothing.
+    db().unwrap().as_ref().unwrap().schedule_add(DM, "kaçtı 3", 30).unwrap();
+    crate::schedule::check_missed_now(&t.app, &t.s);
+    g.invoke_drop_missed();
+    assert!(planned(&t).is_empty());
+    assert_ne!(t.s.data.lock().unwrap().chats[DM].msgs.last().unwrap().text, "kaçtı 3");
+}
+
+#[test]
+fn mentions_show_names_and_mark_the_chat() {
+    let t = setup("group");
+    let m = t.msg("g8");
+    assert_eq!(m.text, "@Sen sen kaleye geç, @Can forvet");
+    assert!(m.mentions_me);
+    assert!(!t.msg("g6").mentions_me);
+    // Opening the group read it, so the "@" is gone; it shows on others.
+    let item = |id: &str| t.app.get_chats().iter().find(|c| c.id == id).unwrap();
+    assert!(!item(GROUP).mention);
+    t.s.data.lock().unwrap().chat_mut(BLOCK).mentioned = true;
+    t.refresh();
+    assert!(item(BLOCK).mention);
+}
+
+#[test]
+fn typing_at_picks_a_member_and_sends_the_mention() {
+    let t = setup("group");
+    let ms = t.app.global::<crate::MentionState>();
+    t.app.set_draft("Bence @me".into());
+    t.app.invoke_typed(GROUP.into());
+    assert!(ms.get_open());
+    let names: Vec<String> = ms.get_items().iter().map(|i| i.name.to_string()).collect();
+    assert_eq!(names, ["Mert"]);
+    t.click("@Mert");
+    assert!(!ms.get_open());
+    assert_eq!(t.app.get_draft(), "Bence @Mert ");
+    t.app.set_draft("Bence @Mert gelir".into());
+    t.app.invoke_send_text(GROUP.into(), "Bence @Mert gelir".into());
+    let data = t.s.data.lock().unwrap();
+    let last = data.chats[GROUP].msgs.last().unwrap();
+    assert_eq!(last.text, "Bence @mert gelir");
+    assert_eq!(last.mentions, ["mert@s.whatsapp.net"]);
+    drop(data);
+    t.refresh();
+    assert_eq!(t.app.get_messages().iter().last().unwrap().text, "Bence @Mert gelir");
+    // Not in direct chats.
+    t.app.invoke_open_chat(DM.into());
+    t.app.set_current_chat_id(DM.into());
+    t.app.set_draft("@".into());
+    t.app.invoke_typed(DM.into());
+    assert!(!ms.get_open());
+}
+
+#[test]
+fn message_info_lists_readers_and_who_it_reached() {
+    let t = setup("group");
+    let g = t.app.global::<crate::InfoState>();
+    t.app.invoke_msg_action("info".into(), "g3".into(), "".into());
+    assert!(g.get_open());
+    assert_eq!(g.get_text(), "Ben de");
+    let names = |m: slint::ModelRc<crate::ReceiptRow>| m.iter().map(|r| r.name.to_string()).collect::<Vec<_>>();
+    assert_eq!(names(g.get_read()), ["Mert"]);
+    assert_eq!(names(g.get_delivered()), ["Can"]);
+    assert_eq!(g.get_waiting(), 1);
+    assert!(g.get_read().row_data(0).unwrap().time.starts_with("bugün") || g.get_read().row_data(0).unwrap().time.starts_with("dün"));
+    // A new receipt shows the next time.
+    crate::receipts::record(&t.s, GROUP, &["g3".into()], "selin@s.whatsapp.net", store::ACK_READ, chrono::Utc::now().timestamp());
+    t.app.invoke_msg_action("info".into(), "g3".into(), "".into());
+    assert_eq!(names(g.get_read()), ["Mert", "Selin"]);
+    assert_eq!(g.get_waiting(), 0);
 }
