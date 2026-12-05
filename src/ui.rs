@@ -135,6 +135,9 @@ impl Shared {
                 drop(data);
                 self.changed();
             }
+            c @ (Cmd::SendVoice { .. } | Cmd::PlayVoice { .. } | Cmd::Transcribe { .. } | Cmd::Translate { .. }) => {
+                crate::voice_ui::offline(self, c)
+            }
             other => backend::apply_local(self, &other),
         }
     }
@@ -210,6 +213,22 @@ struct Models {
 
 thread_local! {
     static MODELS: RefCell<Models> = RefCell::default();
+    /// Waveform bars per message, reused so an unchanged message compares
+    /// equal and the list is not rebuilt.
+    static WAVES: RefCell<HashMap<String, (Vec<u8>, ModelRc<f32>)>> = RefCell::default();
+}
+
+fn wave_model(id: &str, waveform: &[u8]) -> ModelRc<f32> {
+    WAVES.with_borrow_mut(|w| {
+        if let Some((src, model)) = w.get(id)
+            && src == waveform
+        {
+            return model.clone();
+        }
+        let model = ModelRc::new(VecModel::from(crate::voice::bars(waveform)));
+        w.insert(id.to_string(), (waveform.to_vec(), model.clone()));
+        model
+    })
 }
 
 fn clear_compose(app: &AppWindow) {
@@ -299,6 +318,7 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     for_each_refresh_trigger(app, shared);
     install_window_controls(app);
     install_compose_extras(app, shared);
+    crate::voice_ui::install(app, shared);
 
     // "typing…" fades out by itself after a few seconds.
     let s = shared.clone();
@@ -529,6 +549,14 @@ pub fn msg_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str, extr
             show_toast(app, "Açılıyor…");
             s.send(Cmd::OpenMedia { chat, id });
         }
+        "play" => crate::voice_ui::toggle(app, s, &id),
+        "transcribe" => {
+            if !crate::transcribe::ready(&s.media_dir().parent().unwrap_or(std::path::Path::new("."))) {
+                show_toast(app, "İlk seferde konuşma modeli indirilecek (~190 MB)");
+            }
+            s.send(Cmd::Transcribe { chat, id });
+        }
+        "translate" => s.send(Cmd::Translate { chat, id }),
         _ => log::warn!("unknown message action {action}"),
     }
 }
@@ -543,6 +571,19 @@ pub fn chat_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str) {
         "archive" => s.send(Cmd::Archive { chat, archive: true }),
         "unarchive" => s.send(Cmd::Archive { chat, archive: false }),
         "unread" => s.send(Cmd::MarkUnread { chat }),
+        "translate-on" => {
+            s.send(Cmd::AutoTranslate { chat: chat.clone(), on: true });
+            // Also translate what is already on screen.
+            let recent = s.data.lock().unwrap().untranslated(&chat, 20);
+            for id in recent {
+                s.send(Cmd::Translate { chat: chat.clone(), id });
+            }
+            show_toast(app, "Otomatik çeviri açık");
+        }
+        "translate-off" => {
+            s.send(Cmd::AutoTranslate { chat, on: false });
+            show_toast(app, "Otomatik çeviri kapalı");
+        }
         "read" => {
             let items = s.data.lock().unwrap().mark_read(&chat);
             s.send(Cmd::Read { chat, items });
@@ -768,6 +809,7 @@ pub fn chat_item(data: &Data, c: &Chat, now: i64) -> ChatItem {
         community: data.community_name(c).unwrap_or_default().into(),
         typing: c.typing_now(now).is_some(),
         last_ack: last.map(ack_level).unwrap_or(0),
+        auto_translate: c.auto_translate,
         ..Default::default()
     }
 }
@@ -843,6 +885,13 @@ pub fn message_items(
             has_thumb: image.is_some(),
             thumb: image.unwrap_or_default(),
             can_edit: can_edit(m, now),
+            voice: m.voice && !m.deleted,
+            duration: crate::voice::clock(m.seconds).into(),
+            wave: if m.voice { wave_model(&m.id, &m.waveform) } else { ModelRc::default() },
+            transcript: m.transcript.clone().into(),
+            translation: m.translation.clone().into(),
+            translation_label: crate::translate::label(&m.translated_from).into(),
+            busy: m.busy.clone().into(),
         });
     }
     out

@@ -40,6 +40,12 @@ pub enum Cmd {
     FetchSticker { chat: String, id: String },
     Poll { chat: String, question: String, options: Vec<String> },
     PairPhone(String),
+    /// Voice note: mono samples at `voice::VOICE_RATE`.
+    SendVoice { chat: String, pcm: Vec<f32> },
+    PlayVoice { chat: String, id: String },
+    Transcribe { chat: String, id: String },
+    Translate { chat: String, id: String },
+    AutoTranslate { chat: String, on: bool },
     Quit,
 }
 
@@ -151,6 +157,12 @@ pub fn apply_local(s: &Arc<Shared>, cmd: &Cmd) {
             true
         }
         Cmd::DeleteChat { chat } => data.delete_chat(chat),
+        Cmd::AutoTranslate { chat, on } => {
+            data.chat_mut(chat).auto_translate = *on;
+            true
+        }
+        Cmd::Transcribe { chat, id } => data.set_busy(chat, id, "Yazıya dökülüyor…"),
+        Cmd::Translate { chat, id } => data.set_busy(chat, id, "Çevriliyor…"),
         _ => false,
     };
     drop(data);
@@ -293,6 +305,35 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
                 crate::media::send_poll(s.clone(), client, chat, question, options).await;
                 Ok(())
             }
+            Cmd::SendVoice { chat, pcm } => {
+                send_voice(s.clone(), client, chat, pcm).await;
+                Ok(())
+            }
+            Cmd::PlayVoice { chat, id } => {
+                fetch_voice(&s, &client, &id).await?;
+                let s2 = s.clone();
+                tokio::task::spawn_blocking(move || crate::voice_ui::play_file(&s2, &chat, &id))
+                    .await
+                    .map_err(|e| e.to_string())?
+            }
+            Cmd::Transcribe { chat, id } => {
+                if let Err(e) = fetch_voice(&s, &client, &id).await {
+                    s.data.lock().unwrap().set_busy(&chat, &id, "");
+                    s.changed();
+                    return Err(e);
+                }
+                let s2 = s.clone();
+                tokio::task::spawn_blocking(move || crate::voice_ui::run_transcribe(&s2, &chat, &id))
+                    .await
+                    .map_err(|e| e.to_string())?
+            }
+            Cmd::Translate { chat, id } => {
+                let s2 = s.clone();
+                tokio::task::spawn_blocking(move || crate::voice_ui::run_translate(&s2, &chat, &id))
+                    .await
+                    .map_err(|e| e.to_string())?
+            }
+            Cmd::AutoTranslate { .. } => Ok(()),
             Cmd::PairPhone(_) | Cmd::Quit => Ok(()),
         }
     }
@@ -767,6 +808,87 @@ async fn open_media(s: &Shared, client: &Client, chat: &str, id: &str) -> Result
     opener::open(&path).map_err(|e| e.to_string())
 }
 
+/// Voice-note details of a message, on top of defaults.
+pub fn audio_fields(msg: &wa::Message) -> Msg {
+    let base = msg.get_base_message();
+    let Some(a) = base.audio_message.as_option() else { return Msg::default() };
+    Msg {
+        voice: a.ptt.unwrap_or(false),
+        seconds: a.seconds.unwrap_or(0),
+        waveform: a.waveform.clone().unwrap_or_default(),
+        ..Default::default()
+    }
+}
+
+/// Makes sure the voice note's Ogg file is in the media folder, downloading
+/// it the first time.
+async fn fetch_voice(s: &Shared, client: &Client, id: &str) -> Result<(), String> {
+    let path = crate::voice_ui::ogg_path(s, id);
+    if path.is_file() {
+        return Ok(());
+    }
+    let stem = media_stem(id);
+    let raw = std::fs::read(s.media_dir().join(format!("{stem}.pb"))).map_err(|_| "Ses kaydı bilgisi yok")?;
+    let msg = wa::Message::decode(&mut raw.as_slice()).map_err(|e| e.to_string())?;
+    let a = msg.audio_message.as_option().ok_or("Ses kaydı değil")?;
+    let bytes = client.download(a, Default::default()).await.map_err(|e| format!("İndirilemedi: {e}"))?;
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())
+}
+
+async fn send_voice(s: Arc<Shared>, client: Arc<Client>, chat: String, pcm: Vec<f32>) {
+    let local_id = format!("local-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());
+    let encoded = tokio::task::spawn_blocking(move || crate::voice_ui::encode(&pcm)).await;
+    let Ok(Ok(note)) = encoded else {
+        s.toast("Ses kaydı hazırlanamadı");
+        return;
+    };
+    let _ = std::fs::create_dir_all(s.media_dir());
+    let _ = std::fs::write(crate::voice_ui::ogg_path(&s, &local_id), &note.ogg);
+    s.data.lock().unwrap().add_msg(&chat, note.msg(&local_id, store::ACK_PENDING));
+    s.changed();
+
+    let result: Result<String, String> = async {
+        let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
+        let up = client
+            .upload(note.ogg.clone(), whatsapp_rust::download::MediaType::Audio, Default::default())
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut a = wa::message::AudioMessage::default();
+        a.url = Some(up.url);
+        a.direct_path = Some(up.direct_path);
+        a.mimetype = Some(crate::voice::MIME.into());
+        a.media_key = Some(up.media_key.to_vec());
+        a.file_sha256 = Some(up.file_sha256.to_vec());
+        a.file_enc_sha256 = Some(up.file_enc_sha256.to_vec());
+        a.file_length = Some(up.file_length);
+        a.media_key_timestamp = Some(up.media_key_timestamp);
+        a.streaming_sidecar = up.streaming_sidecar;
+        a.seconds = Some(note.seconds);
+        a.ptt = Some(true);
+        a.waveform = Some(note.waveform.clone());
+        let mut message = wa::Message::default();
+        message.audio_message = MessageField::some(a);
+        let r = client.send_message(jid, message).await.map_err(|e| e.to_string())?;
+        Ok(r.message_id.to_string())
+    }
+    .await;
+
+    {
+        let mut data = s.data.lock().unwrap();
+        match result {
+            Ok(id) => {
+                data.confirm_sent(&chat, &local_id, &id);
+                let _ = std::fs::rename(crate::voice_ui::ogg_path(&s, &local_id), crate::voice_ui::ogg_path(&s, &id));
+            }
+            Err(e) => {
+                log::warn!("voice send failed: {e}");
+                data.mark_failed(&chat, &local_id);
+            }
+        }
+    }
+    s.changed();
+}
+
 fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
     let live = matches!(batch.origin, BatchOrigin::Live);
     let current = s.current.lock().unwrap().clone();
@@ -775,6 +897,7 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
     let mut notify = Vec::new();
     let mut read_now = Vec::new();
     let mut answer = Vec::new();
+    let mut translate_now = Vec::new();
     for m in batch.iter() {
         let info = &m.info;
         if info.is_status_stanza {
@@ -850,7 +973,7 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
                         quote,
                         media: media.to_string(),
                         has_thumb,
-                        ..Default::default()
+                        ..audio_fields(&m.message)
                     },
                 );
                 let chat = data.chat_mut(&chat_id);
@@ -866,6 +989,11 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
                 }
                 if added && !from_me && live && !text.trim().is_empty() && !answer.contains(&chat_id) {
                     answer.push(chat_id.clone());
+                }
+                if added && !from_me && live && chat.auto_translate && media.is_empty()
+                    && crate::translate::worth_translating(&text)
+                {
+                    translate_now.push((chat_id.clone(), id.clone()));
                 }
                 if added && !from_me && live && open_and_seen {
                     read_now.push((id, sender_id.clone()));
@@ -884,6 +1012,9 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch) {
     s.changed();
     if !read_now.is_empty() {
         s.send(Cmd::Read { chat: current, items: read_now });
+    }
+    for (chat, id) in translate_now {
+        s.send(Cmd::Translate { chat, id });
     }
     for (title, body) in notify {
         crate::ui::notify(title, body);
@@ -986,7 +1117,7 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync) {
                                 quote,
                                 media: media.to_string(),
                                 has_thumb,
-                                ..Default::default()
+                                ..audio_fields(msg)
                             },
                         );
                     }

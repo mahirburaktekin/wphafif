@@ -8,6 +8,11 @@ mod media;
 mod platform;
 mod store;
 mod ui;
+mod voice;
+mod audio_io;
+mod transcribe;
+mod translate;
+mod voice_ui;
 #[cfg(test)]
 mod ui_tests;
 
