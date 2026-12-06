@@ -579,7 +579,7 @@ component Bubble inherits VerticalLayout {
                         danger: true;
                         clicked => { root.action("delete-me", ""); }
                     }
-                    if msg.mine && !msg.deleted: MenuRow {
+                    if msg.can-revoke: MenuRow {
                         label: "Herkesten sil";
                         danger: true;
                         clicked => { root.action("revoke", ""); }
@@ -923,9 +923,6 @@ export component ChatView inherits VerticalLayout {
     in property <string> reply-text;
     in property <bool> editing;
     in-out property <string> draft;
-    // The edge light only runs while typing: it redraws the whole window
-    // every frame.
-    in property <bool> typing-glow;
     in-out property <bool> show-jump;
     in property <string> toast;
     in property <[StickerItem]> stickers;
@@ -1457,18 +1454,6 @@ export component ChatView inherits VerticalLayout {
             radius: 30px;
             opaque: true;
             film: Theme.glass-strong;
-            // A light running along the edge while typing.
-            if root.draft != "" && root.typing-glow: Rectangle {
-                property <angle> beam: mod(animation-tick() / 1ms, 2600) / 2600 * 360deg;
-                border-radius: 30px;
-                border-width: 1.5px;
-                border-color: @conic-gradient(from beam,
-                    Theme.accent.with-alpha(0) 0deg,
-                    Theme.accent.with-alpha(0) 250deg,
-                    Theme.accent 320deg,
-                    #ffffff 350deg,
-                    Theme.accent.with-alpha(0) 360deg);
-            }
             HorizontalLayout {
                 padding-left: 10px;
                 padding-right: 10px;

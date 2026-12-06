@@ -136,7 +136,6 @@ export component AppWindow inherits Window {
     in property <bool> drop-hover;
     in-out property <string> draft;
     // Keys were pressed in the message box a moment ago.
-    in property <bool> typing-glow;
     in-out property <bool> show-jump;
     in property <string> toast;
     in-out property <bool> show-settings;
@@ -330,7 +329,6 @@ export component AppWindow inherits Window {
                             reply-text: root.reply-text;
                             editing: root.editing-id != "";
                             draft <=> root.draft;
-                            typing-glow: root.typing-glow;
                             show-jump <=> root.show-jump;
                             toast: root.toast;
                             stickers: root.stickers;

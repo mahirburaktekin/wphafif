@@ -18,6 +18,9 @@ use crate::{AppWindow, ChatItem, MsgItem, PollOption, StickerItem};
 
 /// Own text messages can be edited for this long, like in WhatsApp.
 const EDIT_WINDOW_SECS: i64 = 15 * 60;
+/// WhatsApp takes "delete for everyone" only this long after sending; later
+/// revokes are accepted by the server but ignored by the other phones.
+pub const REVOKE_WINDOW_SECS: i64 = 60 * 60 * 60;
 
 /// State shared by the UI thread and the WhatsApp thread.
 pub struct Shared {
@@ -238,7 +241,7 @@ struct Models {
     to_id: Option<String>,
     toast_timer: Option<slint::Timer>,
     typing_timer: Option<slint::Timer>,
-    glow_timer: Option<slint::Timer>,
+    draft_timer: Option<slint::Timer>,
     /// Picture messages recently scrolled near the view, newest first.
     hot: std::collections::VecDeque<String>,
     /// What the files of each shown media message looked like, by id.
@@ -383,23 +386,36 @@ fn wave_model(id: &str, waveform: &[u8]) -> ModelRc<f32> {
 }
 
 /// Remembers the unsent text of a chat; it is written to disk with the
-/// rest of the cache, so it survives a restart.
+/// rest of the cache, so it survives a restart. Typing alone does not ask for
+/// a save (a save encodes the whole cache); leaving the chat, sending and
+/// quitting do.
 fn keep_draft(s: &Shared, chat: &str, text: &str) {
+    if keep_draft_in_memory(s, chat, text) {
+        s.dirty.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Puts the open chat's draft into the cache (for "Taslak: …" and the next
+/// save) without asking for a save. Called on quit too.
+pub fn flush_draft(app: &AppWindow, s: &Shared) {
+    if app.get_editing_id().is_empty() && keep_draft_in_memory(s, &app.get_current_chat_id(), &app.get_draft()) {
+        s.dirty.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Returns whether the stored draft changed.
+fn keep_draft_in_memory(s: &Shared, chat: &str, text: &str) -> bool {
     if chat.is_empty() {
-        return;
+        return false;
     }
     let mut data = s.data.lock().unwrap();
-    let changed = if text.trim().is_empty() {
+    if text.trim().is_empty() {
         data.drafts.remove(chat).is_some()
     } else if data.drafts.get(chat).map(String::as_str) != Some(text) {
         data.drafts.insert(chat.to_string(), text.to_string());
         true
     } else {
         false
-    };
-    drop(data);
-    if changed {
-        s.dirty.store(true, Ordering::Relaxed);
     }
 }
 
@@ -800,11 +816,8 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
         let weak = app.as_weak();
         app.on_typed(move |chat| {
             if let Some(app) = weak.upgrade() {
-                glow_while_typing(&app);
                 crate::mentions::on_draft(&app, &s);
-                if app.get_editing_id().is_empty() {
-                    keep_draft(&s, &chat, &app.get_draft());
-                }
+                keep_draft_after_pause(&app, &s);
             }
             if !chat.is_empty() {
                 s.send(Cmd::Typing { chat: chat.to_string() });
@@ -857,21 +870,32 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     MODELS.with_borrow_mut(|m| m.typing_timer = Some(timer));
 }
 
-/// How long the edge light keeps running after the last key press.
-const GLOW_MS: u64 = 1500;
+/// How long typing must pause before the draft is put into the cache.
+const DRAFT_PAUSE_MS: u64 = 800;
 
-/// Lights the input capsule's edge, and puts it out once typing pauses.
-fn glow_while_typing(app: &AppWindow) {
-    app.set_typing_glow(true);
+/// Keeps the draft once typing pauses, so a key press never waits for the
+/// cache lock (a background save may hold it while encoding).
+fn keep_draft_after_pause(app: &AppWindow, s: &Arc<Shared>) {
+    let pending = MODELS.with_borrow(|m| m.draft_timer.as_ref().is_some_and(|t| t.running()));
+    if pending {
+        MODELS.with_borrow(|m| {
+            if let Some(t) = &m.draft_timer {
+                t.restart();
+            }
+        });
+        return;
+    }
     let weak = app.as_weak();
+    let s = s.clone();
     let timer = slint::Timer::default();
-    timer.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(GLOW_MS), move || {
-        if let Some(app) = weak.upgrade() {
-            app.set_typing_glow(false);
+    timer.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(DRAFT_PAUSE_MS), move || {
+        if let Some(app) = weak.upgrade()
+            && app.get_editing_id().is_empty()
+        {
+            keep_draft_in_memory(&s, &app.get_current_chat_id(), &app.get_draft());
         }
     });
-    // Replacing the previous timer cancels it.
-    MODELS.with_borrow_mut(|m| m.glow_timer = Some(timer));
+    MODELS.with_borrow_mut(|m| m.draft_timer = Some(timer));
 }
 
 /// Attach menu, sticker picker and poll composer.
@@ -1156,7 +1180,12 @@ pub fn msg_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str, extr
             }
             app.invoke_focus_input();
         }
-        "revoke" => s.send(Cmd::Revoke { chat, id }),
+        "revoke" => {
+            if app.get_reply_id() == id.as_str() || app.get_editing_id() == id.as_str() {
+                clear_compose(app);
+            }
+            s.send(Cmd::Revoke { chat, id });
+        }
         "delete-me" => {
             if app.get_reply_id() == id.as_str() || app.get_editing_id() == id.as_str() {
                 clear_compose(app);
@@ -2032,6 +2061,7 @@ pub fn message_items_from(
             file_info: shown.file_info.clone().into(),
             loading: shown.loading,
             can_edit: can_edit(m, now),
+            can_revoke: can_revoke(m, now),
             voice: m.voice && !m.deleted,
             duration: crate::voice::clock(m.seconds).into(),
             wave: if m.voice { wave_model(&m.id, &m.waveform) } else { ModelRc::default() },
@@ -2109,6 +2139,13 @@ pub fn status_name(m: &Msg) -> &'static str {
 
 pub fn can_edit(m: &Msg, now: i64) -> bool {
     m.from_me && !m.deleted && !m.pending() && !m.failed && m.media.is_empty() && now - m.ts < EDIT_WINDOW_SECS
+}
+
+/// Whether "delete for everyone" is offered: own, not yet deleted, not
+/// failed and still inside WhatsApp's window. A message still being sent is
+/// fine: the revoke waits for its server id.
+pub fn can_revoke(m: &Msg, now: i64) -> bool {
+    m.from_me && !m.deleted && !m.failed && now - m.ts < REVOKE_WINDOW_SECS
 }
 
 fn local(ts: i64) -> Option<DateTime<Local>> {
@@ -2288,6 +2325,17 @@ mod tests {
         assert!(!can_edit(&own("local-9", store::ACK_PENDING, now), now));
         let theirs = Msg { from_me: false, ..own("b", store::ACK_SENT, now) };
         assert!(!can_edit(&theirs, now));
+    }
+
+    #[test]
+    fn revoke_offered_only_for_own_recent_messages() {
+        let now = 10_000_000;
+        assert!(can_revoke(&own("a", store::ACK_READ, now - 3600), now));
+        assert!(can_revoke(&own("local-1", store::ACK_PENDING, now), now), "pending waits for its id");
+        assert!(!can_revoke(&own("a", store::ACK_SENT, now - REVOKE_WINDOW_SECS - 1), now));
+        assert!(!can_revoke(&Msg { from_me: false, ..own("b", store::ACK_SENT, now) }, now));
+        assert!(!can_revoke(&Msg { deleted: true, ..own("c", store::ACK_SENT, now) }, now));
+        assert!(!can_revoke(&Msg { failed: true, ..own("d", store::ACK_PENDING, now) }, now));
     }
 
     #[test]
