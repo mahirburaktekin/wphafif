@@ -184,6 +184,7 @@ impl Shared {
             s.refresh_pending.store(false, Ordering::Release);
             if let Some(app) = s.ui.upgrade() {
                 refresh(&app, &s);
+                crate::viewer::sync(&app, &s);
             }
         });
         if queued.is_err() {
@@ -862,6 +863,7 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     crate::schedule::install(app, shared);
     crate::mentions::install(app, shared);
     crate::status::install(app, shared);
+    crate::viewer::install(app, shared);
 
     // "typing…" fades out by itself after a few seconds.
     let s = shared.clone();
@@ -1209,6 +1211,7 @@ pub fn msg_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str, extr
         "unpin" => s.send(Cmd::PinMsg { chat, id, pin: false }),
         "react" => s.send(Cmd::React { chat, id, emoji: extra.to_string() }),
         "near" => picture_near(app, s, &id),
+        "open" if crate::viewer::handles(s, &chat, &id) => crate::viewer::open(app, s, &chat, &id),
         "open" => {
             show_toast(app, "Açılıyor…");
             s.send(Cmd::OpenMedia { chat, id });
@@ -1798,7 +1801,7 @@ const UNREAD_PAGE_MAX: usize = 150;
 
 /// Decodes a picture no larger than `side` pixels: a 720 px preview takes
 /// 2.6 MB decoded, 1 MB at 480.
-fn load_scaled(path: &std::path::Path, side: u32) -> Option<Image> {
+pub(crate) fn load_scaled(path: &std::path::Path, side: u32) -> Option<Image> {
     let img = image::open(path).ok()?;
     let img = if img.width() > side || img.height() > side { img.thumbnail(side, side) } else { img };
     let rgba = img.to_rgba8();

@@ -1,0 +1,273 @@
+// In-app photo/video viewer (issue #7). Rust fills ViewerState (see
+// src/viewer.rs). Kept light: opaque colours, no shadows or blur; only the
+// open picture is decoded large, the strip holds small thumbnails.
+
+import { Theme } from "theme.slint";
+import { ToolButton } from "controls.slint";
+
+export struct ViewerThumb {
+    id: string,
+    picture: image,
+    video: bool,
+}
+
+export global ViewerState {
+    in-out property <bool> open;
+    in property <string> sender;
+    // "+90 555 … · Bugün, 00:23"
+    in property <string> detail;
+    in property <image> picture;
+    // Width divided by height of the picture.
+    in property <float> ratio: 1;
+    in property <bool> video;
+    in property <bool> loading;
+    in property <bool> pinned;
+    in property <[ViewerThumb]> thumbs;
+    // Index of the open item in thumbs.
+    in property <int> current;
+    in property <bool> can-prev;
+    in property <bool> can-next;
+    in-out property <float> zoom: 1;
+    callback show(string);
+    callback step(int);
+    // reply, pin, forward, save, play
+    callback action(string);
+    callback close();
+}
+
+component NavArrow inherits Rectangle {
+    in property <bool> left;
+    callback clicked;
+    width: 44px;
+    height: 44px;
+    border-radius: 22px;
+    background: ta.has-hover ? #3a3e45 : #24272c;
+    Path {
+        width: 18px;
+        height: 18px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: root.left ? "M10 3 L5 8 L10 13" : "M6 3 L11 8 L6 13";
+        stroke: Theme.text;
+        stroke-width: 1.8px;
+        stroke-line-cap: round;
+        fill: transparent;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    accessible-role: button;
+    accessible-label: root.left ? "Önceki" : "Sonraki";
+    accessible-action-default => { root.clicked(); }
+}
+
+export component MediaViewer inherits Rectangle {
+    background: #0e1013;
+    property <length> top-h: 64px;
+    property <length> strip-h: 92px;
+    property <length> area-w: root.width;
+    property <length> area-h: root.height - top-h - strip-h;
+    property <length> fit-w: min(area-w - 140px, (area-h - 16px) * ViewerState.ratio);
+    property <length> fit-h: fit-w / ViewerState.ratio;
+
+    keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if e.text == Key.Escape { ViewerState.close(); return accept; }
+            if e.text == Key.LeftArrow { ViewerState.step(-1); return accept; }
+            if e.text == Key.RightArrow { ViewerState.step(1); return accept; }
+            if e.text == "+" || e.text == "=" { ViewerState.zoom = min(4, ViewerState.zoom + 0.5); return accept; }
+            if e.text == "-" { ViewerState.zoom = max(1, ViewerState.zoom - 0.5); return accept; }
+            reject
+        }
+    }
+
+    // Swallows clicks so nothing under the viewer reacts.
+    TouchArea { }
+
+    // The picture, scrollable when zoomed in.
+    fl := Flickable {
+        y: root.top-h;
+        width: root.area-w;
+        height: root.area-h;
+        content-width: max(self.width, root.fit-w * ViewerState.zoom);
+        content-height: max(self.height, root.fit-h * ViewerState.zoom);
+        Image {
+            x: (parent.content-width - self.width) / 2;
+            y: (parent.content-height - self.height) / 2;
+            width: root.fit-w * ViewerState.zoom;
+            height: root.fit-h * ViewerState.zoom;
+            source: ViewerState.picture;
+            image-fit: contain;
+            accessible-role: image;
+            accessible-label: "Açık medya";
+        }
+        TouchArea {
+            double-clicked => {
+                ViewerState.zoom = ViewerState.zoom > 1 ? 1 : 2;
+            }
+        }
+    }
+
+    if ViewerState.video: Rectangle {
+        x: (root.width - self.width) / 2;
+        y: root.top-h + (root.area-h - self.height) / 2;
+        width: 72px;
+        height: 72px;
+        border-radius: 36px;
+        background: play-ta.has-hover ? #4a4f57 : #2c3036;
+        accessible-role: button;
+        accessible-label: "Videoyu oynat";
+        accessible-action-default => { ViewerState.action("play"); }
+        Text { text: "▶"; color: white; font-size: 28px; }
+        play-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { ViewerState.action("play"); }
+        }
+    }
+
+    if ViewerState.loading: Text {
+        x: (root.width - self.width) / 2;
+        y: root.top-h + root.area-h - 30px;
+        text: "Yükleniyor…";
+        color: Theme.muted;
+        font-size: 12px;
+    }
+
+    if ViewerState.can-prev: NavArrow {
+        x: 24px;
+        y: root.top-h + (root.area-h - self.height) / 2;
+        left: true;
+        clicked => { ViewerState.step(-1); }
+    }
+    if ViewerState.can-next: NavArrow {
+        x: root.width - self.width - 24px;
+        y: root.top-h + (root.area-h - self.height) / 2;
+        left: false;
+        clicked => { ViewerState.step(1); }
+    }
+
+    // Top bar: who sent it and when, then the tools.
+    Rectangle {
+        y: 0;
+        height: root.top-h;
+        background: #0e1013;
+        HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 14px;
+            spacing: 4px;
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: ViewerState.sender;
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                Text {
+                    text: ViewerState.detail;
+                    color: Theme.muted;
+                    font-size: 12px;
+                    overflow: elide;
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 4px;
+                padding-top: 13px;
+                padding-bottom: 13px;
+                ToolButton {
+                    label: "Uzaklaştır";
+                    icon: "M2 7 A5 5 0 1 1 12 7 A5 5 0 1 1 2 7 M10.6 10.6 L14.5 14.5 M4.5 7 L9.5 7";
+                    clicked => { ViewerState.zoom = max(1, ViewerState.zoom - 0.5); }
+                }
+                ToolButton {
+                    label: "Yakınlaştır";
+                    icon: "M2 7 A5 5 0 1 1 12 7 A5 5 0 1 1 2 7 M10.6 10.6 L14.5 14.5 M4.5 7 L9.5 7 M7 4.5 L7 9.5";
+                    clicked => { ViewerState.zoom = min(4, ViewerState.zoom + 0.5); }
+                }
+                ToolButton {
+                    label: "Yanıtla";
+                    icon: "M6 3 L2 7 L6 11 M2 7 L10 7 Q14 7 14 11 L14 13";
+                    clicked => { ViewerState.action("reply"); }
+                }
+                ToolButton {
+                    label: ViewerState.pinned ? "Sabitlemeyi kaldır" : "Sabitle";
+                    active: ViewerState.pinned;
+                    icon: "M5.5 2 L10.5 2 M6.5 2 L6.5 7 L4 9.5 L12 9.5 L9.5 7 L9.5 2 M8 9.5 L8 14.5";
+                    clicked => { ViewerState.action("pin"); }
+                }
+                ToolButton {
+                    label: "İlet";
+                    icon: "M10 3 L14 7 L10 11 M14 7 L6 7 Q2 7 2 11 L2 13";
+                    clicked => { ViewerState.action("forward"); }
+                }
+                ToolButton {
+                    label: "İndir";
+                    icon: "M8 2 L8 10 M4.5 6.5 L8 10 L11.5 6.5 M3 13.5 L13 13.5";
+                    clicked => { ViewerState.action("save"); }
+                }
+                ToolButton {
+                    label: "Kapat";
+                    icon: "M3 3 L13 13 M13 3 L3 13";
+                    clicked => { ViewerState.close(); }
+                }
+            }
+        }
+    }
+
+    // Bottom strip: the chat's other photos and videos.
+    Rectangle {
+        y: root.height - root.strip-h;
+        height: root.strip-h;
+        background: #0a0b0d;
+        Rectangle {
+            y: 0;
+            height: 1px;
+            background: Theme.line;
+        }
+        strip := Flickable {
+            x: 12px;
+            y: 10px;
+            width: parent.width - 24px;
+            height: 72px;
+            content-width: max(self.width, ViewerState.thumbs.length * 78px);
+            content-x: min(0px, max(self.width - self.content-width, self.width / 2 - ViewerState.current * 78px - 36px));
+            for t[i] in ViewerState.thumbs: Rectangle {
+                x: i * 78px;
+                width: 72px;
+                height: 72px;
+                border-radius: 6px;
+                border-width: i == ViewerState.current ? 2px : 0px;
+                border-color: Theme.accent;
+                background: #1b1e22;
+                clip: true;
+                Image {
+                    x: 2px;
+                    y: 2px;
+                    width: parent.width - 4px;
+                    height: parent.height - 4px;
+                    source: t.picture;
+                    image-fit: cover;
+                }
+                if t.video: Text {
+                    x: 6px;
+                    y: parent.height - self.height - 4px;
+                    text: "▶";
+                    color: white;
+                    font-size: 12px;
+                }
+                tta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { ViewerState.show(t.id); }
+                }
+                accessible-role: button;
+                accessible-label: "Önizleme " + (i + 1);
+                accessible-action-default => { ViewerState.show(t.id); }
+            }
+        }
+    }
+}
