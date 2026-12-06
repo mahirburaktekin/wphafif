@@ -9,6 +9,7 @@ mod db;
 mod demo;
 mod forward;
 mod maintenance;
+mod memreport;
 mod media;
 mod mentions;
 mod notify;
