@@ -6,8 +6,10 @@
 //! Like Gemini, keys go in headers only, so they never show up in URLs,
 //! logs or error messages.
 
+#[cfg(test)]
 use std::collections::HashMap;
 use std::io::BufRead;
+#[cfg(test)]
 use std::sync::Mutex;
 use std::time::Duration;
 
