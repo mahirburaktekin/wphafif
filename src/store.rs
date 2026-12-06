@@ -446,6 +446,9 @@ pub struct Data {
     /// Stickers favourited on the phone ("fav-…" ids), newest first.
     #[serde(default)]
     pub favorite_stickers: Vec<String>,
+    /// Unsent text per chat, kept across restarts.
+    #[serde(default)]
+    pub drafts: HashMap<String, String>,
     /// Whether the favourites were asked for once after linking.
     #[serde(default)]
     pub stickers_synced: bool,

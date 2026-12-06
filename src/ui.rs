@@ -233,8 +233,6 @@ struct Models {
     /// bubble is a live UI element, so a chat opens with one page and grows
     /// a page at a time when scrolled to the top.
     limit: usize,
-    /// Unsent text per chat, kept while switching between chats.
-    drafts: HashMap<String, SharedString>,
     toast_timer: Option<slint::Timer>,
     typing_timer: Option<slint::Timer>,
     glow_timer: Option<slint::Timer>,
@@ -370,6 +368,34 @@ fn wave_model(id: &str, waveform: &[u8]) -> ModelRc<f32> {
     })
 }
 
+/// Remembers the unsent text of a chat; it is written to disk with the
+/// rest of the cache, so it survives a restart.
+fn keep_draft(s: &Shared, chat: &str, text: &str) {
+    if chat.is_empty() {
+        return;
+    }
+    let mut data = s.data.lock().unwrap();
+    let changed = if text.trim().is_empty() {
+        data.drafts.remove(chat).is_some()
+    } else if data.drafts.get(chat).map(String::as_str) != Some(text) {
+        data.drafts.insert(chat.to_string(), text.to_string());
+        true
+    } else {
+        false
+    };
+    drop(data);
+    if changed {
+        s.dirty.store(true, Ordering::Relaxed);
+    }
+}
+
+/// "Taslak: …" in place of the last message, for chats other than the open one.
+pub fn draft_preview(data: &Data, chat: &str) -> Option<String> {
+    let text = data.drafts.get(chat)?;
+    let line = text.lines().find(|l| !l.trim().is_empty())?.trim();
+    Some(format!("Taslak: {line}"))
+}
+
 fn clear_compose(app: &AppWindow) {
     if !app.get_editing_id().is_empty() {
         app.set_draft("".into());
@@ -499,6 +525,9 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
             }
             let editing = app.get_editing_id().to_string();
             let reply = app.get_reply_id().to_string();
+            if editing.is_empty() {
+                keep_draft(&s, &chat, "");
+            }
             if !editing.is_empty() {
                 s.send(Cmd::Edit { chat: chat.to_string(), id: editing, text });
             } else {
@@ -530,6 +559,9 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
             if let Some(app) = weak.upgrade() {
                 glow_while_typing(&app);
                 crate::mentions::on_draft(&app, &s);
+                if app.get_editing_id().is_empty() {
+                    keep_draft(&s, &chat, &app.get_draft());
+                }
             }
             if !chat.is_empty() {
                 s.send(Cmd::Typing { chat: chat.to_string() });
@@ -755,13 +787,9 @@ pub fn open_chat(app: &AppWindow, s: &Arc<Shared>, id: &str) {
             if !app.get_editing_id().is_empty() {
                 app.set_draft("".into());
             }
-            let draft = app.get_draft();
-            if draft.is_empty() {
-                m.drafts.remove(&previous);
-            } else {
-                m.drafts.insert(previous, draft);
-            }
-            app.set_draft(m.drafts.remove(id).unwrap_or_default());
+            keep_draft(s, &previous, &app.get_draft());
+            let draft = s.data.lock().unwrap().drafts.get(id).cloned().unwrap_or_default();
+            app.set_draft(draft.into());
             app.set_reply_id("".into());
             app.set_reply_sender("".into());
             app.set_reply_text("".into());
@@ -996,6 +1024,11 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
         .take(600)
         .map(|c| {
             let mut item = chat_item(&data, c, now);
+            if c.id != current
+                && let Some(p) = draft_preview(&data, &c.id)
+            {
+                item.preview = p.into();
+            }
             set_photo(&mut item, &data, &media_dir);
             item
         })
