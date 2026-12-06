@@ -1,5 +1,13 @@
 // Data passed from Rust to the UI.
 
+// One of the phone's chat lists (labels, "Favoriler").
+export struct ListItem {
+    id: string,
+    name: string,
+    // First letter of the name, or ★ for favourites.
+    letter: string,
+}
+
 export struct ChatItem {
     id: string,
     name: string,

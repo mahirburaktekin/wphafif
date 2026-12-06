@@ -199,6 +199,16 @@ pub fn sample(data: &mut Data, now: i64, mode: &str) {
     o.name = Some("Kargo".into());
     o.archived = true;
 
+    // The phone's chat lists.
+    data.favorite_chats = vec![DM.into()];
+    data.set_labels(
+        vec![
+            store::Label { id: "1".into(), name: "İş".into() },
+            store::Label { id: "2".into(), name: "Aile".into() },
+        ],
+        &[("1".into(), GROUP.into()), ("2".into(), DM.into())],
+    );
+
     if mode.starts_with("voice") {
         voice_sample(data, now);
     }

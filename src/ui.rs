@@ -14,7 +14,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::backend::{self, Cmd};
 use crate::store::{self, Chat, Data, Filter, Msg, Quote};
-use crate::{AppWindow, ChatItem, MsgItem, PollOption, StickerItem};
+use crate::{AppWindow, ChatItem, ListItem, MsgItem, PollOption, StickerItem};
 
 /// Own text messages can be edited for this long, like in WhatsApp.
 const EDIT_WINDOW_SECS: i64 = 15 * 60;
@@ -1589,7 +1589,31 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
         set_photo(&mut item, &data, &media_dir);
         item
     };
-    let visible = data.visible_chats(filter, &app.get_search());
+    let filter_key = app.get_filter();
+    let list = filter_key.strip_prefix("label:");
+    let mut visible = data.visible_chats(filter, &app.get_search());
+    if let Some(key) = list {
+        visible.retain(|c| data.in_list(key, c));
+    }
+    let lists = data.chat_lists();
+    app.set_list_name(list.and_then(|k| lists.iter().find(|l| l.id == k)).map(|l| l.name.as_str()).unwrap_or("").into());
+    // The rail has room for a few; the rest stay reachable on the phone.
+    let list_items: Vec<ListItem> = lists
+        .iter()
+        .take(6)
+        .map(|l| ListItem {
+            id: l.id.as_str().into(),
+            name: l.name.as_str().into(),
+            letter: if l.id == "favorites" {
+                "★".into()
+            } else {
+                l.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default().into()
+            },
+        })
+        .collect();
+    if app.get_chat_lists().iter().ne(list_items.iter().cloned()) {
+        app.set_chat_lists(std::rc::Rc::new(slint::VecModel::from(list_items)).into());
+    }
     let items: Vec<ChatItem> = if filter == store::Filter::Communities {
         community_rows(&data, &visible, now)
             .into_iter()
