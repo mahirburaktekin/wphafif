@@ -5,6 +5,7 @@
 import { Theme } from "theme.slint";
 import { ToolButton } from "controls.slint";
 import { Glass } from "widgets.slint";
+import { VideoState, VideoPane } from "video.slint";
 
 export struct ViewerThumb {
     id: string,
@@ -78,6 +79,7 @@ export component MediaViewer inherits Rectangle {
         init => { self.focus(); }
         key-pressed(e) => {
             if e.text == Key.Escape { ViewerState.close(); return accept; }
+            if e.text == " " && VideoState.active { VideoState.toggle(); return accept; }
             if e.text == Key.LeftArrow { ViewerState.step(-1); return accept; }
             if e.text == Key.RightArrow { ViewerState.step(1); return accept; }
             if e.text == "+" || e.text == "=" { ViewerState.zoom = min(4, ViewerState.zoom + 0.5); return accept; }
@@ -121,7 +123,7 @@ export component MediaViewer inherits Rectangle {
         }
     }
 
-    if ViewerState.video: Glass {
+    if ViewerState.video && !VideoState.active: Glass {
         x: (root.width - self.width) / 2;
         y: root.top-h + (root.area-h - self.height) / 2;
         width: 72px;
@@ -137,6 +139,13 @@ export component MediaViewer inherits Rectangle {
             mouse-cursor: pointer;
             clicked => { ViewerState.action("play"); }
         }
+    }
+
+    if VideoState.active: VideoPane {
+        x: 70px;
+        y: root.top-h + 8px;
+        width: root.area-w - 140px;
+        height: root.area-h - 16px;
     }
 
     if ViewerState.loading: Text {
