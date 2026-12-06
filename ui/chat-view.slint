@@ -939,6 +939,7 @@ export component ChatView inherits VerticalLayout {
     callback cancel-compose();
     // "document" | "media" | "audio" | "sticker-file"
     callback attach(string);
+    callback paste-image() -> bool;
     callback send-sticker(string);
     callback send-poll(string, string, string, string, string);
     // Place typed as "lat, lon" or a map link, and an optional name. False
@@ -1052,6 +1053,12 @@ export component ChatView inherits VerticalLayout {
             }
             root.submit();
             return accept;
+        }
+        // Ctrl+V (Cmd+V): a copied picture (e.g. a screenshot) is sent as a
+        // photo; text is pasted by the box as usual.
+        if (ev.text == "v" || ev.text == "V") && (ev.modifiers.control || ev.modifiers.meta)
+            && !ev.modifiers.alt && !ev.modifiers.shift {
+            return root.paste-image() ? accept : reject;
         }
         if ev.text == Key.UpArrow || ev.text == Key.DownArrow {
             let up = ev.text == Key.UpArrow;

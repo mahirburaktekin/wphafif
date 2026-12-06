@@ -117,6 +117,8 @@ export component AppWindow inherits Window {
     callback cancel-compose();
     in property <[StickerItem]> stickers;
     callback attach(string);
+    // Ctrl+V with a picture on the clipboard: sends it; false leaves the key to the box.
+    callback paste-image() -> bool;
     callback send-sticker(string);
     callback send-poll(string, string, string, string, string);
     callback send-location(string, string) -> bool;
@@ -337,6 +339,7 @@ export component AppWindow inherits Window {
                             chat-action(a) => { root.chat-action(a, root.current-chat-id); }
                             cancel-compose => { root.cancel-compose(); }
                             attach(k) => { root.attach(k); }
+                            paste-image => { return root.paste-image(); }
                             send-sticker(id) => { root.send-sticker(id); }
                             send-poll(q, a, b, c, d) => { root.send-poll(q, a, b, c, d); }
                             send-location(p, n) => { return root.send-location(p, n); }
