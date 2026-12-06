@@ -11,6 +11,10 @@ export global Settings {
     // Darkening of the background photo, 0..1.
     in-out property <float> dim: 0.15;
     in-out property <color> accent: #6e9bff;
+    // The accent written out ("#6e9bff"), and whether it is so light that
+    // white text on it is hard to read. Rust keeps both in step.
+    in-out property <string> accent-hex: "#6e9bff";
+    in-out property <bool> accent-light;
     in-out property <bool> show-background: true;
     in-out property <bool> notifications: true;
     in-out property <bool> notify-preview: true;
@@ -20,6 +24,8 @@ export global Settings {
     in-out property <bool> stealth-typing;
     in-out property <bool> stealth-online;
     callback changed();
+    // A colour typed into the hex field.
+    callback hex-entered(string);
     callback test-notification();
 }
 
@@ -30,6 +36,11 @@ export global Theme {
     out property <color> faint: #ffffff6b;
 
     out property <color> accent: Settings.accent;
+    // Text and marks drawn on an accent fill.
+    out property <color> on-accent: Settings.accent-light ? #101830 : #ffffff;
+    // The accent as text or a thin line on glass: lifted so dark accents
+    // stay visible.
+    out property <color> accent-text: Settings.accent.brighter(35%);
     out property <color> online: #4fd19b;
     out property <color> warn: #f0b35a;
     out property <color> danger: #ff8a92;
@@ -59,7 +70,9 @@ export global Theme {
     out property <color> field: #0000002e;
 
     out property <brush> bubble-in: #ffffff24;
-    out property <brush> bubble-out: @linear-gradient(135deg, Settings.accent.with-alpha(0.85) 0%, Settings.accent.darker(25%).with-alpha(0.8) 100%);
+    // Own bubbles carry white text, so a light accent is darkened there.
+    property <color> bubble-base: Settings.accent-light ? Settings.accent.darker(45%) : Settings.accent;
+    out property <brush> bubble-out: @linear-gradient(135deg, bubble-base.with-alpha(0.85) 0%, bubble-base.darker(25%).with-alpha(0.8) 100%);
     // Time and status marks inside own bubbles.
     out property <color> bubble-out-meta: #ffffffb8;
 

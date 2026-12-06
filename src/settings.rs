@@ -62,7 +62,6 @@ impl Settings {
         }
     }
 
-    #[allow(dead_code, reason = "for the settings page")]
     pub fn accent_color(&self) -> Color {
         let rgb = self
             .accent
@@ -71,6 +70,11 @@ impl Settings {
             .filter(|_| self.accent.len() == 7)
             .unwrap_or(0x6e9bff);
         Color::from_argb_encoded(0xff00_0000 | rgb)
+    }
+
+    /// Whether white text on the accent is hard to read.
+    pub fn accent_light(&self) -> bool {
+        is_light(self.accent_color())
     }
 
     /// Makes the notification settings visible to the WhatsApp thread.
@@ -119,6 +123,35 @@ pub fn set_notify_preview(on: bool) {
     update(|s| s.notify_preview = on);
 }
 
+/// "#6e9bff" for a colour typed as "6E9BFF", "#6e9bff" or "#69f"; None
+/// when it is not a colour.
+pub fn parse_hex(text: &str) -> Option<String> {
+    let h = text.trim().trim_start_matches('#');
+    if !h.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let full: String = match h.len() {
+        3 => h.chars().flat_map(|c| [c, c]).collect(),
+        6 => h.to_string(),
+        _ => return None,
+    };
+    Some(format!("#{}", full.to_ascii_lowercase()))
+}
+
+pub fn hex(c: Color) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue())
+}
+
+/// Relative luminance above which dark text reads better than white.
+pub fn is_light(c: Color) -> bool {
+    let lin = |v: u8| {
+        let v = v as f32 / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    let l = 0.2126 * lin(c.red()) + 0.7152 * lin(c.green()) + 0.0722 * lin(c.blue());
+    l > 0.45
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,6 +171,19 @@ mod tests {
         let a: Settings = serde_json::from_str(json).unwrap();
         assert!(!a.notifications);
         assert_eq!(a.accent_color(), Color::from_rgb_u8(0xa7, 0x8b, 0xfa));
+    }
+
+    #[test]
+    fn hex_input_and_lightness() {
+        assert_eq!(parse_hex("6E9BFF").as_deref(), Some("#6e9bff"));
+        assert_eq!(parse_hex(" #69f ").as_deref(), Some("#6699ff"));
+        assert_eq!(parse_hex("#12345"), None);
+        assert_eq!(parse_hex("#gggggg"), None);
+        assert!(is_light(Color::from_rgb_u8(0xff, 0xf0, 0x80)));
+        assert!(is_light(Color::from_rgb_u8(0xff, 0xff, 0xff)));
+        assert!(!is_light(Color::from_rgb_u8(0x6e, 0x9b, 0xff)));
+        assert!(!is_light(Color::from_rgb_u8(0x10, 0x10, 0x10)));
+        assert_eq!(hex(Color::from_rgb_u8(0xa7, 0x8b, 0xfa)), "#a78bfa");
     }
 
     #[test]

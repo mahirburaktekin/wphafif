@@ -1,0 +1,211 @@
+// Slider, switch and colour picker drawn in the glass look, so they take
+// the accent colour like everything else (the std-widgets ones use their
+// own style colours).
+
+import { Theme, Settings } from "theme.slint";
+
+export component GlassSlider inherits Rectangle {
+    in property <float> minimum: 0;
+    in property <float> maximum: 1;
+    in-out property <float> value;
+    // What the part of the track left of the knob is filled with; the hue
+    // slider shows a rainbow along the whole track instead.
+    in property <brush> fill: Theme.accent;
+    in property <brush> track: #ffffff24;
+    in property <bool> filled: true;
+    in property <color> knob-color: white;
+    callback changed(float);
+    height: 24px;
+    accessible-role: slider;
+    accessible-value: round(root.value * 100) / 100;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: (root.maximum - root.minimum) / 100;
+    accessible-action-set-value(v) => { root.set(v.to-float()); }
+    accessible-action-increment => { root.set(root.value + (root.maximum - root.minimum) / 20); }
+    accessible-action-decrement => { root.set(root.value - (root.maximum - root.minimum) / 20); }
+
+    property <float> ratio: root.maximum > root.minimum ? (root.value - root.minimum) / (root.maximum - root.minimum) : 0;
+    property <length> knob: 18px;
+
+    function set(v: float) {
+        root.value = max(root.minimum, min(root.maximum, v));
+        root.changed(root.value);
+    }
+
+    function set-at(x: length) {
+        root.set(root.minimum + (x - root.knob / 2) / max(1px, root.width - root.knob) * (root.maximum - root.minimum));
+    }
+
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: root.filled ? 6px : 10px;
+        border-radius: self.height / 2;
+        background: root.track;
+    }
+    if root.filled: Rectangle {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        width: root.knob / 2 + root.ratio * (parent.width - root.knob);
+        height: 6px;
+        border-radius: 3px;
+        background: root.fill;
+    }
+    Rectangle {
+        x: root.ratio * (parent.width - root.knob);
+        y: (parent.height - self.height) / 2;
+        width: root.knob;
+        height: root.knob;
+        border-radius: root.knob / 2;
+        background: root.knob-color;
+        border-width: 2px;
+        border-color: ta.pressed || ta.has-hover ? Theme.accent : #ffffffcc;
+        drop-shadow-blur: 6px;
+        drop-shadow-color: #00000060;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                root.set-at(self.mouse-x);
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.set-at(self.mouse-x);
+            }
+        }
+        scroll-event(e) => {
+            root.set(root.value + (e.delta-y > 0 ? 1 : -1) * (root.maximum - root.minimum) / 50);
+            accept
+        }
+    }
+}
+
+export component GlassSwitch inherits Rectangle {
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled();
+    width: 44px;
+    height: 26px;
+    border-radius: 13px;
+    background: root.checked ? Theme.accent : #ffffff24;
+    border-width: 1px;
+    border-color: root.checked ? Theme.accent.brighter(25%) : #ffffff30;
+    opacity: root.enabled ? 1 : 0.45;
+    animate background, border-color { duration: 150ms; }
+    accessible-role: switch;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.flip(); }
+
+    function flip() {
+        if !root.enabled {
+            return;
+        }
+        root.checked = !root.checked;
+        root.toggled();
+    }
+
+    Rectangle {
+        x: root.checked ? parent.width - self.width - 3px : 3px;
+        y: (parent.height - self.height) / 2;
+        width: 20px;
+        height: 20px;
+        border-radius: 10px;
+        background: root.checked ? Theme.on-accent : #ffffffd9;
+        drop-shadow-blur: 4px;
+        drop-shadow-color: #00000050;
+        animate x { duration: 150ms; easing: ease-out; }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.flip(); }
+    }
+}
+
+// Saturation and brightness on a square, hue on a rainbow slider. Edits
+// Settings.accent directly.
+export component ColorPicker inherits VerticalLayout {
+    spacing: 12px;
+    // Hue survives a grey colour (no hue of its own), so it is kept here.
+    property <float> hue;
+    property <float> sat;
+    property <float> val;
+    property <bool> editing;
+    property <color> accent: Settings.accent;
+
+    function take() {
+        let c = Settings.accent.to-hsv();
+        if c.saturation > 0.01 {
+            root.hue = c.hue;
+        }
+        root.sat = c.saturation;
+        root.val = c.value;
+    }
+    function apply() {
+        root.editing = true;
+        Settings.accent = hsv(root.hue, root.sat, root.val);
+        Settings.changed();
+        root.editing = false;
+    }
+    init => { root.take(); }
+    changed accent => {
+        if !root.editing {
+            root.take();
+        }
+    }
+
+    square := Rectangle {
+        height: 140px;
+        border-radius: 14px;
+        clip: true;
+        background: @linear-gradient(90deg, #ffffff 0%, hsv(root.hue, 1, 1) 100%);
+        accessible-role: slider;
+        accessible-label: "Doygunluk ve parlaklık";
+        Rectangle { background: @linear-gradient(180deg, #00000000 0%, #000000 100%); }
+        Rectangle {
+            // Kept inside the square, which clips.
+            x: max(2px, min(parent.width - self.width - 2px, root.sat * parent.width - self.width / 2));
+            y: max(2px, min(parent.height - self.height - 2px, (1 - root.val) * parent.height - self.height / 2));
+            width: 18px;
+            height: 18px;
+            border-radius: 9px;
+            background: Settings.accent;
+            border-width: 2px;
+            border-color: white;
+            drop-shadow-blur: 6px;
+            drop-shadow-color: #00000080;
+        }
+        sq-ta := TouchArea {
+            mouse-cursor: crosshair;
+            function pick(x: length, y: length) {
+                root.sat = max(0, min(1, x / max(1px, self.width)));
+                root.val = max(0, min(1, 1 - y / max(1px, self.height)));
+                root.apply();
+            }
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                    self.pick(self.mouse-x, self.mouse-y);
+                }
+            }
+            moved => {
+                if self.pressed {
+                    self.pick(self.mouse-x, self.mouse-y);
+                }
+            }
+        }
+    }
+    GlassSlider {
+        accessible-label: "Renk tonu";
+        minimum: 0;
+        maximum: 360;
+        value <=> root.hue;
+        filled: false;
+        track: @linear-gradient(90deg, #ff0000 0%, #ffff00 16.7%, #00ff00 33.3%, #00ffff 50%, #0000ff 66.7%, #ff00ff 83.3%, #ff0000 100%);
+        knob-color: hsv(root.hue, 1, 1);
+        changed => { root.apply(); }
+    }
+}

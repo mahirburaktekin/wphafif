@@ -1,7 +1,7 @@
 // Account part of the settings page: blocked contacts and logging out.
 // Rust fills AccountState (see src/account.rs).
 
-import { Switch } from "std-widgets.slint";
+import { GlassSwitch } from "inputs.slint";
 import { Theme } from "theme.slint";
 
 export struct BlockedItem {
@@ -100,7 +100,7 @@ export component AccountSection inherits VerticalLayout {
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                 }
-                Switch {
+                GlassSwitch {
                     checked <=> root.wipe;
                     accessible-label: "Yerel verileri sil";
                 }

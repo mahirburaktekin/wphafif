@@ -415,6 +415,8 @@ fn install_settings(app: &AppWindow, shared: &Arc<Shared>) {
     g.set_blur(st.blur);
     g.set_dim(st.dim);
     g.set_accent(st.accent_color());
+    g.set_accent_hex(crate::settings::hex(st.accent_color()).into());
+    g.set_accent_light(st.accent_light());
     g.set_show_background(st.show_background);
     g.set_notifications(st.notifications);
     g.set_notify_preview(st.notify_preview);
@@ -428,12 +430,17 @@ fn install_settings(app: &AppWindow, shared: &Arc<Shared>) {
         let Some(app) = weak.upgrade() else { return };
         let g = app.global::<Look>();
         let c = g.get_accent();
+        let hex = crate::settings::hex(c);
+        if g.get_accent_hex() != hex.as_str() {
+            g.set_accent_hex(hex.clone().into());
+        }
+        g.set_accent_light(crate::settings::is_light(c));
         let was_online = !crate::settings::get().stealth_online;
         let now = crate::settings::update(|s| {
             s.glass = g.get_glass();
             s.blur = g.get_blur();
             s.dim = g.get_dim();
-            s.accent = format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue());
+            s.accent = hex.clone();
             s.show_background = g.get_show_background();
             s.notifications = g.get_notifications();
             s.notify_preview = g.get_notify_preview();
@@ -447,6 +454,17 @@ fn install_settings(app: &AppWindow, shared: &Arc<Shared>) {
         }
     });
     g.on_test_notification(crate::notify::test_notification);
+    let weak = app.as_weak();
+    g.on_hex_entered(move |text| {
+        let Some(app) = weak.upgrade() else { return };
+        let Some(hex) = crate::settings::parse_hex(&text) else { return };
+        let c = crate::settings::Settings { accent: hex, ..Default::default() }.accent_color();
+        let g = app.global::<Look>();
+        if g.get_accent() != c {
+            g.set_accent(c);
+            g.invoke_changed();
+        }
+    });
 }
 
 /// Bubbles added to the open chat at a time.
