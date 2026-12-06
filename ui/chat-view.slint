@@ -949,6 +949,10 @@ export component ChatView inherits VerticalLayout {
     callback mic-pressed();
     // Scrolled to the top: older messages are wanted.
     callback load-older();
+    // Newer messages were dropped from the bottom while scrolling up.
+    in property <bool> windowed;
+    callback load-newer();
+    callback load-newest();
     // The message `step` places after `id` (-1 before), skipping deleted
     // ones; "" past the newest. From "" going up: the newest message.
     pure callback msg-step(string, int) -> string;
@@ -1269,6 +1273,8 @@ export component ChatView inherits VerticalLayout {
                 root.follow = root.at-bottom;
                 if self.content-y >= -40px && self.content-height > self.visible-height {
                     root.load-older();
+                } else if root.windowed && root.at-bottom {
+                    root.load-newer();
                 }
             }
             // The messages' own height, at least the view's: short chats
@@ -1611,7 +1617,7 @@ export component ChatView inherits VerticalLayout {
             count: root.jump-count;
             x: parent.width - self.width - 26px;
             y: parent.height - root.capsule-height - 18px - self.height - 14px - (root.composing ? 56px : 0px);
-            clicked => { root.scroll-to-bottom(); }
+            clicked => { root.windowed ? root.load-newest() : root.scroll-to-bottom(); }
         }
 
         if root.toast != "": Toast {
