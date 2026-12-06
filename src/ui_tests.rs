@@ -447,6 +447,19 @@ fn drafts_follow_their_chat() {
 }
 
 #[test]
+fn typing_does_not_save_the_cache() {
+    let t = setup("main");
+    t.s.dirty.store(false, std::sync::atomic::Ordering::Relaxed);
+    t.input("Mesaj yaz").set_accessible_value("yazıyorum");
+    // A save encodes the whole cache; key presses must not ask for one.
+    assert!(!t.s.dirty.load(std::sync::atomic::Ordering::Relaxed));
+    // Quitting keeps the open chat's draft.
+    crate::ui::flush_draft(&t.app, &t.s);
+    assert!(t.s.dirty.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(t.s.data.lock().unwrap().drafts.get(DM).map(String::as_str), Some("yazıyorum"));
+}
+
+#[test]
 fn drafts_survive_restart_and_show_in_list() {
     let t = setup("main");
     t.input("Mesaj yaz").set_accessible_value("yarın ararım");
