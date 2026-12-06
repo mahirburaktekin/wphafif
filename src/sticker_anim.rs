@@ -17,8 +17,8 @@ const SIDE: u32 = 192;
 /// At most this many frames per sticker; longer ones play their start.
 /// One frame is 192 x 192 x 4 = 147 KB, plus its copy on the GPU.
 const MAX_FRAMES: usize = 48;
-/// Decoded stickers kept in memory (a screen rarely shows more).
-const KEEP: usize = 6;
+/// Decoded stickers kept in memory; they play only under the pointer.
+const KEEP: usize = 2;
 
 pub struct Frames {
     pub frames: Vec<(SharedPixelBuffer<Rgba8Pixel>, u32)>,
