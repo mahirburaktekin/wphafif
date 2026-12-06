@@ -728,6 +728,7 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
                 load_groups(s.clone(), client.clone()).await;
                 crate::account::load_blocklist(&s, &client).await;
                 sync_contacts(s.clone(), client.clone()).await;
+                sync_stars(s.clone(), client.clone()).await;
                 sync_stickers(s.clone(), client.clone()).await;
                 load_avatars(s, client).await;
             });
@@ -796,6 +797,9 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
             drop(data);
             s.changed();
         }
+        // A snapshot replay (star sync) repeats old deletes: never act on them.
+        Event::DeleteChatUpdate(d) if d.from_full_sync => {}
+        Event::DeleteMessageForMeUpdate(d) if d.from_full_sync => {}
         Event::DeleteChatUpdate(d) => {
             let mut data = s.data.lock().unwrap();
             let id = data.chat_id(&d.jid.to_non_ad_string());
@@ -1900,6 +1904,33 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync, own: Option<String>) {
 
 /// WhatsApp sends the address book only once, right after linking. Ask for it
 /// again once, so devices linked before this existed get names too.
+/// Stars set on the phone before this computer knew about them: the star
+/// collection is replayed once from the server's snapshot, which sends a
+/// StarUpdate for every star still set. Deletes in that replay are ignored
+/// (see `handle_event`).
+async fn sync_stars(s: Arc<Shared>, client: Arc<Client>) {
+    if s.data.lock().unwrap().stars_synced {
+        return;
+    }
+    log::info!("Yıldız senkronu: telefondaki yıldızlar isteniyor");
+    match client.resync_app_state_collection(WAPatchName::RegularHigh).await {
+        Ok(_) => {
+            s.data.lock().unwrap().stars_synced = true;
+            s.changed();
+            // Events may still be in flight; count a moment later.
+            let s = s.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                let counts = s.db.lock().unwrap().as_ref().and_then(|db| db.star_counts().ok());
+                if let Some((all, missing)) = counts {
+                    log::info!("Yıldız senkronu bitti: {all} yıldızlı mesaj, {missing} tanesi bu bilgisayarda yok");
+                }
+            });
+        }
+        Err(e) => log::warn!("Yıldız senkronu başarısız: {e}"),
+    }
+}
+
 async fn sync_contacts(s: Arc<Shared>, client: Arc<Client>) {
     if s.data.lock().unwrap().contacts_synced {
         return;

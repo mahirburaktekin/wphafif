@@ -253,6 +253,15 @@ impl Db {
         Ok(out)
     }
 
+    /// Starred messages, and how many of them are not on disk.
+    pub fn star_counts(&self) -> rusqlite::Result<(i64, i64)> {
+        self.conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(NOT EXISTS (SELECT 1 FROM messages m WHERE m.chat = s.chat AND m.id = s.id)), 0) FROM stars s",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+    }
+
     /// Ids of the starred messages of `chat`.
     fn starred_ids(&self, chat: &str) -> rusqlite::Result<std::collections::HashSet<String>> {
         let mut stmt = self.conn.prepare_cached("SELECT id FROM stars WHERE chat = ?1")?;
