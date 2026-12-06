@@ -478,6 +478,10 @@ pub struct Data {
     /// in case they never were.
     #[serde(skip)]
     pub spill: Vec<(String, Msg)>,
+    /// Server ids of own messages deleted for everyone while still being
+    /// sent, by their local id: the revoke waits for the id to go out.
+    #[serde(skip)]
+    pub revoked_while_sending: HashMap<String, String>,
 }
 
 /// A change to the cache on disk that the next save cannot see by comparing
@@ -733,6 +737,9 @@ impl Data {
         if let Some(m) = self.chats.get_mut(&chat).and_then(|c| c.find_mut(local_id)) {
             m.id = server_id.to_string();
             m.ack = m.ack.max(ACK_SENT);
+            if m.deleted {
+                self.revoked_while_sending.insert(local_id.to_string(), server_id.to_string());
+            }
         }
         if local_id != server_id {
             self.disk_ops.push(DiskOp::DeleteMsg { chat, id: local_id.to_string() });
@@ -798,6 +805,13 @@ impl Data {
         m.waveform.clear();
         m.transcript.clear();
         m.translation.clear();
+        true
+    }
+
+    /// Puts back a message whose "delete for everyone" the server refused.
+    pub fn restore(&mut self, chat_id: &str, original: Msg) -> bool {
+        let Some(m) = self.msg_mut(chat_id, &original.id) else { return false };
+        *m = original;
         true
     }
 
@@ -1221,6 +1235,32 @@ mod tests {
         d.mark_failed(DM, "3EB0AA");
         assert!(d.chats[DM].msgs[0].failed);
         assert!(!d.chats[DM].msgs[0].pending());
+    }
+
+    #[test]
+    fn revoke_while_sending_remembers_server_id() {
+        let mut d = Data::default();
+        d.add_msg(DM, msg("local-1", true, 1));
+        assert!(d.revoke(DM, "local-1"));
+        d.confirm_sent(DM, "local-1", "3EB0FF");
+        assert_eq!(d.revoked_while_sending.get("local-1").map(String::as_str), Some("3EB0FF"));
+        assert!(d.chats[DM].msgs.iter().any(|m| m.id == "3EB0FF" && m.deleted));
+        // An ordinary send leaves nothing behind.
+        d.add_msg(DM, msg("local-2", true, 2));
+        d.confirm_sent(DM, "local-2", "3EB0AB");
+        assert!(!d.revoked_while_sending.contains_key("local-2"));
+    }
+
+    #[test]
+    fn refused_revoke_restores_message() {
+        let mut d = Data::default();
+        d.add_msg(DM, msg("a", true, 1));
+        let before = d.chats[DM].msgs[0].clone();
+        d.revoke(DM, "a");
+        assert!(d.restore(DM, before.clone()));
+        let m = &d.chats[DM].msgs[0];
+        assert!(!m.deleted);
+        assert_eq!(m.text, before.text);
     }
 
     #[test]

@@ -579,7 +579,7 @@ component Bubble inherits VerticalLayout {
                         danger: true;
                         clicked => { root.action("delete-me", ""); }
                     }
-                    if msg.mine && !msg.deleted: MenuRow {
+                    if msg.can-revoke: MenuRow {
                         label: "Herkesten sil";
                         danger: true;
                         clicked => { root.action("revoke", ""); }

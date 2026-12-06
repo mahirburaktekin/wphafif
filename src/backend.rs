@@ -171,11 +171,21 @@ async fn run(shared: Arc<Shared>, db_path: PathBuf, mut rx: UnboundedReceiver<Cm
             }
             last_typing.insert(chat.clone(), now);
         }
+        // Kept to put the message back if the server refuses the revoke.
+        let original = match &cmd {
+            Cmd::Revoke { chat, id } => shared.data.lock().unwrap().msg_mut(chat, id).map(|m| m.clone()),
+            _ => None,
+        };
         apply_local(&shared, &cmd);
         let Some(h) = &handle else { continue };
         let client = h.client();
         let s = shared.clone();
-        tokio::spawn(async move { remote(s, client, cmd).await });
+        tokio::spawn(async move {
+            match cmd {
+                Cmd::Revoke { chat, id } => revoke(s, client, chat, id, original).await,
+                cmd => remote(s, client, cmd).await,
+            }
+        });
     }
 
     saver.abort();
@@ -262,6 +272,63 @@ fn msg_addr(s: &Shared, chat: &str, id: &str) -> Option<(bool, Option<Jid>)> {
     Some((m.from_me, sender))
 }
 
+/// The server id to revoke: a message still being sent has only a local id,
+/// so wait until the send finishes. None when it never went out.
+async fn sent_id(s: &Shared, chat: &str, id: &str) -> Option<String> {
+    if !id.starts_with("local-") {
+        return Some(id.to_string());
+    }
+    // Sends with media may take a while to upload.
+    for _ in 0..1200 {
+        {
+            let mut data = s.data.lock().unwrap();
+            if let Some(server) = data.revoked_while_sending.remove(id) {
+                return Some(server);
+            }
+            match data.msg_mut(chat, id) {
+                Some(m) if m.failed => return None,
+                Some(_) => {}
+                None => return None,
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    None
+}
+
+/// "Delete for everyone". Our own message goes as a sender revoke; someone
+/// else's only as a group admin. On failure the message comes back, so it
+/// never looks deleted here while the others still see it.
+async fn revoke(s: Arc<Shared>, client: Arc<Client>, chat: String, id: String, original: Option<Msg>) {
+    let result: Result<(), String> = async {
+        let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
+        let from_me = original.as_ref().map_or(true, |m| m.from_me);
+        let kind = if from_me {
+            whatsapp_rust::RevokeType::Sender
+        } else {
+            let sender = original.as_ref().and_then(|m| m.sender_id.parse::<Jid>().ok());
+            match sender {
+                Some(original_sender) if chat.ends_with("@g.us") => whatsapp_rust::RevokeType::Admin { original_sender },
+                _ => return Err("başkasının mesajı herkesten silinemez".into()),
+            }
+        };
+        let Some(server_id) = sent_id(&s, &chat, &id).await else {
+            // Never reached anyone: nothing to take back.
+            return Ok(());
+        };
+        client.revoke_message_raw(jid, server_id, kind).await.map(|_| ()).map_err(|e| e.to_string())
+    }
+    .await;
+    if let Err(e) = result {
+        log::warn!("revoke failed: {e}");
+        if let Some(m) = original {
+            s.data.lock().unwrap().restore(&chat, m);
+        }
+        s.changed();
+        s.toast(&format!("Herkesten silinemedi: {e}"));
+    }
+}
+
 async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
     let result: Result<(), String> = async {
         match cmd {
@@ -279,14 +346,7 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
                     .map(|_| ())
                     .map_err(|e| e.to_string())
             }
-            Cmd::Revoke { chat, id } => {
-                let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
-                client
-                    .revoke_message_raw(jid, id, whatsapp_rust::RevokeType::Sender)
-                    .await
-                    .map(|_| ())
-                    .map_err(|e| e.to_string())
-            }
+            Cmd::Revoke { .. } => Ok(()), // see revoke()
             Cmd::DeleteForMe { .. } => Ok(()),
             Cmd::React { chat, id, emoji } => {
                 let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
