@@ -236,6 +236,14 @@ struct Models {
     toast_timer: Option<slint::Timer>,
     typing_timer: Option<slint::Timer>,
     glow_timer: Option<slint::Timer>,
+    /// Picture messages recently scrolled near the view, newest first.
+    hot: std::collections::VecDeque<String>,
+    /// What the files of each shown media message looked like, by id.
+    views: HashMap<String, (String, crate::media::MediaView)>,
+    /// When the last page of older messages was added.
+    last_older: Option<std::time::Instant>,
+    /// The open chat whose first message is on screen: nothing older to read.
+    chat_start: Option<String>,
     /// Chats already read up to `MAX_MESSAGES_PER_CHAT` this session.
     filled: std::collections::HashSet<String>,
     /// Chat, first unread message and how many were unread when the chat
@@ -560,6 +568,9 @@ fn install_background(app: &AppWindow, saved: &str) {
     });
 }
 
+/// Least time between two pages of older messages.
+const OLDER_GAP_MS: u64 = 250;
+
 /// Bubbles added to the open chat at a time.
 pub const PAGE: usize = 60;
 
@@ -576,10 +587,22 @@ fn load_older(app: &AppWindow, s: &Arc<Shared>) {
     if chat.is_empty() {
         return;
     }
+    // Every scroll step near the top asks again; one page at a time, and no
+    // more database reads once the start of the chat was reached.
+    let now = std::time::Instant::now();
+    let busy = MODELS.with_borrow(|m| {
+        m.chat_start.as_deref() == Some(chat.as_str())
+            || m.last_older.is_some_and(|t| now.duration_since(t) < std::time::Duration::from_millis(OLDER_GAP_MS))
+    });
+    if busy {
+        return;
+    }
+    MODELS.with_borrow_mut(|m| m.last_older = Some(now));
     let offset = app.invoke_bottom_offset();
     let in_memory = s.data.lock().unwrap().chats.get(&chat).map_or(0, |c| c.msgs.len());
     let hidden = MODELS.with_borrow(|m| in_memory.saturating_sub(m.limit));
     if hidden == 0 && s.load_older(&chat, 200) == 0 {
+        MODELS.with_borrow_mut(|m| m.chat_start = Some(chat));
         return;
     }
     MODELS.with_borrow_mut(|m| m.limit += PAGE);
@@ -1001,6 +1024,7 @@ pub fn msg_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str, extr
         "pin" => s.send(Cmd::PinMsg { chat, id, pin: true }),
         "unpin" => s.send(Cmd::PinMsg { chat, id, pin: false }),
         "react" => s.send(Cmd::React { chat, id, emoji: extra.to_string() }),
+        "near" => picture_near(app, s, &id),
         "open" => {
             show_toast(app, "Açılıyor…");
             s.send(Cmd::OpenMedia { chat, id });
@@ -1358,14 +1382,27 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
         );
         if m.shown.0 != key.0 || m.limit == 0 {
             m.limit = PAGE;
+            m.chat_start = None;
         }
         // The first unread message and a few before it are on screen.
         let mark = m.unread_mark.clone().filter(|(c, _, _)| *c == chat.id);
         let mark_at = mark.as_ref().and_then(|(_, id, _)| chat.msgs.iter().position(|x| x.id == *id));
         if let Some(i) = mark_at {
-            m.limit = m.limit.max(chat.msgs.len() - i + 3);
+            m.limit = m.limit.max((chat.msgs.len() - i + 3).min(UNREAD_PAGE_MAX));
         }
         let from = chat.msgs.len().saturating_sub(m.limit);
+        // Full pictures for the newest media and those scrolled near the
+        // view; the rest show their small thumbnail until they come near.
+        let mut sharp: std::collections::HashSet<String> = m.hot.iter().cloned().collect();
+        sharp.extend(
+            chat.msgs[from.min(chat.msgs.len())..]
+                .iter()
+                .rev()
+                .filter(|x| !x.media.is_empty() && !x.deleted)
+                .take(SHARP_NEWEST)
+                .map(|x| x.id.clone()),
+        );
+        let views = RefCell::new(std::mem::take(&mut m.views));
         let used = RefCell::new(std::collections::HashSet::new());
         let thumbs = RefCell::new(std::mem::take(&mut m.thumbs));
         let mut msgs = message_items_from(
@@ -1374,8 +1411,15 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
             from,
             now,
             |msg| {
-                let shown = shown_media(&mut thumbs.borrow_mut(), &media_dir, msg);
+                let shown = shown_media(
+                    &mut thumbs.borrow_mut(),
+                    &mut views.borrow_mut(),
+                    &media_dir,
+                    msg,
+                    sharp.contains(&msg.id),
+                );
                 used.borrow_mut().insert(shown.key.clone());
+                used.borrow_mut().insert(msg.id.clone());
                 shown
             },
             |msg| card_picture(&mut thumbs.borrow_mut(), &media_dir, &msg.id),
@@ -1391,9 +1435,9 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
         // profile pictures, stickers and link cards are small and kept.
         let used = used.into_inner();
         m.thumbs.retain(|k, _| !is_media_key(k) || used.contains(k));
-        if !same_items(&m.messages, &msgs) {
-            m.messages.set_vec(msgs);
-        }
+        m.views = views.into_inner();
+        m.views.retain(|k, _| used.contains(k));
+        update_items(&m.messages, msgs);
         if m.shown == key {
             return false;
         }
@@ -1496,14 +1540,38 @@ pub struct MediaShown {
 /// The picture (720 px preview, else the small thumbnail), its shape and
 /// the file's name and size. Pictures are cached by path, so a preview that
 /// arrives later replaces the thumbnail.
-fn shown_media(cache: &mut HashMap<String, Image>, dir: &std::path::Path, m: &Msg) -> MediaShown {
-    let view = crate::media::media_view(dir, m);
-    let key = view.picture.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
-    let picture = view.picture.as_ref().and_then(|p| {
+/// `sharp`: show the preview; otherwise the small thumbnail when there is
+/// one. Looking at the files is remembered per message state, so a refresh
+/// does not touch the disk for every bubble.
+fn shown_media(
+    cache: &mut HashMap<String, Image>,
+    views: &mut HashMap<String, (String, crate::media::MediaView)>,
+    dir: &std::path::Path,
+    m: &Msg,
+    sharp: bool,
+) -> MediaShown {
+    let stamp = format!("{}|{}|{}|{}|{}x{}", m.media, m.preview, m.loading, m.has_thumb, m.width, m.height);
+    let view = match views.get(&m.id) {
+        Some((st, v)) if *st == stamp => v.clone(),
+        _ => {
+            let v = crate::media::media_view(dir, m);
+            views.insert(m.id.clone(), (stamp, v.clone()));
+            v
+        }
+    };
+    let small = dir.join(format!("{}.jpg", backend::media_stem(&m.id)));
+    let path = match &view.picture {
+        Some(p) if !sharp && matches!(m.media.as_str(), "image" | "video") && *p != small && small.is_file() => {
+            Some(small)
+        }
+        other => other.clone(),
+    };
+    let key = path.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+    let picture = path.as_ref().and_then(|p| {
         if let Some(img) = cache.get(&key) {
             return Some(img.clone());
         }
-        let img = Image::load_from_path(p).ok()?;
+        let img = load_scaled(p, PICTURE_SIDE)?;
         cache.insert(key.clone(), img.clone());
         Some(img)
     });
@@ -1512,6 +1580,43 @@ fn shown_media(cache: &mut HashMap<String, Image>, dir: &std::path::Path, m: &Ms
         _ => 0.0,
     };
     MediaShown { picture, ratio, file_label: view.file_label, file_info: view.file_info, loading: view.loading, key }
+}
+
+/// Longest side, in pixels, of a picture in a bubble (300 logical pixels
+/// wide at most, so this is sharp up to 150 % scaling).
+const PICTURE_SIDE: u32 = 480;
+/// Media messages at the bottom of the open chat that always get their
+/// full picture.
+const SHARP_NEWEST: usize = 12;
+/// Media scrolled near the view that keep their full picture.
+const HOT: usize = 24;
+/// Bubbles the unread separator may add to the first page.
+const UNREAD_PAGE_MAX: usize = 150;
+
+/// Decodes a picture no larger than `side` pixels: a 720 px preview takes
+/// 2.6 MB decoded, 1 MB at 480.
+fn load_scaled(path: &std::path::Path, side: u32) -> Option<Image> {
+    let img = image::open(path).ok()?;
+    let img = if img.width() > side || img.height() > side { img.thumbnail(side, side) } else { img };
+    let rgba = img.to_rgba8();
+    let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(rgba.as_raw(), rgba.width(), rgba.height());
+    Some(Image::from_rgba8(buf))
+}
+
+/// A picture bubble came near the view: give it its full picture.
+fn picture_near(app: &AppWindow, s: &Shared, id: &str) {
+    let fresh = MODELS.with_borrow_mut(|m| {
+        if m.hot.front().is_some_and(|x| x == id) {
+            return false;
+        }
+        m.hot.retain(|x| x != id);
+        m.hot.push_front(id.to_string());
+        m.hot.truncate(HOT);
+        true
+    });
+    if fresh {
+        refresh(app, s);
+    }
 }
 
 /// Picture of a link preview or map, saved as `<id>.card.jpg`.
@@ -1564,6 +1669,38 @@ pub(crate) fn set_photo(item: &mut ChatItem, data: &Data, media_dir: &std::path:
 
 pub fn avatar_path(media_dir: &std::path::Path, chat: &str) -> PathBuf {
     media_dir.join("avatars").join(format!("{}.jpg", backend::media_stem(chat)))
+}
+
+/// Makes `model` equal to `items`, touching only the rows that differ: the
+/// rows kept at the start and the end stay as they are, so their bubbles
+/// are not rebuilt when older messages are added on top or a new one at the
+/// bottom.
+pub(crate) fn update_items<T: Clone + PartialEq + 'static>(model: &VecModel<T>, items: Vec<T>) {
+    let old = model.row_count();
+    let new = items.len();
+    let prefix = (0..old.min(new)).take_while(|&i| model.row_data(i).as_ref() == Some(&items[i])).count();
+    if prefix == old && prefix == new {
+        return;
+    }
+    let suffix = (0..old.min(new) - prefix)
+        .take_while(|&i| model.row_data(old - 1 - i).as_ref() == Some(&items[new - 1 - i]))
+        .count();
+    let (remove, insert) = (old - prefix - suffix, new - prefix - suffix);
+    // Mostly different (another chat): one swap is cheaper.
+    if remove + insert > (old.max(new) * 3) / 4 + 8 {
+        model.set_vec(items);
+        return;
+    }
+    let shared = remove.min(insert);
+    for i in 0..shared {
+        model.set_row_data(prefix + i, items[prefix + i].clone());
+    }
+    for _ in shared..remove {
+        model.remove(prefix + shared);
+    }
+    for i in shared..insert {
+        model.insert(prefix + i, items[prefix + i].clone());
+    }
 }
 
 pub(crate) fn same_items<T: Clone + PartialEq + 'static>(model: &VecModel<T>, items: &[T]) -> bool {
@@ -1896,6 +2033,29 @@ pub fn show_toast(app: &AppWindow, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_items_touches_only_changed_rows() {
+        use std::rc::Rc;
+        let model = Rc::new(VecModel::from((10..20).collect::<Vec<i32>>()));
+        // Older rows on top.
+        update_items(&model, (5..20).collect());
+        assert_eq!(model.iter().collect::<Vec<_>>(), (5..20).collect::<Vec<_>>());
+        // A new one at the end, and the first one changed.
+        let mut v: Vec<i32> = (5..21).collect();
+        v[0] = 99;
+        update_items(&model, v.clone());
+        assert_eq!(model.iter().collect::<Vec<_>>(), v);
+        // One in the middle removed.
+        v.remove(7);
+        update_items(&model, v.clone());
+        assert_eq!(model.iter().collect::<Vec<_>>(), v);
+        // Something else entirely.
+        update_items(&model, vec![1, 2]);
+        assert_eq!(model.iter().collect::<Vec<_>>(), vec![1, 2]);
+        update_items(&model, vec![]);
+        assert_eq!(model.row_count(), 0);
+    }
     use chrono::Duration;
 
     fn at(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> DateTime<Local> {

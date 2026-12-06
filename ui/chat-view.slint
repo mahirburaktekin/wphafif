@@ -447,6 +447,7 @@ component LinkChips inherits HorizontalLayout {
 
 component Bubble inherits VerticalLayout {
     in property <MsgItem> msg;
+    in property <bool> near: true;
     // In a group: offers copying who sent a message.
     in property <bool> group;
     in property <length> max-bubble-width;
@@ -460,6 +461,11 @@ component Bubble inherits VerticalLayout {
     // Stickers float without a bubble, like in WhatsApp.
     property <bool> sticker: msg.media == "sticker" && msg.has-thumb && !msg.deleted;
     property <bool> visual: !msg.deleted && msg.has-thumb && (sticker || msg.media == "image" || msg.media == "video");
+    changed near => {
+        if near && visual {
+            root.action("near", "");
+        }
+    }
     property <bool> file: !msg.deleted && !msg.voice && !visual
         && (msg.media == "document" || msg.media == "audio" || msg.media == "image" || msg.media == "video");
     property <bool> poll: !msg.deleted && msg.poll-options.length > 0;
@@ -638,7 +644,8 @@ component Bubble inherits VerticalLayout {
                 if root.visual: Rectangle {
                     width: root.frame-width;
                     height: root.frame-height;
-                    border-radius: root.sticker ? 0px : Theme.radius - 6px;
+                    // A rounded clip renders into its own GPU texture, kept for
+                    // every photo ever scrolled past; a square one costs nothing.
                     clip: true;
                     // Animated stickers play while the pointer is on them, like
                     // GIFs: each moving one redraws the window 12 times a
@@ -1268,7 +1275,7 @@ export component ChatView inherits VerticalLayout {
                 // over the bottom.
                 padding-bottom: (root.composing ? 150px : 96px) + root.capsule-extra;
                 spacing: 6px;
-                for m in root.messages: VerticalLayout {
+                for m in root.messages: entry := VerticalLayout {
                     spacing: 6px;
                     if m.day-label != "": DayLabel { text: m.day-label; }
                     if m.unread-label != "": UnreadLabel {
@@ -1292,6 +1299,10 @@ export component ChatView inherits VerticalLayout {
                         }
                         Bubble {
                             msg: m;
+                            // Within a screen of the view: pictures here get
+                            // their full size, the others a thumbnail.
+                            near: entry.y + entry.height + scroller.content-y > -scroller.visible-height
+                                && entry.y + scroller.content-y < 2 * scroller.visible-height;
                             group: root.chat.group;
                             max-bubble-width: scroller.visible-width * 0.66;
                             action(a, extra) => { root.msg-action(a, m.id, extra); }
