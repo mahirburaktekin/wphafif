@@ -289,6 +289,25 @@ fn drafts_follow_their_chat() {
 }
 
 #[test]
+fn drafts_survive_restart_and_show_in_list() {
+    let t = setup("main");
+    t.input("Mesaj yaz").set_accessible_value("yarın ararım");
+    t.click("Halı saha");
+    t.refresh();
+    let row = t.app.get_chats().iter().find(|c| c.id == DM).unwrap();
+    assert_eq!(row.preview, "Taslak: yarın ararım");
+    t.s.save_if_dirty();
+    let back = crate::db::Db::open(&t._dir.join("hafif.db")).unwrap().load().unwrap();
+    assert_eq!(back.drafts.get(DM).map(String::as_str), Some("yarın ararım"));
+
+    // Sending the text forgets the draft.
+    t.click("Ayşe");
+    assert_eq!(t.app.get_draft(), "yarın ararım");
+    t.app.invoke_send_text(DM.into(), "yarın ararım".into());
+    assert!(!t.s.data.lock().unwrap().drafts.contains_key(DM));
+}
+
+#[test]
 fn read_receipts_show_ticks() {
     let t = setup("main");
     assert_eq!(t.msg("a2").status, "read");
