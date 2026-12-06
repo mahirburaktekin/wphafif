@@ -1250,38 +1250,42 @@ fn arrows_pick_a_message_to_reply_to() {
     let ids: Vec<String> = t.app.get_messages().iter().filter(|m| !m.deleted).map(|m| m.id.to_string()).collect();
     let n = ids.len();
     assert!(n >= 3);
-    // Up with an empty box picks the newest, again the one before it.
+    // Up with an empty box picks the newest as the reply target at once.
     press(&t, Key::UpArrow);
     assert_eq!(t.by_label("Seçili mesaj").len(), 1);
+    assert_eq!(t.app.get_reply_id(), ids[n - 1].as_str());
     press(&t, Key::UpArrow);
     press(&t, Key::DownArrow);
     press(&t, Key::UpArrow);
+    assert_eq!(t.app.get_reply_id(), ids[n - 2].as_str());
+    // Typing keeps the target; Enter sends the reply.
+    press(&t, "x");
+    assert_eq!(t.app.get_reply_id(), ids[n - 2].as_str());
     press(&t, Key::Return);
-    let want = t.msg(&ids[n - 2]);
-    assert_eq!(t.app.get_reply_id(), want.id);
+    t.refresh();
+    let last = t.app.get_messages().iter().last().unwrap();
+    assert!(last.has_quote);
+    assert_eq!(t.app.get_reply_id(), "");
     assert!(t.by_label("Seçili mesaj").is_empty());
-    assert_eq!(t.app.get_draft(), "");
 
     // Esc lets go; Down past the newest too.
     press_with(&t, Key::Shift, Key::UpArrow);
     assert_eq!(t.by_label("Seçili mesaj").len(), 1);
     press(&t, Key::Escape);
     assert!(t.by_label("Seçili mesaj").is_empty());
+    assert_eq!(t.app.get_reply_id(), "");
     press_with(&t, Key::Control, Key::UpArrow);
     press(&t, Key::DownArrow);
     assert!(t.by_label("Seçili mesaj").is_empty());
+    assert_eq!(t.app.get_reply_id(), "");
 
     // While typing, plain arrows stay in the text; Shift+Up still picks.
-    press(&t, "x");
+    press(&t, "y");
     press(&t, Key::UpArrow);
     assert!(t.by_label("Seçili mesaj").is_empty());
     press_with(&t, Key::Shift, Key::UpArrow);
-    assert_eq!(t.by_label("Seçili mesaj").len(), 1);
-    // Typing lets go of it and goes into the box.
-    press(&t, "y");
-    assert!(t.by_label("Seçili mesaj").is_empty());
-    let d = t.app.get_draft();
-    assert!(d == "xy" || d == "yx", "{d}");
+    assert_eq!(t.app.get_reply_id(), t.app.get_messages().iter().last().unwrap().id);
+    assert_eq!(t.app.get_draft(), "y");
 }
 
 #[test]

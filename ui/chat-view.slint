@@ -917,6 +917,12 @@ export component ChatView inherits VerticalLayout {
     // to with Enter or edit with E. "" when none.
     in-out property <string> picked-id;
     changed chat => { root.picked-id = ""; }
+    // Sent, cancelled or replaced from the menu: no longer picked.
+    changed reply-text => {
+        if root.reply-text == "" {
+            root.picked-id = "";
+        }
+    }
     // The input capsule grows with a multi-line draft.
     property <length> capsule-height: max(60px, input.wanted-height + 36px);
     property <length> capsule-extra: root.capsule-height - 60px;
@@ -981,11 +987,6 @@ export component ChatView inherits VerticalLayout {
     function compose-key(ev: KeyEvent) -> EventResult {
         let mods = ev.modifiers.shift || ev.modifiers.control || ev.modifiers.alt || ev.modifiers.meta;
         if ev.text == Key.Return {
-            if root.picked-id != "" && !mods {
-                root.msg-action("reply", root.picked-id, "");
-                root.picked-id = "";
-                return accept;
-            }
             // Shift+Enter: a new line, left to the box.
             if ev.modifiers.shift {
                 return reject;
@@ -997,15 +998,15 @@ export component ChatView inherits VerticalLayout {
             let up = ev.text == Key.UpArrow;
             // Plain arrows move the caret while there is text.
             if ev.modifiers.shift || ev.modifiers.control || ev.modifiers.meta
-                || root.picked-id != "" || (root.draft == "" && up) {
-                root.picked-id = root.msg-step(root.picked-id, up ? -1 : 1);
+                || (root.draft == "" && (up || root.picked-id != "")) {
+                root.pick(root.msg-step(root.picked-id, up ? -1 : 1));
                 return accept;
             }
             return reject;
         }
         if root.picked-id != "" {
             if ev.text == Key.Escape {
-                root.picked-id = "";
+                root.pick("");
                 return accept;
             }
             if (ev.text == "e" || ev.text == "E") && !mods && root.draft == "" {
@@ -1013,14 +1014,18 @@ export component ChatView inherits VerticalLayout {
                 root.picked-id = "";
                 return accept;
             }
-            // Anything else (typing) lets go of the picked message.
-            if ev.text != Key.Shift && ev.text != Key.Control && ev.text != Key.Alt
-                && ev.text != Key.Meta && ev.text != Key.ShiftR && ev.text != Key.ControlR
-                && ev.text != Key.AltGr {
-                root.picked-id = "";
-            }
         }
         reject
+    }
+
+    // The picked message is the reply target right away; "" drops it.
+    function pick(id: string) {
+        root.picked-id = id;
+        if id == "" {
+            root.cancel-compose();
+        } else {
+            root.msg-action("reply", id, "");
+        }
     }
 
     function submit() {
