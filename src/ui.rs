@@ -238,6 +238,8 @@ struct Models {
     toast_timer: Option<slint::Timer>,
     typing_timer: Option<slint::Timer>,
     glow_timer: Option<slint::Timer>,
+    /// Chats already read up to `MAX_MESSAGES_PER_CHAT` this session.
+    filled: std::collections::HashSet<String>,
     thumbs: HashMap<String, Image>,
     stickers: Rc<VecModel<StickerItem>>,
     sticker_ids: Vec<String>,
@@ -766,6 +768,15 @@ pub fn open_chat(app: &AppWindow, s: &Arc<Shared>, id: &str) {
             app.set_editing_id("".into());
         }
     });
+    // Only the newest messages of each chat are read at start; an opened
+    // chat gets the rest of its page from the database once.
+    if MODELS.with_borrow_mut(|m| m.filled.insert(id.to_string())) {
+        let have = s.data.lock().unwrap().chats.get(id).map_or(0, |c| c.msgs.len());
+        let want = crate::store::MAX_MESSAGES_PER_CHAT.saturating_sub(have);
+        if want > 0 {
+            s.load_older(id, want);
+        }
+    }
     let unread = s.data.lock().unwrap().mark_read(id);
     s.dirty.store(true, Ordering::Relaxed);
     if !unread.is_empty() {

@@ -13,6 +13,10 @@ use serde::{Deserialize, Serialize};
 
 /// Messages kept in memory per chat. Older ones stay only on disk.
 pub const MAX_MESSAGES_PER_CHAT: usize = 400;
+/// Messages per chat read at start. A chat gets up to
+/// `MAX_MESSAGES_PER_CHAT` once it is opened; the rest only need their
+/// newest messages for the list, notifications and the assistant.
+pub const STARTUP_MESSAGES_PER_CHAT: usize = 40;
 
 /// Delivery state of an own message. Values only ever go up.
 pub const ACK_PENDING: u8 = 0;
