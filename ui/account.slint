@@ -11,6 +11,8 @@ export struct BlockedItem {
 
 export global AccountState {
     in property <[BlockedItem]> blocked;
+    // Privacy settings read from WhatsApp: id = what, name = who.
+    in property <[BlockedItem]> privacy;
     callback unblock(string);
     // true: also forget the chats and media kept on this computer.
     callback logout(bool);
@@ -62,6 +64,20 @@ export component AccountSection inherits VerticalLayout {
             label: "Engeli kaldır";
             clicked => { AccountState.unblock(b.id); }
         }
+    }
+
+    if AccountState.privacy.length > 0: Rectangle { height: 1px; background: Theme.line; }
+    if AccountState.privacy.length > 0: Text { text: "Gizlilik"; color: Theme.text; font-size: 18px; font-weight: 700; }
+    if AccountState.privacy.length > 0: Text {
+        text: "Telefondaki ayarların. Değiştirmek için telefonda Ayarlar > Gizlilik.";
+        color: Theme.faint;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+    for p in AccountState.privacy: HorizontalLayout {
+        spacing: 10px;
+        Text { text: p.id; color: Theme.muted; font-size: 13px; horizontal-stretch: 1; }
+        Text { text: p.name; color: Theme.text; font-size: 13px; }
     }
 
     Rectangle { height: 1px; background: Theme.line; }

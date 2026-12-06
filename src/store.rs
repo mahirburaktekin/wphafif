@@ -493,6 +493,9 @@ pub struct Data {
     /// Chats (phone-number JIDs where known) the user blocked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked: Vec<String>,
+    /// Privacy settings as WhatsApp has them: (what, who), in Turkish.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub privacy: Vec<(String, String)>,
     /// Removals and moves not yet written to disk.
     #[serde(skip)]
     pub disk_ops: Vec<DiskOp>,

@@ -745,6 +745,7 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
                 }
                 load_groups(s.clone(), client.clone()).await;
                 crate::account::load_blocklist(&s, &client).await;
+                crate::account::load_privacy(&s, &client).await;
                 sync_contacts(s.clone(), client.clone()).await;
                 sync_stars(s.clone(), client.clone()).await;
                 sync_stickers(s.clone(), client.clone()).await;
