@@ -440,6 +440,57 @@ pub async fn send_contacts(s: Arc<Shared>, client: Arc<Client>, chat: String, pe
     finish(&s, &chat, &local, result, None);
 }
 
+/// Latitude and longitude from what the user typed: "41.03, 29.02", or a
+/// map link (OpenStreetMap "mlat=…&mlon=…" or "#map=z/lat/lon", Google Maps
+/// "@lat,lon" or "q=lat,lon").
+pub fn parse_location(text: &str) -> Option<(f64, f64)> {
+    let t = text.trim();
+    let num = |s: &str| s.trim().parse::<f64>().ok();
+    let valid = |la: f64, lo: f64| ((-90.0..=90.0).contains(&la) && (-180.0..=180.0).contains(&lo)).then_some((la, lo));
+    let param = |key: &str| {
+        t.split(['?', '&', '#']).find_map(|p| p.strip_prefix(key)).map(|v| v.split(['&', '#']).next().unwrap_or(""))
+    };
+    if let (Some(la), Some(lo)) = (param("mlat=").and_then(num), param("mlon=").and_then(num)) {
+        return valid(la, lo);
+    }
+    if let Some(m) = param("map=") {
+        let parts: Vec<&str> = m.split('/').collect();
+        if parts.len() >= 3 {
+            return valid(num(parts[1])?, num(parts[2])?);
+        }
+    }
+    let pair = |s: &str| {
+        let mut it = s.split(',');
+        Some((num(it.next()?)?, num(it.next()?.split(['&', '/', 'z']).next()?)?))
+    };
+    if let Some(i) = t.find('@')
+        && let Some((la, lo)) = pair(&t[i + 1..])
+    {
+        return valid(la, lo);
+    }
+    for key in ["q=", "query=", "ll="] {
+        if let Some((la, lo)) = param(key).and_then(|v| pair(&v.replace("%2C", ","))) {
+            return valid(la, lo);
+        }
+    }
+    let (la, lo) = pair(&t.replace(';', ","))?;
+    valid(la, lo)
+}
+
+pub async fn send_location(s: Arc<Shared>, client: Arc<Client>, chat: String, lat: f64, lon: f64, name: String) {
+    let mut l = wa::message::LocationMessage::default();
+    l.degrees_latitude = Some(lat);
+    l.degrees_longitude = Some(lon);
+    if !name.trim().is_empty() {
+        l.name = Some(name.trim().to_string());
+    }
+    let mut msg = wa::Message::default();
+    msg.location_message = MessageField::some(l);
+    let local = add_pending_card(&s, &chat, &msg);
+    let result = crate::backend::send_to_chat(&s, &client, &chat, msg.clone()).await.map(|r| r.message_id.to_string());
+    finish(&s, &chat, &local, result, None);
+}
+
 /// Downloads a received sticker so it can be shown and sent again.
 pub async fn fetch_sticker(s: Arc<Shared>, client: Arc<Client>, chat: String, id: String) {
     let dir = s.media_dir();
@@ -896,6 +947,18 @@ mod tests {
         let two = contacts_message(&[("1@s.whatsapp.net".into(), "A".into()), ("2@s.whatsapp.net".into(), "B".into())]);
         assert_eq!(crate::backend::describe(&two).unwrap(), "👤 2 kişi");
         assert_eq!(crate::backend::card_of(&two).unwrap().0.more, 1);
+    }
+
+    #[test]
+    fn locations_from_text_and_links() {
+        assert_eq!(parse_location("41.037, 28.985"), Some((41.037, 28.985)));
+        assert_eq!(parse_location(" -33.86;151.2 "), Some((-33.86, 151.2)));
+        assert_eq!(parse_location("https://www.openstreetmap.org/?mlat=40.98&mlon=29.02#map=16/40.98/29.02"), Some((40.98, 29.02)));
+        assert_eq!(parse_location("https://www.openstreetmap.org/#map=15/41.0082/28.9784"), Some((41.0082, 28.9784)));
+        assert_eq!(parse_location("https://www.google.com/maps/@41.0082,28.9784,15z"), Some((41.0082, 28.9784)));
+        assert_eq!(parse_location("https://maps.google.com/?q=41.01,28.97"), Some((41.01, 28.97)));
+        assert_eq!(parse_location("95, 10"), None);
+        assert_eq!(parse_location("Kadıköy"), None);
     }
 
     #[test]

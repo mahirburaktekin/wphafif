@@ -627,6 +627,24 @@ fn install_compose_extras(app: &AppWindow, shared: &Arc<Shared>) {
     });
     let s = shared.clone();
     let weak = app.as_weak();
+    app.on_send_location(move |place, name| {
+        let Some(app) = weak.upgrade() else { return false };
+        let chat = app.get_current_chat_id().to_string();
+        let Some((lat, lon)) = crate::media::parse_location(&place) else {
+            show_toast(&app, "Konum anlaşılamadı: '41.03, 29.02' ya da harita bağlantısı yapıştır");
+            return false;
+        };
+        if !chat.is_empty() {
+            s.send(Cmd::SendLocation { chat, lat, lon, name: name.to_string() });
+            app.invoke_scroll_to_bottom();
+        }
+        true
+    });
+    app.on_open_map(|| {
+        let _ = opener::open_browser("https://www.openstreetmap.org/");
+    });
+    let s = shared.clone();
+    let weak = app.as_weak();
     app.on_send_poll(move |q, a, b, c, d| {
         let Some(app) = weak.upgrade() else { return };
         let chat = app.get_current_chat_id().to_string();

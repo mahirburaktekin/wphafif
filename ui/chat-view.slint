@@ -899,6 +899,10 @@ export component ChatView inherits VerticalLayout {
     callback attach(string);
     callback send-sticker(string);
     callback send-poll(string, string, string, string, string);
+    // Place typed as "lat, lon" or a map link, and an optional name. False
+    // when it could not be read (the dialog stays open).
+    callback send-location(string, string) -> bool;
+    callback open-map();
     callback mic-pressed();
     // Scrolled to the top: older messages are wanted.
     callback load-older();
@@ -907,6 +911,7 @@ export component ChatView inherits VerticalLayout {
     pure callback msg-step(string, int) -> string;
     spacing: Theme.gap;
     property <bool> poll-open;
+    property <bool> location-open;
     property <bool> composing: root.reply-text != "" || root.editing;
     // Message picked with the keyboard (Up / Shift+Up / Ctrl+Up), to reply
     // to with Enter or edit with E. "" when none.
@@ -1428,6 +1433,7 @@ export component ChatView inherits VerticalLayout {
                     AttachRow { label: "Tek seferlik fotoğraf / video"; icon: Icons.photo; tint: #ffb3c7; clicked => { root.attach("view-once"); } }
                     AttachRow { label: "Ses"; icon: Icons.audio; tint: #f0b48c; clicked => { root.attach("audio"); } }
                     AttachRow { label: "Kişi"; icon: Icons.person; tint: #9fd4ff; clicked => { root.attach("contact"); } }
+                    AttachRow { label: "Konum"; icon: Icons.pin; tint: #ff9b9b; clicked => { root.location-open = true; } }
                     AttachRow { label: "Anket"; icon: Icons.poll; tint: #e8d38c; clicked => { root.poll-open = true; } }
                     AttachRow { label: "Yeni çıkartma"; icon: Icons.sticker; tint: #8fd6b4; clicked => { root.attach("sticker-file"); } }
                 }
@@ -1514,6 +1520,62 @@ export component ChatView inherits VerticalLayout {
                 color: Theme.text;
                 font-size: 20px;
                 font-weight: 600;
+            }
+        }
+
+        // Location, opened from the attach menu.
+        if root.location-open: Rectangle {
+            border-radius: Theme.panel-radius;
+            background: #00000066;
+            TouchArea { clicked => { root.location-open = false; } }
+            Glass {
+                width: min(440px, parent.width - 40px);
+                height: loc-box.preferred-height;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                radius: 26px;
+                film: Theme.glass-strong;
+                opaque: true;
+                TouchArea { }
+                loc-box := VerticalLayout {
+                    padding: 20px;
+                    spacing: 8px;
+                    Text { text: "Konum gönder"; color: Theme.text; font-size: 17px; font-weight: 600; }
+                    Text {
+                        text: "Koordinat yaz (41.0370, 28.9850) ya da OpenStreetMap / Google Haritalar bağlantısı yapıştır.";
+                        color: Theme.faint;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                    Rectangle { height: 4px; }
+                    lp := GlassField { placeholder: "Koordinat veya harita bağlantısı"; }
+                    ln := GlassField { placeholder: "Yer adı (isteğe bağlı)"; }
+                    Rectangle { height: 8px; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        MenuRow {
+                            width: 130px;
+                            label: "Haritayı aç";
+                            clicked => { root.open-map(); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        MenuRow {
+                            width: 90px;
+                            label: "Vazgeç";
+                            clicked => { root.location-open = false; }
+                        }
+                        PrimaryButton {
+                            width: 110px;
+                            label: "Gönder";
+                            enabled: lp.text != "";
+                            clicked => {
+                                if (root.send-location(lp.text, ln.text)) {
+                                    root.location-open = false;
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
