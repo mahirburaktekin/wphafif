@@ -1653,3 +1653,22 @@ fn starring_shows_on_the_bubble_and_in_the_starred_list() {
     g.invoke_opened();
     assert_eq!(g.get_items().row_count(), 0);
 }
+
+#[test]
+fn call_screens_follow_call_state() {
+    let t = setup("call-incoming");
+    let g = t.app.global::<crate::CallState>();
+    assert_eq!(g.get_phase(), "incoming");
+    t.click("Kabul et");
+    assert_eq!(g.get_phase(), "active");
+    t.click("Mikrofonu sessize al");
+    assert!(g.get_muted());
+    t.click("Küçült");
+    assert!(g.get_minimized());
+    t.click("Aramayı kapat");
+    assert_eq!(g.get_phase(), "");
+    // Header buttons only on direct chats, and they start a call to it.
+    t.click("Görüntülü ara");
+    assert_eq!(g.get_phase(), "ringing");
+    assert!(g.get_video());
+}

@@ -21,6 +21,8 @@ export global StarState {
     in property <[StarItem]> items;
     // More pages on disk.
     in property <bool> more;
+    // Starred on the phone, but the message is not on this computer.
+    in property <int> missing;
     callback opened();
     callback load-more();
     callback go(string, string);
@@ -116,10 +118,17 @@ export component StarDialog inherits Rectangle {
                         clicked => { StarState.go(s.chat, s.id); }
                         unstar => { StarState.unstar(s.chat, s.id); }
                     }
-                    if StarState.items.length == 0: Text {
+                    if StarState.items.length == 0 && StarState.missing == 0: Text {
                         text: "Yıldızlı mesaj yok. Bir mesajın menüsünden Yıldızla'yı seç.";
                         color: Theme.faint;
                         font-size: 13px;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    if StarState.missing > 0 && !StarState.more: Text {
+                        text: StarState.missing + " yıldızlı mesaj yalnızca telefonda: bu bilgisayara hiç gelmedi.";
+                        color: Theme.faint;
+                        font-size: 12px;
                         horizontal-alignment: center;
                         wrap: word-wrap;
                     }
