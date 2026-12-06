@@ -69,6 +69,28 @@ component DayLabel inherits HorizontalLayout {
     }
 }
 
+// "3 okunmamış mesaj": where the unread messages of a just-opened chat start.
+component UnreadLabel inherits Rectangle {
+    in property <string> text;
+    height: 30px;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    Rectangle {
+        x: 16px;
+        y: 4px;
+        width: parent.width - 32px;
+        height: parent.height - 8px;
+        background: Theme.accent.with-alpha(0.18);
+        border-radius: 11px;
+    }
+    Text {
+        text: root.text;
+        color: Theme.text;
+        font-size: 12px;
+        font-weight: 600;
+    }
+}
+
 // A light band sweeping across while something loads.
 component Shimmer inherits Rectangle {
     clip: true;
@@ -930,13 +952,30 @@ export component ChatView inherits VerticalLayout {
     changed at-bottom => {
         if self.at-bottom {
             self.show-jump = false;
+            self.jump-count = 0;
         }
     }
 
     public function scroll-to-bottom() {
         scroller.content-y = min(0px, scroller.visible-height - scroller.content-height);
         root.show-jump = false;
+        root.jump-count = 0;
         root.follow = true;
+    }
+
+    // Where the unread separator is in the messages, set by the separator.
+    property <length> unread-y;
+    // Unread messages below the view, on the jump button.
+    property <int> jump-count;
+
+    // Opens a chat at its first unread message: the separator near the
+    // top, or the newest messages when they all fit.
+    public function scroll-to-unread(count: int) {
+        let top = root.pinned-text != "" ? 66px : 24px;
+        scroller.content-y = max(min(0px, scroller.visible-height - scroller.content-height), min(0px, top - root.unread-y));
+        root.follow = root.at-bottom;
+        root.show-jump = !root.at-bottom;
+        root.jump-count = root.at-bottom ? 0 : count;
     }
 
     // Stay at the newest message while the content or the window changes
@@ -1210,6 +1249,12 @@ export component ChatView inherits VerticalLayout {
                 for m in root.messages: VerticalLayout {
                     spacing: 6px;
                     if m.day-label != "": DayLabel { text: m.day-label; }
+                    if m.unread-label != "": UnreadLabel {
+                        text: m.unread-label;
+                        property <length> at: parent.y + self.y;
+                        init => { root.unread-y = self.at; }
+                        changed at => { root.unread-y = self.at; }
+                    }
                     row := Rectangle {
                         property <bool> picked: root.picked-id != "" && m.id == root.picked-id;
                         changed picked => {
@@ -1499,6 +1544,7 @@ export component ChatView inherits VerticalLayout {
 
         // Shown when new messages arrive while scrolled up.
         if root.show-jump: JumpButton {
+            count: root.jump-count;
             x: parent.width - self.width - 26px;
             y: parent.height - root.capsule-height - 18px - self.height - 14px - (root.composing ? 56px : 0px);
             clicked => { root.scroll-to-bottom(); }

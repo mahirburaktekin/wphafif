@@ -56,6 +56,9 @@ export struct MsgItem {
     sender: string,
     show-sender: bool,
     day-label: string,
+    // "3 okunmamış mesaj" above the first message that was unread when the
+    // chat was opened.
+    unread-label: string,
     // "pending", "failed", "sent", "delivered" or "read"; own messages only
     status: string,
     deleted: bool,

@@ -105,6 +105,26 @@ fn clicking_group_opens_it_and_clears_unread() {
 }
 
 #[test]
+fn unread_separator_marks_first_unread_until_leaving() {
+    let t = setup("main");
+    let (first, n) = {
+        let data = t.s.data.lock().unwrap();
+        crate::ui::first_unread(&data.chats[GROUP]).expect("demo group has unread messages")
+    };
+    t.click("Halı saha");
+    let labels: Vec<_> = t.app.get_messages().iter().filter(|m| !m.unread_label.is_empty()).collect();
+    assert_eq!(labels.len(), 1);
+    assert_eq!(labels[0].id, first.as_str());
+    assert_eq!(labels[0].unread_label, format!("{n} okunmamış mesaj").as_str());
+    // Still there while the chat stays open, gone after switching away and back.
+    t.refresh();
+    assert!(t.app.get_messages().iter().any(|m| !m.unread_label.is_empty()));
+    t.click("Ayşe");
+    t.click("Halı saha");
+    assert!(t.app.get_messages().iter().all(|m| m.unread_label.is_empty()));
+}
+
+#[test]
 fn filter_chips_narrow_the_list() {
     let t = setup("main");
     t.click("Gruplar");
