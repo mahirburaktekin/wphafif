@@ -67,3 +67,11 @@ slint = { version = "1.19.1", features = ["renderer-skia"] }
 
 [dev-dependencies]
 i-slint-backend-testing = "=1.19.1"
+
+# Faster debug builds: no debug info for dependencies (half the target size,
+# faster clean build). Release builds are unchanged.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
