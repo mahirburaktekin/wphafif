@@ -1032,6 +1032,37 @@ fn block_from_chat_menu_and_unblock_from_settings() {
 }
 
 #[test]
+fn own_accent_colour_from_hex_and_switches_use_it() {
+    let t = setup("main");
+    t.app.set_show_settings(true);
+    // Tall enough that the whole page is on screen.
+    t.app.window().set_size(slint::LogicalSize::new(1200., 2400.));
+    let g = t.app.global::<crate::Settings>();
+    // Not a colour: nothing changes.
+    g.invoke_hex_entered("#12zz45".into());
+    let before = g.get_accent();
+    assert_eq!(g.get_accent_hex(), crate::settings::hex(before).as_str());
+    // A light yellow: taken, written out, and marked light for dark text.
+    g.invoke_hex_entered("FFE066".into());
+    assert_eq!(g.get_accent(), slint::Color::from_rgb_u8(0xff, 0xe0, 0x66));
+    assert_eq!(g.get_accent_hex(), "#ffe066");
+    assert!(g.get_accent_light());
+    // The page's switches are ours and still toggle by their name.
+    let role = |label: &str, role| {
+        t.by_label(label).into_iter().find(|e| e.accessible_role() == Some(role)).expect(label)
+    };
+    use i_slint_backend_testing::AccessibleRole;
+    let was = g.get_notifications();
+    let sw = role("Yeni mesajlarda bildirim göster", AccessibleRole::Switch);
+    sw.invoke_accessible_default_action();
+    assert_eq!(g.get_notifications(), !was);
+    assert_eq!(sw.accessible_checked(), Some(!was));
+    // Sliders take a value through accessibility too.
+    role("Bulanıklık", AccessibleRole::Slider).set_accessible_value("0.2");
+    assert!((g.get_blur() - 0.2).abs() < 1e-4);
+}
+
+#[test]
 fn logout_with_wipe_returns_to_login_without_chats() {
     let t = setup("main");
     t.app.set_show_settings(true);

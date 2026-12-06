@@ -393,7 +393,7 @@ export component StatusPage inherits Glass {
                             accessible-role: button;
                             accessible-label: "Yeni durum";
                             accessible-action-default => { StatusState.start-compose(); }
-                            Text { text: "+"; color: white; font-size: 18px; font-weight: 600; }
+                            Text { text: "+"; color: Theme.on-accent; font-size: 18px; font-weight: 600; }
                             add-ta := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => { StatusState.start-compose(); }

@@ -190,7 +190,7 @@ export component SendButton inherits Rectangle {
         viewbox-width: 16;
         viewbox-height: 16;
         commands: root.editing ? "M 2 8.5 L 6 12.5 L 14 3.5" : "M 8 14 L 8 2 M 3 7 L 8 2 L 13 7";
-        stroke: root.enabled ? white : Theme.faint;
+        stroke: root.enabled ? Theme.on-accent : Theme.faint;
         stroke-width: 2px;
     }
     ta := TouchArea {

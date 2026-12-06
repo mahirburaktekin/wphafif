@@ -1,8 +1,9 @@
 // Settings page: appearance of the glass and notifications.
 
-import { ScrollView, Slider, Switch } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Theme, Settings } from "theme.slint";
-import { Glass } from "widgets.slint";
+import { Glass, GlassField } from "widgets.slint";
+import { GlassSlider, GlassSwitch, ColorPicker } from "inputs.slint";
 import { AccountSection } from "account.slint";
 import { MaintSection } from "maintenance.slint";
 
@@ -16,7 +17,8 @@ component SliderRow inherits VerticalLayout {
         Text { text: root.label; color: Theme.text; font-size: 14px; horizontal-stretch: 1; }
         Text { text: round(root.value / root.maximum * 100) + "%"; color: Theme.muted; font-size: 13px; }
     }
-    Slider {
+    GlassSlider {
+        accessible-label: root.label;
         minimum: 0;
         maximum: root.maximum;
         value <=> root.value;
@@ -59,7 +61,7 @@ component SwitchRow inherits VerticalLayout {
             vertical-alignment: center;
             horizontal-stretch: 1;
         }
-        Switch {
+        GlassSwitch {
             checked <=> root.checked;
             toggled => { Settings.changed(); }
             accessible-label: root.label;
@@ -111,7 +113,8 @@ export component SettingsPage inherits Glass {
                             vertical-alignment: center;
                             horizontal-stretch: 1;
                         }
-                        Switch {
+                        GlassSwitch {
+                            accessible-label: "Arka plan resmi";
                             checked <=> Settings.show-background;
                             toggled => { Settings.changed(); }
                         }
@@ -146,6 +149,32 @@ export component SettingsPage inherits Glass {
                             Swatch { swatch: #4fd19b; }
                             Swatch { swatch: #5ccfe6; }
                         }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+                            Rectangle {
+                                width: 40px;
+                                height: 40px;
+                                border-radius: 20px;
+                                background: Settings.accent;
+                                border-width: 1px;
+                                border-color: #ffffff40;
+                            }
+                            GlassField {
+                                width: 150px;
+                                placeholder: "Renk kodu (#6e9bff)";
+                                text: Settings.accent-hex;
+                                edited(t) => { Settings.hex-entered(t); }
+                                accepted(t) => { Settings.hex-entered(t); }
+                            }
+                            Text {
+                                text: "Kendi rengini yaz ya da aşağıdan seç.";
+                                color: Theme.faint;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
+                        }
+                        ColorPicker { }
                     }
 
                     Rectangle { height: 1px; background: Theme.line; }
@@ -158,7 +187,8 @@ export component SettingsPage inherits Glass {
                             vertical-alignment: center;
                             horizontal-stretch: 1;
                         }
-                        Switch {
+                        GlassSwitch {
+                            accessible-label: "Yeni mesajlarda bildirim göster";
                             checked <=> Settings.notifications;
                             toggled => { Settings.changed(); }
                         }
@@ -171,7 +201,8 @@ export component SettingsPage inherits Glass {
                             vertical-alignment: center;
                             horizontal-stretch: 1;
                         }
-                        Switch {
+                        GlassSwitch {
+                            accessible-label: "Mesajın içeriğini göster";
                             enabled: Settings.notifications;
                             checked <=> Settings.notify-preview;
                             toggled => { Settings.changed(); }
@@ -187,7 +218,8 @@ export component SettingsPage inherits Glass {
                             vertical-alignment: center;
                             horizontal-stretch: 1;
                         }
-                        Switch {
+                        GlassSwitch {
+                            accessible-label: "Hareketli çıkartmaları oynat";
                             checked <=> Settings.animate-stickers;
                             toggled => { Settings.changed(); }
                         }

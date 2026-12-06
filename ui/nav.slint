@@ -39,7 +39,7 @@ component RailButton inherits Rectangle {
         background: Theme.accent;
         n := Text {
             text: root.count > 99 ? "99+" : root.count;
-            color: white;
+            color: Theme.on-accent;
             font-size: 9px;
             font-weight: 700;
         }
