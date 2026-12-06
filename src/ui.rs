@@ -1570,7 +1570,9 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
             m.to_id = None;
         }
         // Own new message: back to the newest.
-        if m.shown.0 == key.0 && m.shown != key && chat.msgs.last().is_some_and(|x| x.from_me) {
+        // (Older messages read from the database change the count, not the
+        // newest message: that must not move the view.)
+        if m.shown.0 == key.0 && m.shown.2 != key.2 && chat.msgs.last().is_some_and(|x| x.from_me) {
             m.to_id = None;
         }
         let end = m
@@ -1640,13 +1642,16 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
             return false;
         }
         let switched = m.shown.0 != key.0;
-        let grew = !switched && key.1 >= m.shown.1;
-        let own_last = chat.msgs.last().is_some_and(|x| x.from_me);
+        // Only a new newest message counts: a page of older ones read from
+        // the database while scrolling up must leave the view where it is.
+        let newest = !switched && key.2 != m.shown.2;
+        let grew = newest && key.1 >= m.shown.1;
+        let own_last = newest && chat.msgs.last().is_some_and(|x| x.from_me);
         m.shown = key;
         if switched {
             to_unread = mark.as_ref().map(|(_, _, n)| *n as i32);
         }
-        if switched || own_last || (was_at_bottom && m.to_id.is_none()) {
+        if switched || own_last || (newest && was_at_bottom && m.to_id.is_none()) {
             true
         } else {
             // Something arrived while the user reads older messages: leave
