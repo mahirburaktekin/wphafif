@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use whatsapp_rust::prelude::*;
 
 use crate::store::Data;
@@ -183,6 +183,10 @@ pub fn on_draft(app: &AppWindow, s: &Shared) {
         }
         _ => Vec::new(),
     };
+    // Most key presses have no "@": leave the empty list and closed popup alone.
+    if found.is_empty() && !g.get_open() && PICKS.with_borrow(|p| p.model.row_count() == 0) {
+        return;
+    }
     PICKS.with_borrow(|p| {
         p.model.set_vec(
             found.iter().map(|(jid, name)| MentionItem { jid: jid.into(), name: name.into() }).collect::<Vec<_>>(),

@@ -133,6 +133,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     app.run()?;
+    ui::flush_draft(&app, &shared);
 
     // Close the WhatsApp session cleanly so the next start is fast.
     let _ = tx.send(backend::Cmd::Quit);
