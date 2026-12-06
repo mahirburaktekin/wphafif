@@ -794,6 +794,19 @@ fn install_compose_extras(app: &AppWindow, shared: &Arc<Shared>) {
     });
     let s = shared.clone();
     let weak = app.as_weak();
+    app.on_paste_image(move || {
+        let Some(app) = weak.upgrade() else { return false };
+        let chat = app.get_current_chat_id().to_string();
+        if chat.is_empty() {
+            return false;
+        }
+        let Some(path) = clipboard_image() else { return false };
+        s.send(Cmd::SendFile { chat, path, kind: "media".into() });
+        app.invoke_scroll_to_bottom();
+        true
+    });
+    let s = shared.clone();
+    let weak = app.as_weak();
     app.on_send_sticker(move |id| {
         let Some(app) = weak.upgrade() else { return };
         let chat = app.get_current_chat_id().to_string();
@@ -832,6 +845,35 @@ fn install_compose_extras(app: &AppWindow, shared: &Arc<Shared>) {
         }
         s.send(Cmd::Poll { chat, question: q.trim().to_string(), options });
     });
+}
+
+/// A picture on the clipboard (screenshot tool, "Copy image"), saved as a
+/// JPEG in the temp folder; None when the clipboard holds no picture.
+fn clipboard_image() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    let img = arboard::Clipboard::new().ok()?.get_image().ok()?;
+    let path = std::env::temp_dir().join(format!("hafif-pano-{}.jpg", chrono::Utc::now().timestamp_millis()));
+    save_clipboard_jpeg(img.width, img.height, &img.bytes, &path)?;
+    Some(path)
+}
+
+/// Writes RGBA pixels as a JPEG (alpha dropped onto white).
+pub(crate) fn save_clipboard_jpeg(width: usize, height: usize, rgba: &[u8], path: &std::path::Path) -> Option<()> {
+    if width == 0 || height == 0 || rgba.len() < width * height * 4 {
+        return None;
+    }
+    let rgb: Vec<u8> = rgba[..width * height * 4]
+        .chunks_exact(4)
+        .flat_map(|p| {
+            let a = p[3] as u32;
+            [0, 1, 2].map(|i| ((p[i] as u32 * a + 255 * (255 - a)) / 255) as u8)
+        })
+        .collect();
+    let img = image::RgbImage::from_raw(width as u32, height as u32, rgb)?;
+    let mut out = std::io::BufWriter::new(std::fs::File::create(path).ok()?);
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90).encode_image(&img).ok()
 }
 
 /// Opens the system file dialog for the attach menu entry. HAFIF_PICK

@@ -1546,3 +1546,34 @@ fn msg_step_walks_messages() {
     assert_eq!(ui::msg_step(&msgs, &ids[n - 1], -1), ids[n - 2]);
     assert_eq!(ui::msg_step(&msgs, &ids[0], -1), ids[0]);
 }
+
+#[test]
+fn ctrl_v_asks_for_a_clipboard_picture() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let t = setup("main");
+    let asked = Rc::new(Cell::new(0));
+    let a = asked.clone();
+    t.app.on_paste_image(move || {
+        a.set(a.get() + 1);
+        false
+    });
+    t.app.invoke_focus_input();
+    t.keys(&[slint::platform::Key::Control], "v");
+    assert_eq!(asked.get(), 1);
+    // No picture: the box keeps the key, nothing was typed or sent.
+    assert_eq!(t.app.get_draft(), "");
+}
+
+#[test]
+fn clipboard_picture_becomes_a_jpeg() {
+    let dir = std::env::temp_dir().join(format!("hafif-pano-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("p.jpg");
+    let rgba = [255u8, 0, 0, 255].repeat(4 * 3);
+    assert!(crate::ui::save_clipboard_jpeg(4, 3, &rgba, &path).is_some());
+    let img = image::open(&path).unwrap();
+    assert_eq!((img.width(), img.height()), (4, 3));
+    assert!(crate::ui::save_clipboard_jpeg(4, 3, &rgba[..8], &path).is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
