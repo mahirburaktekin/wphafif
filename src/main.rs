@@ -4,7 +4,11 @@
 mod account;
 mod ai;
 mod background;
+mod call;
+mod call_audio;
 mod backend;
+#[allow(dead_code)] // wired into calls once the call backend lands
+mod call_video;
 mod db;
 mod demo;
 mod export;
@@ -20,6 +24,7 @@ mod receipts;
 mod schedule;
 mod select;
 mod settings;
+mod star;
 mod stealth;
 mod status;
 mod sticker_anim;
@@ -29,6 +34,7 @@ mod voice;
 mod audio_io;
 mod transcribe;
 mod translate;
+mod video;
 mod viewer;
 mod voice_ui;
 mod window;
@@ -87,16 +93,6 @@ fn main() -> Result<(), slint::PlatformError> {
         );
     }
     ui::refresh(&app, &shared);
-    {
-        // Runs once the event loop has put the window on screen.
-        let weak = app.as_weak();
-        slint::Timer::single_shot(Duration::ZERO, move || {
-            if let Some(app) = weak.upgrade() {
-                window::corners::install(&app);
-            }
-        });
-    }
-
     // HAFIF_DEMO=login|main shows the UI with sample data and no network,
     // for working on the design.
     if let Ok(mode) = std::env::var("HAFIF_DEMO") {

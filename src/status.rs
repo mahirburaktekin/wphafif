@@ -490,13 +490,16 @@ pub async fn fetch(s: Arc<Shared>, client: Arc<Client>, id: String, open: bool) 
             }
         }
     }
-    if open {
-        let _ = opener::open(&path);
-    }
     let s2 = s.clone();
     s.ui_do(move |app| {
         refresh(&app, &s2);
         show_current(&app, &s2);
+        // Plays in the viewer if it is still open (src/video.rs).
+        if open && story.kind == "video" && app.global::<StatusState>().get_viewing() {
+            crate::video::play(&app, &path);
+        } else if open {
+            let _ = opener::open(&path);
+        }
     });
 }
 

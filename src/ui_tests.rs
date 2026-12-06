@@ -1739,3 +1739,56 @@ fn aurora_opens_and_closes_with_an_animation() {
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
     assert!(t.by_label("Kayıt süresi").is_empty());
 }
+
+#[test]
+fn starring_shows_on_the_bubble_and_in_the_starred_list() {
+    let t = setup("main");
+    let id = t.app.get_messages().iter().find(|m| m.text == "Yolda").unwrap().id.to_string();
+    ui::msg_action(&t.app, &t.s, "star", &id, "");
+    t.refresh();
+    assert!(t.msg(&id).starred);
+
+    // The list from the rail, read from disk.
+    t.click("Halı saha");
+    t.click("Yıldızlı mesajlar");
+    let g = t.app.global::<crate::StarState>();
+    assert!(g.get_open());
+    let items: Vec<_> = g.get_items().iter().collect();
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0].text, "Yolda");
+    assert_eq!(items[0].title, "Sen · Ayşe");
+
+    // Opening it goes to the chat and highlights the message.
+    g.invoke_go(items[0].chat.clone(), items[0].id.clone());
+    assert!(!g.get_open());
+    assert_eq!(t.app.get_current_chat_id(), DM);
+
+    // Unstarring from the list removes it everywhere.
+    t.click("Yıldızlı mesajlar");
+    g.invoke_unstar(items[0].chat.clone(), items[0].id.clone());
+    assert_eq!(g.get_items().row_count(), 0);
+    t.refresh();
+    assert!(!t.msg(&id).starred);
+    g.invoke_close();
+    g.invoke_opened();
+    assert_eq!(g.get_items().row_count(), 0);
+}
+
+#[test]
+fn call_screens_follow_call_state() {
+    let t = setup("call-incoming");
+    let g = t.app.global::<crate::CallState>();
+    assert_eq!(g.get_phase(), "incoming");
+    t.click("Kabul et");
+    assert_eq!(g.get_phase(), "active");
+    t.click("Mikrofonu sessize al");
+    assert!(g.get_muted());
+    t.click("Küçült");
+    assert!(g.get_minimized());
+    t.click("Aramayı kapat");
+    assert_eq!(g.get_phase(), "");
+    // Header buttons only on direct chats, and they start a call to it.
+    t.click("Görüntülü ara");
+    assert_eq!(g.get_phase(), "ringing");
+    assert!(g.get_video());
+}

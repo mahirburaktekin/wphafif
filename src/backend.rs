@@ -24,6 +24,8 @@ pub enum Cmd {
     DeleteForMe { chat: String, id: String },
     React { chat: String, id: String, emoji: String },
     PinMsg { chat: String, id: String, pin: bool },
+    /// Star sync; `sender` is the author's JID in groups ("" for own).
+    Star { chat: String, id: String, from_me: bool, sender: String, on: bool },
     PinChat { chat: String, pin: bool },
     /// Mute until a unix time in seconds; 0 unmutes, `i64::MAX` is "always".
     Mute { chat: String, until: i64 },
@@ -34,6 +36,8 @@ pub enum Cmd {
     Read { chat: String, items: Vec<(String, String)> },
     Typing { chat: String },
     Opened { chat: String },
+    /// Ask the phone for messages before the oldest one we have.
+    FetchHistory { chat: String, id: String, from_me: bool, ts: i64 },
     OpenMedia { chat: String, id: String },
     /// `kind`: "document", "media", "audio" or "sticker-file".
     SendFile { chat: String, path: PathBuf, kind: String },
@@ -74,6 +78,8 @@ pub enum Cmd {
     /// viewer afterwards.
     FetchStatus { id: String, open: bool },
     StatusReply { id: String, text: String },
+    /// Something that happens to a call (see `call::step`).
+    Call(crate::call::Ev),
     Quit,
 }
 
@@ -206,6 +212,7 @@ pub fn apply_local(s: &Arc<Shared>, cmd: &Cmd) {
         Cmd::DeleteForMe { chat, id } => data.delete_for_me(chat, id),
         Cmd::React { chat, id, emoji } => data.react(chat, id, "", emoji),
         Cmd::PinMsg { chat, id, pin } => data.pin_msg(chat, id, *pin),
+        Cmd::Star { chat, id, on, .. } => data.star_msg(chat, id, *on),
         Cmd::PinChat { chat, pin } => {
             data.chat_mut(chat).pinned = *pin;
             true
@@ -370,6 +377,15 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
                 };
                 r.map(|_| ()).map_err(|e| e.to_string())
             }
+            Cmd::Star { chat, id, from_me, sender, on } => {
+                let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
+                let sender: Option<Jid> = if from_me || sender.is_empty() { None } else { sender.parse().ok() };
+                let mid = msg_id(&id).ok_or("id")?;
+                let target = MessageRef::new(&jid, mid, sender.as_ref(), from_me).map_err(|e| e.to_string())?;
+                let actions = client.chat_actions();
+                let r = if on { actions.star_message(&target).await } else { actions.unstar_message(&target).await };
+                r.map_err(|e| e.to_string())
+            }
             Cmd::PinChat { chat, pin } => {
                 let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
                 let r = if pin { client.chat_actions().pin_chat(&jid).await } else { client.chat_actions().unpin_chat(&jid).await };
@@ -422,6 +438,15 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
             Cmd::Typing { chat } => {
                 let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
                 client.chatstate().send_composing(&jid).await.map_err(|e| e.to_string())
+            }
+            Cmd::FetchHistory { chat, id, from_me, ts } => {
+                let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
+                log::info!("Telefondan eski geçmiş istendi: sohbet={chat} en_eski={id} adet={HISTORY_PAGE}");
+                client
+                    .fetch_message_history(&jid, &id, from_me, ts * 1000, HISTORY_PAGE)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| format!("eski geçmiş isteği: {e}"))
             }
             Cmd::Opened { chat } => {
                 let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
@@ -548,6 +573,10 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
             }
             Cmd::StatusReply { id, text } => {
                 crate::status::reply(s.clone(), Some(client), id, text).await;
+                Ok(())
+            }
+            Cmd::Call(ev) => {
+                crate::call::handle(s.clone(), client, ev).await;
                 Ok(())
             }
             Cmd::PairPhone(_) | Cmd::Quit => Ok(()),
@@ -716,6 +745,7 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
                 load_groups(s.clone(), client.clone()).await;
                 crate::account::load_blocklist(&s, &client).await;
                 sync_contacts(s.clone(), client.clone()).await;
+                sync_stars(s.clone(), client.clone()).await;
                 sync_stickers(s.clone(), client.clone()).await;
                 load_avatars(s, client).await;
             });
@@ -784,12 +814,20 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
             drop(data);
             s.changed();
         }
+        // A snapshot replay (star sync) repeats old deletes: never act on them.
+        Event::DeleteChatUpdate(d) if d.from_full_sync => {}
+        Event::DeleteMessageForMeUpdate(d) if d.from_full_sync => {}
         Event::DeleteChatUpdate(d) => {
             let mut data = s.data.lock().unwrap();
             let id = data.chat_id(&d.jid.to_non_ad_string());
             data.delete_chat(&id);
             drop(data);
             s.changed();
+        }
+        Event::StarUpdate(u) => {
+            let chat = s.data.lock().unwrap().chat_id(&u.chat_jid.to_non_ad_string());
+            let on = u.action.starred.unwrap_or(false);
+            crate::star::from_phone(s, &chat, &u.message_id, on, u.timestamp.as_secs());
         }
         Event::DeleteMessageForMeUpdate(d) => {
             let mut data = s.data.lock().unwrap();
@@ -870,6 +908,9 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
             s.set_connection_status(&format!("WhatsApp hesabı geçici olarak kısıtladı ({:?})", b.code));
         }
         Event::Messages(batch) => on_messages(s, batch, client),
+        Event::IncomingCall(c) => crate::call::on_incoming(s, client, c),
+        Event::MissedCall(m) => crate::call::on_missed(s, client, &m.call_id),
+        Event::CallEndedElsewhere(e) => crate::call::on_elsewhere(s, client, &e.call_id),
         Event::FavoriteStickerUpdate(u) => {
             let (s, client) = (s.clone(), client.clone());
             let (hash, action) = (u.filehash.clone(), (*u.action).clone());
@@ -1718,7 +1759,44 @@ pub fn history_ack(status: Option<i32>) -> u8 {
     }
 }
 
+/// Archive, pin, mute and the "unread" mark as the phone had them when
+/// it sent this part of the history. Later app-state changes win, since
+/// they arrive afterwards.
+pub(crate) fn apply_conversation_state(chat: &mut crate::store::Chat, conv: &wa::Conversation) {
+    if let Some(a) = conv.archived {
+        chat.archived = a;
+    }
+    if let Some(p) = conv.pinned {
+        chat.pinned = p > 0;
+    }
+    if let Some(end) = conv.mute_end_time {
+        let end = end as i64;
+        let now = chrono::Utc::now().timestamp();
+        // Sent in milliseconds; seconds are accepted too.
+        let secs = if end > 100_000_000_000 { end / 1000 } else { end };
+        chat.muted_until = match end {
+            0 => 0,
+            e if e < 0 => i64::MAX,
+            _ if secs > now => secs,
+            _ => 0,
+        };
+    }
+    if conv.marked_as_unread == Some(true) {
+        chat.unread = chat.unread.max(1);
+    }
+}
+
+/// Messages asked from the phone at a time when scrolling past the start.
+const HISTORY_PAGE: i32 = 50;
+
 fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync, own: Option<String>) {
+    log::info!(
+        "Geçmiş senkronu: tür={:?} parça={:?} sohbet={} mesaj={}",
+        hs.sync_type,
+        hs.chunk_order,
+        hs.conversations.len(),
+        hs.conversations.iter().map(|c| c.messages.len()).sum::<usize>()
+    );
     crate::status::from_history(s, hs);
     {
         let mut data = s.data.lock().unwrap();
@@ -1822,6 +1900,21 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync, own: Option<String>) {
                             }
                             Box::new(p)
                         });
+                        let reactions: Vec<(String, String)> = wmi
+                            .reactions
+                            .iter()
+                            .filter_map(|r| {
+                                let key = r.key.as_option()?;
+                                let who = if key.from_me.unwrap_or(false) {
+                                    String::new()
+                                } else {
+                                    let v = key.participant.clone().or_else(|| key.remote_jid.clone())?;
+                                    data.resolve(&v).to_string()
+                                };
+                                Some((who, r.text.clone().unwrap_or_default()))
+                            })
+                            .collect();
+                        let target = msg_id.clone();
                         data.add_msg(
                             &id,
                             Msg {
@@ -1844,6 +1937,9 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync, own: Option<String>) {
                                 ..if media == "view-once" { Msg::default() } else { media_fields(msg) }
                             },
                         );
+                        for (who, emoji) in reactions {
+                            data.react(&id, &target, &who, &emoji);
+                        }
                     }
                     Inbound::Reaction { target, emoji } => {
                         data.react(&id, &target, &by, &emoji);
@@ -1869,6 +1965,7 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync, own: Option<String>) {
             if let Some(e) = conv.ephemeral_expiration {
                 chat.ephemeral = e;
             }
+            apply_conversation_state(chat, conv);
             if chat.last_ts == 0 {
                 chat.last_ts = conv
                     .conversation_timestamp
@@ -1878,11 +1975,39 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync, own: Option<String>) {
         }
     }
     s.merge_lid_chats();
+    s.history_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     s.changed();
 }
 
 /// WhatsApp sends the address book only once, right after linking. Ask for it
 /// again once, so devices linked before this existed get names too.
+/// Stars set on the phone before this computer knew about them: the star
+/// collection is replayed once from the server's snapshot, which sends a
+/// StarUpdate for every star still set. Deletes in that replay are ignored
+/// (see `handle_event`).
+async fn sync_stars(s: Arc<Shared>, client: Arc<Client>) {
+    if s.data.lock().unwrap().stars_synced {
+        return;
+    }
+    log::info!("Yıldız senkronu: telefondaki yıldızlar isteniyor");
+    match client.resync_app_state_collection(WAPatchName::RegularHigh).await {
+        Ok(_) => {
+            s.data.lock().unwrap().stars_synced = true;
+            s.changed();
+            // Events may still be in flight; count a moment later.
+            let s = s.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                let counts = s.db.lock().unwrap().as_ref().and_then(|db| db.star_counts().ok());
+                if let Some((all, missing)) = counts {
+                    log::info!("Yıldız senkronu bitti: {all} yıldızlı mesaj, {missing} tanesi bu bilgisayarda yok");
+                }
+            });
+        }
+        Err(e) => log::warn!("Yıldız senkronu başarısız: {e}"),
+    }
+}
+
 async fn sync_contacts(s: Arc<Shared>, client: Arc<Client>) {
     if s.data.lock().unwrap().contacts_synced {
         return;
@@ -2102,6 +2227,25 @@ pub fn qr_buffer(code: &str) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_brings_chat_state() {
+        let mut chat = crate::store::Chat::default();
+        let mut conv = wa::Conversation::default();
+        conv.archived = Some(true);
+        conv.pinned = Some(1_700_000_000);
+        conv.mute_end_time = Some(((chrono::Utc::now().timestamp() + 3600) * 1000) as u64);
+        conv.marked_as_unread = Some(true);
+        apply_conversation_state(&mut chat, &conv);
+        assert!(chat.archived && chat.pinned && chat.unread == 1);
+        assert!(chat.muted_until > chrono::Utc::now().timestamp());
+        // An expired mute and missing fields change nothing else.
+        let mut conv = wa::Conversation::default();
+        conv.mute_end_time = Some(1000);
+        apply_conversation_state(&mut chat, &conv);
+        assert_eq!(chat.muted_until, 0);
+        assert!(chat.archived && chat.pinned);
+    }
 
     fn text(t: &str) -> wa::Message {
         wa::Message::text(t)

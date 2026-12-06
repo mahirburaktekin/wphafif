@@ -1,0 +1,119 @@
+// In-app video player (src/video.rs fills VideoState). One frame image,
+// a play/pause button, a seek bar and the time. Opaque colours, no blur.
+
+import { Theme } from "theme.slint";
+
+export global VideoState {
+    in property <bool> active;
+    in property <image> frame;
+    // Width divided by height of the frame.
+    in property <float> ratio: 1;
+    in property <bool> playing;
+    in property <bool> ended;
+    // 0–1.
+    in property <float> progress;
+    // "0:12 / 1:03"
+    in property <string> time;
+    callback toggle();
+    // 0–1.
+    callback seek(float);
+    callback close();
+}
+
+export component VideoPane inherits Rectangle {
+    background: #000000;
+    property <length> bar-h: 44px;
+
+    Image {
+        width: parent.width;
+        height: parent.height - root.bar-h;
+        y: 0;
+        source: VideoState.frame;
+        image-fit: contain;
+        accessible-role: image;
+        accessible-label: "Video";
+    }
+    TouchArea {
+        height: parent.height - root.bar-h;
+        y: 0;
+        clicked => { VideoState.toggle(); }
+    }
+    if !VideoState.playing: Rectangle {
+        y: (parent.height - root.bar-h - self.height) / 2;
+        width: 64px;
+        height: 64px;
+        border-radius: 32px;
+        background: #000000a0;
+        Text { text: "▶"; color: white; font-size: 26px; }
+    }
+
+    // Controls.
+    Rectangle {
+        y: parent.height - root.bar-h;
+        height: root.bar-h;
+        background: #14161a;
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 12px;
+            spacing: 10px;
+            Rectangle {
+                width: 32px;
+                accessible-role: button;
+                accessible-label: VideoState.playing ? "Duraklat" : "Oynat";
+                accessible-action-default => { VideoState.toggle(); }
+                background: pp.has-hover ? #2c3036 : transparent;
+                border-radius: 6px;
+                Text {
+                    text: VideoState.playing ? "❚❚" : "▶";
+                    color: Theme.text;
+                    font-size: 14px;
+                }
+                pp := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { VideoState.toggle(); }
+                }
+            }
+            track := Rectangle {
+                horizontal-stretch: 1;
+                accessible-role: slider;
+                accessible-label: "Video konumu";
+                accessible-value: round(VideoState.progress * 100) + "%";
+                Rectangle {
+                    height: 4px;
+                    border-radius: 2px;
+                    background: #3a3e45;
+                }
+                Rectangle {
+                    x: 0;
+                    height: 4px;
+                    width: parent.width * VideoState.progress;
+                    border-radius: 2px;
+                    background: Theme.accent;
+                }
+                Rectangle {
+                    x: parent.width * VideoState.progress - 6px;
+                    width: 12px;
+                    height: 12px;
+                    border-radius: 6px;
+                    background: seek-ta.has-hover || seek-ta.pressed ? white : #d0d3d8;
+                }
+                seek-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    pointer-event(e) => {
+                        // On press and on release, not while dragging: each
+                        // seek restarts decoding from a key frame.
+                        if (e.kind == PointerEventKind.down || e.kind == PointerEventKind.up) && e.button == PointerEventButton.left {
+                            VideoState.seek(max(0, min(1, self.mouse-x / self.width)));
+                        }
+                    }
+                }
+            }
+            Text {
+                text: VideoState.time;
+                color: Theme.muted;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

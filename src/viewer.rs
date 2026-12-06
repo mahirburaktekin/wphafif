@@ -2,8 +2,8 @@
 //!
 //! Memory: only the open item is decoded large (at most `FULL_SIDE`), the
 //! strip shows at most `STRIP` small thumbnails around it, and closing drops
-//! every picture. Videos show their cover; "play" opens the file in the
-//! system player, as Hafif has no video decoder of its own.
+//! every picture. Videos show their cover; "play" downloads the file if
+//! needed and plays it in place (src/video.rs).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -34,6 +34,8 @@ struct View {
     full: bool,
     /// Save the open item once its download finishes.
     pending_save: Option<String>,
+    /// Play the open video once its download finishes.
+    pending_play: Option<String>,
     thumbs: HashMap<String, Image>,
 }
 
@@ -64,6 +66,7 @@ pub fn open(app: &AppWindow, s: &Arc<Shared>, chat: &str, id: &str) {
 }
 
 pub fn close(app: &AppWindow) {
+    crate::video::stop(app);
     VIEW.with_borrow_mut(|v| *v = None);
     let g = app.global::<ViewerState>();
     g.set_open(false);
@@ -74,6 +77,7 @@ pub fn close(app: &AppWindow) {
 
 /// Fills ViewerState for the open item.
 fn show(app: &AppWindow, s: &Arc<Shared>) {
+    crate::video::stop(app);
     let dir = s.media_dir();
     let Some((chat, ids, idx)) = VIEW.with_borrow(|v| v.as_ref().map(|v| (v.chat.clone(), v.ids.clone(), v.idx))) else {
         return;
@@ -159,6 +163,7 @@ fn show(app: &AppWindow, s: &Arc<Shared>) {
     g.set_video(m.media == "video");
     g.set_loading(m.loading);
     g.set_pinned(m.pinned);
+    g.set_starred(m.starred);
     g.set_current((idx - from) as i32);
     g.set_thumbs(ModelRc::from(Rc::new(VecModel::from(thumbs))));
     g.set_can_prev(idx > 0);
@@ -168,9 +173,9 @@ fn show(app: &AppWindow, s: &Arc<Shared>) {
 
 /// After a data change: swap in the downloaded file, finish a pending save.
 pub fn sync(app: &AppWindow, s: &Arc<Shared>) {
-    let Some((chat, id, full, pending)) =
-        VIEW.with_borrow(|v| v.as_ref().map(|v| (v.chat.clone(), v.ids[v.idx].clone(), v.full, v.pending_save.clone())))
-    else {
+    let Some((chat, id, full, pending, play)) = VIEW.with_borrow(|v| {
+        v.as_ref().map(|v| (v.chat.clone(), v.ids[v.idx].clone(), v.full, v.pending_save.clone(), v.pending_play.clone()))
+    }) else {
         return;
     };
     let dir = s.media_dir();
@@ -187,6 +192,16 @@ pub fn sync(app: &AppWindow, s: &Arc<Shared>) {
             }
         });
         save(s, &m);
+    }
+    if play.as_deref() == Some(id.as_str())
+        && let Some(path) = crate::media::downloaded(&dir, &m)
+    {
+        VIEW.with_borrow_mut(|v| {
+            if let Some(v) = v {
+                v.pending_play = None;
+            }
+        });
+        crate::video::play(app, &path);
     }
     if !full && on_disk && m.media == "image" {
         show(app, s);
@@ -256,9 +271,22 @@ fn action(app: &AppWindow, s: &Arc<Shared>, what: &str) {
             crate::ui::msg_action(app, s, if m.pinned { "unpin" } else { "pin" }, &id, "");
             app.global::<ViewerState>().set_pinned(!m.pinned);
         }
+        "star" => {
+            crate::star::set(s, &chat, &m, !m.starred);
+            app.global::<ViewerState>().set_starred(!m.starred);
+        }
         "play" => {
-            crate::ui::show_toast(app, "Açılıyor…");
-            s.send(Cmd::OpenMedia { chat, id });
+            if let Some(path) = crate::media::downloaded(&s.media_dir(), &m) {
+                crate::video::play(app, &path);
+            } else {
+                VIEW.with_borrow_mut(|v| {
+                    if let Some(v) = v {
+                        v.pending_play = Some(id.clone());
+                    }
+                });
+                crate::ui::show_toast(app, "İndiriliyor…");
+                s.send(Cmd::FetchMedia { chat, id });
+            }
         }
         "save" => {
             if crate::media::downloaded(&s.media_dir(), &m).is_some() {
