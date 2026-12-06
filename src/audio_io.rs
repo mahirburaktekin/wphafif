@@ -162,6 +162,11 @@ impl Playback {
         (self.pos.load(Ordering::Relaxed).min(self.len) / self.rate.max(1) as usize) as u32
     }
 
+    /// Exact position in seconds.
+    pub fn seconds(&self) -> f64 {
+        self.pos.load(Ordering::Relaxed).min(self.len) as f64 / self.rate.max(1) as f64
+    }
+
     pub fn done(&self) -> bool {
         self.pos.load(Ordering::Relaxed) >= self.len
     }
