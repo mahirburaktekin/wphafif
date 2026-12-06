@@ -1063,6 +1063,29 @@ fn own_accent_colour_from_hex_and_switches_use_it() {
 }
 
 #[test]
+fn picked_background_replaces_the_built_in_one() {
+    let t = setup("main");
+    let g = t.app.global::<crate::Settings>();
+    let data = t._dir.join("bg-data");
+    let src = t._dir.join("photo.png");
+    image::RgbImage::from_fn(64, 40, |x, y| image::Rgb([x as u8 * 3, y as u8 * 5, 90])).save(&src).unwrap();
+    let name = crate::background::import(&data, &src).unwrap();
+    assert!(ui::show_background(&t.app, &data, &name));
+    assert!(g.get_custom_background());
+    assert_eq!(g.get_background_id(), name.as_str());
+    assert_eq!(g.get_background_image().size().width, 64);
+    assert_eq!(g.get_backgrounds().row_count(), 1);
+    // Back to the built-in photo; the picked one stays in the recent row.
+    assert!(!ui::show_background(&t.app, &data, ""));
+    assert!(!g.get_custom_background());
+    assert_eq!(g.get_backgrounds().row_count(), 1);
+    // A photo whose files are gone falls back to the built-in one.
+    std::fs::remove_dir_all(crate::background::dir(&data)).unwrap();
+    assert!(!ui::show_background(&t.app, &data, &name));
+    assert_eq!(g.get_backgrounds().row_count(), 0);
+}
+
+#[test]
 fn logout_with_wipe_returns_to_login_without_chats() {
     let t = setup("main");
     t.app.set_show_settings(true);

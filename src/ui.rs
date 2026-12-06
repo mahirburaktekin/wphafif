@@ -468,6 +468,7 @@ fn install_settings(app: &AppWindow, shared: &Arc<Shared>) {
         }
     });
     g.on_test_notification(crate::notify::test_notification);
+    install_background(app, &st.background);
     let weak = app.as_weak();
     g.on_hex_entered(move |text| {
         let Some(app) = weak.upgrade() else { return };
@@ -478,6 +479,83 @@ fn install_settings(app: &AppWindow, shared: &Arc<Shared>) {
             g.set_accent(c);
             g.invoke_changed();
         }
+    });
+}
+
+/// Shows the background photo `name` ("" or a missing one: the built-in
+/// photo) and the row of recently picked ones on the settings page.
+/// Returns whether `name` is shown.
+pub fn show_background(app: &AppWindow, data: &std::path::Path, name: &str) -> bool {
+    use crate::background::{exists, files, recent};
+    let g = app.global::<crate::Settings>();
+    let f = files(data, name);
+    let custom = exists(data, name)
+        && match (Image::load_from_path(&f.full), Image::load_from_path(&f.blur)) {
+            (Ok(full), Ok(blur)) => {
+                g.set_background_image(full);
+                g.set_background_blur(blur);
+                true
+            }
+            _ => false,
+        };
+    if !custom {
+        // Let go of the old photo's memory.
+        g.set_background_image(Image::default());
+        g.set_background_blur(Image::default());
+    }
+    g.set_custom_background(custom);
+    g.set_background_id(if custom { name } else { "" }.into());
+    let items: Vec<crate::BackgroundItem> = recent(data)
+        .into_iter()
+        .filter_map(|n| {
+            let thumb = Image::load_from_path(&files(data, &n).thumb).ok()?;
+            Some(crate::BackgroundItem { id: n.into(), thumb })
+        })
+        .collect();
+    g.set_backgrounds(ModelRc::new(VecModel::from(items)));
+    custom
+}
+
+fn install_background(app: &AppWindow, saved: &str) {
+    let g = app.global::<crate::Settings>();
+    if let Some(data) = crate::settings::data_dir() {
+        show_background(app, &data, saved);
+    }
+    let weak = app.as_weak();
+    g.on_use_background(move |id| {
+        let (Some(app), Some(data)) = (weak.upgrade(), crate::settings::data_dir()) else { return };
+        let shown = show_background(&app, &data, &id);
+        crate::settings::update(|s| s.background = if shown { id.to_string() } else { String::new() });
+        app.global::<crate::Settings>().set_background_status("".into());
+    });
+    let weak = app.as_weak();
+    g.on_pick_background(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let g = app.global::<crate::Settings>();
+        if g.get_background_status() == "Hazırlanıyor…" {
+            return;
+        }
+        let (Some(path), Some(data)) = (pick_file("background"), crate::settings::data_dir()) else { return };
+        g.set_background_status("Hazırlanıyor…".into());
+        let weak = app.as_weak();
+        // Decoding and scaling a large photo takes a moment; the window
+        // stays responsive meanwhile.
+        std::thread::spawn(move || {
+            let result = crate::background::import(&data, &path);
+            let _ = weak.upgrade_in_event_loop(move |app| {
+                let g = app.global::<crate::Settings>();
+                match result {
+                    Ok(name) => {
+                        show_background(&app, &data, &name);
+                        crate::settings::update(|s| s.background = name.clone());
+                        g.set_show_background(true);
+                        g.set_background_status("".into());
+                        g.invoke_changed();
+                    }
+                    Err(e) => g.set_background_status(e.into()),
+                }
+            });
+        });
     });
 }
 
@@ -737,6 +815,7 @@ pub(crate) fn pick_file(kind: &str) -> Option<PathBuf> {
         "media" | "view-once" => dialog.add_filter("Fotoğraf ve video", &["jpg", "jpeg", "png", "gif", "webp", "mp4", "mov", "m4v", "3gp", "webm"]),
         "audio" => dialog.add_filter("Ses", &["mp3", "ogg", "opus", "m4a", "aac", "wav"]),
         "sticker-file" => dialog.add_filter("Resim", &["png", "jpg", "jpeg", "webp", "gif"]),
+        "background" => dialog.add_filter("Fotoğraf", crate::background::EXTENSIONS),
         _ => dialog,
     };
     dialog.pick_file()

@@ -31,7 +31,7 @@ export component Glass inherits Rectangle {
             y: -root.absolute-position.y;
             width: Backdrop.width;
             height: Backdrop.height;
-            source: @image-url("assets/background-blur.jpg");
+            source: Settings.custom-background ? Settings.background-blur : @image-url("assets/background-blur.jpg");
             image-fit: cover;
         }
         Rectangle { background: root.film; }
