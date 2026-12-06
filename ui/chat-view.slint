@@ -1248,6 +1248,10 @@ export component ChatView inherits VerticalLayout {
                     label: chat.stealth ? "Gizli modu kapat" : "Bu sohbette gizli mod";
                     clicked => { root.chat-action(chat.stealth ? "stealth-off" : "stealth-on"); }
                 }
+                MenuRow {
+                    label: "Dışa aktar…";
+                    clicked => { root.chat-action("export"); }
+                }
                 MenuDivider { }
                 MenuTitle { text: "Süreli mesajlar"; }
                 MenuRow {

@@ -7,6 +7,7 @@ mod background;
 mod backend;
 mod db;
 mod demo;
+mod export;
 mod forward;
 mod maintenance;
 mod memreport;

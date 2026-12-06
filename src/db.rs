@@ -315,6 +315,20 @@ impl Db {
         Ok(msgs)
     }
 
+    /// Every message kept for `chat`, oldest first (for exporting it).
+    pub fn all(&self, chat: &str) -> rusqlite::Result<Vec<Msg>> {
+        let mut stmt = self.conn.prepare("SELECT json FROM messages WHERE chat = ?1 ORDER BY ts, rowid")?;
+        let rows = stmt.query_map(params![chat], |r| r.get::<_, String>(0))?;
+        let mut msgs = Vec::new();
+        for json in rows {
+            match parse_msg(&json?) {
+                Ok(m) => msgs.push(m),
+                Err(e) => log::warn!("message in cache unreadable: {e}"),
+            }
+        }
+        Ok(msgs)
+    }
+
     /// Like [`Self::recent`], for messages that go back into memory.
     pub fn older(&mut self, chat: &str, before: i64, limit: usize) -> rusqlite::Result<Vec<Msg>> {
         let msgs = self.recent(chat, before, limit)?;

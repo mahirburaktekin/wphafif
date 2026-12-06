@@ -1,0 +1,130 @@
+// Exporting a chat (issue #17): format and whether media files go along.
+// Rust fills ExportState and writes the file (see src/export.rs).
+
+import { Theme } from "theme.slint";
+import { Glass, PrimaryButton } from "widgets.slint";
+import { GlassSwitch } from "inputs.slint";
+
+export global ExportState {
+    in-out property <bool> open;
+    in property <string> chat-name;
+    // "txt", "html" or "json"
+    in-out property <string> format: "txt";
+    in-out property <bool> media;
+    // Messages to write and how many of their files are on this computer.
+    in property <int> count;
+    in property <int> media-total;
+    in property <int> media-local;
+    // While the file is being written.
+    in property <bool> busy;
+    callback export();
+}
+
+component FormatChip inherits Rectangle {
+    in property <string> value;
+    in property <string> label;
+    in property <string> hint;
+    property <bool> on: ExportState.format == root.value;
+    height: 58px;
+    border-radius: 14px;
+    background: on ? Theme.accent.with-alpha(0.28) : ta.has-hover ? Theme.hover : #ffffff0d;
+    border-width: 1px;
+    border-color: on ? Theme.accent : #ffffff1f;
+    VerticalLayout {
+        alignment: center;
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 2px;
+        Text { text: root.label; color: Theme.text; font-size: 14px; font-weight: 600; horizontal-alignment: center; }
+        Text { text: root.hint; color: Theme.muted; font-size: 10px; horizontal-alignment: center; overflow: elide; }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { ExportState.format = root.value; }
+    }
+    accessible-role: radio-button;
+    accessible-label: root.label;
+    accessible-checked: root.on;
+    accessible-action-default => { ExportState.format = root.value; }
+}
+
+export component ExportDialog inherits Rectangle {
+    background: #00000080;
+    TouchArea { clicked => { if !ExportState.busy { ExportState.open = false; } } }
+    Glass {
+        width: min(440px, parent.width - 40px);
+        height: box.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        radius: 26px;
+        film: Theme.glass-strong;
+        opaque: true;
+        TouchArea { }
+        box := VerticalLayout {
+            padding: 22px;
+            spacing: 14px;
+            Text { text: "Sohbeti dışa aktar"; color: Theme.text; font-size: 17px; font-weight: 600; }
+            Text {
+                text: ExportState.chat-name + " · " + ExportState.count + " mesaj";
+                color: Theme.muted;
+                font-size: 12px;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                FormatChip { value: "txt"; label: "TXT"; hint: "WhatsApp biçimi"; horizontal-stretch: 1; }
+                FormatChip { value: "html"; label: "HTML"; hint: "Tarayıcıda okunur"; horizontal-stretch: 1; }
+                FormatChip { value: "json"; label: "JSON"; hint: "Programlar için"; horizontal-stretch: 1; }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text { text: "Medyayı ekle"; color: Theme.text; font-size: 14px; }
+                    Text {
+                        text: ExportState.media-total == 0
+                            ? "Bu sohbette medya yok"
+                            : ExportState.media-local + " / " + ExportState.media-total + " dosya bu bilgisayarda. Sohbetle birlikte .zip olarak kaydedilir; indirilmemiş olanlar metinde belirtilir.";
+                        color: Theme.faint;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    GlassSwitch {
+                        checked <=> ExportState.media;
+                        enabled: ExportState.media-total > 0;
+                        accessible-label: "Medyayı ekle";
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 10px;
+                Rectangle {
+                    width: 96px;
+                    height: 40px;
+                    border-radius: 20px;
+                    background: cancel-ta.has-hover ? Theme.hover : #ffffff12;
+                    Text { text: "Vazgeç"; color: Theme.text; }
+                    cancel-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { ExportState.open = false; }
+                    }
+                    accessible-role: button;
+                    accessible-label: "Vazgeç";
+                    accessible-action-default => { ExportState.open = false; }
+                }
+                PrimaryButton {
+                    width: 140px;
+                    label: ExportState.busy ? "Yazılıyor…" : "Dışa aktar";
+                    enabled: !ExportState.busy && ExportState.count > 0;
+                    clicked => { ExportState.export(); }
+                }
+            }
+        }
+    }
+}

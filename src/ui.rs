@@ -865,6 +865,7 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     crate::status::install(app, shared);
     crate::viewer::install(app, shared);
     crate::select::install(app, shared);
+    crate::export::install(app, shared);
 
     // "typing…" fades out by itself after a few seconds.
     let s = shared.clone();
@@ -1471,6 +1472,10 @@ pub fn chat_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str) {
             let items = s.data.lock().unwrap().mark_read(&chat);
             s.send(Cmd::Read { chat, items });
             s.changed();
+        }
+        "export" => {
+            crate::export::open(app, s, &chat);
+            return;
         }
         "delete" => {
             if app.get_current_chat_id() == id {

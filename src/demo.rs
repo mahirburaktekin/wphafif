@@ -395,6 +395,9 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
             g.invoke_action(what.into(), id.into());
         }
     }
+    if mode == "export" {
+        ui::chat_action(app, shared, "export", DM);
+    }
     if mode == "extras" {
         ui::msg_action(app, shared, "reply", "a6", "");
         app.set_draft("Yarın görüşürüz".into());

@@ -1691,3 +1691,34 @@ fn selection_ends_with_escape_and_on_another_chat() {
     assert_eq!(t.app.get_current_chat_id(), GROUP);
     assert!(!sel.get_active());
 }
+
+#[test]
+fn export_chat_from_the_menu_with_full_history() {
+    let t = setup("main");
+    let ex = t.app.global::<crate::ExportState>();
+    // Messages only on disk (scrolled out of memory) are exported too.
+    t.s.write_cache();
+    let first = t.s.data.lock().unwrap().chats.get_mut(DM).unwrap().msgs.remove(0);
+    assert_eq!(first.text, "Akşam geliyor musun?");
+
+    t.app.invoke_chat_action("export".into(), DM.into());
+    assert!(ex.get_open());
+    assert_eq!(ex.get_chat_name(), "Ayşe");
+    let total = ex.get_count();
+    assert!(total >= 9, "whole history: {total}");
+    assert!(ex.get_media_total() >= 1, "the sample has a photo");
+
+    let dir = t._dir.join("out");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("ayse.txt");
+    crate::export::export_to(&t.s, DM, "Ayşe", crate::export::Format::Txt, false, &path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(" - Ayşe: Akşam geliyor musun?\n"), "{text}");
+    assert!(text.contains(" - Sen: Yolda\n"));
+    assert!(text.contains("<Medya dahil edilmedi>"));
+    assert_eq!(text.lines().filter(|l| l.contains(" - ")).count() as i32, total);
+
+    // Esc closes the dialog.
+    t.keys(&[], slint::platform::Key::Escape);
+    assert!(!ex.get_open());
+}
