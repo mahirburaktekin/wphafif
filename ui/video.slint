@@ -2,6 +2,7 @@
 // a play/pause button, a seek bar and the time. Opaque colours, no blur.
 
 import { Theme } from "theme.slint";
+import { PlayIcon, PauseIcon } from "controls.slint";
 
 export global VideoState {
     in property <bool> active;
@@ -44,7 +45,7 @@ export component VideoPane inherits Rectangle {
         height: 64px;
         border-radius: 32px;
         background: #000000a0;
-        Text { text: "▶"; color: white; font-size: 26px; }
+        PlayIcon { width: 24px; height: 24px; x: (parent.width - self.width) / 2 + 2px; }
     }
 
     // Controls.
@@ -63,11 +64,8 @@ export component VideoPane inherits Rectangle {
                 accessible-action-default => { VideoState.toggle(); }
                 background: pp.has-hover ? #2c3036 : transparent;
                 border-radius: 6px;
-                Text {
-                    text: VideoState.playing ? "❚❚" : "▶";
-                    color: Theme.text;
-                    font-size: 14px;
-                }
+                if VideoState.playing: PauseIcon { tint: Theme.text; }
+                if !VideoState.playing: PlayIcon { tint: Theme.text; }
                 pp := TouchArea {
                     mouse-cursor: pointer;
                     clicked => { VideoState.toggle(); }

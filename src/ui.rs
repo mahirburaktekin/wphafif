@@ -158,7 +158,7 @@ impl Shared {
             }
             Cmd::Forward { from, ids, to } => crate::forward::offline(self, &from, &ids, &to),
             c @ (Cmd::PostStatus { .. } | Cmd::DeleteStatus { .. } | Cmd::StatusReply { .. }) => crate::status::offline(self, c),
-            Cmd::FetchStatus { .. } => {}
+            Cmd::FetchStatus { .. } | Cmd::StatusAvatars { .. } => {}
             Cmd::Logout { wipe } => crate::account::offline_logout(self, wipe),
             c @ (Cmd::SendVoice { .. } | Cmd::PlayVoice { .. } | Cmd::Transcribe { .. } | Cmd::Translate { .. }) => {
                 crate::voice_ui::offline(self, c)
