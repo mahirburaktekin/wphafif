@@ -1,8 +1,8 @@
 //! Plays animated WebP stickers. Frames are decoded on a helper thread the
 //! first time a sticker is on screen and kept for a few stickers only. The
-//! bubble asks for the frame at its own clock, and its clock (a Slint
-//! `Timer`) only exists while the bubble does, so stickers scrolled out of
-//! view cost nothing.
+//! bubble asks for the frame at its own clock, and that clock (a Slint
+//! `Timer`) runs only while the bubble is scrolled into view: the message
+//! list keeps a whole page of bubbles alive, so existing is not enough.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -15,9 +15,10 @@ use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 /// logical pixels wide).
 const SIDE: u32 = 192;
 /// At most this many frames per sticker; longer ones play their start.
-const MAX_FRAMES: usize = 72;
-/// Decoded stickers kept in memory.
-const KEEP: usize = 10;
+/// One frame is 192 x 192 x 4 = 147 KB, plus its copy on the GPU.
+const MAX_FRAMES: usize = 48;
+/// Decoded stickers kept in memory (a screen rarely shows more).
+const KEEP: usize = 6;
 
 pub struct Frames {
     pub frames: Vec<(SharedPixelBuffer<Rgba8Pixel>, u32)>,
