@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use whatsapp_rust::voip::{VideoFrame, VideoSink, VideoSource};
 
 pub const WIDTH: usize = 640;
 pub const HEIGHT: usize = 480;
@@ -439,22 +440,14 @@ fn run_camera(
 /// The other side's video: a decoder thread that keeps only the newest
 /// picture in `frame`. It ends when the sender side is dropped.
 pub struct Incoming {
-    tx: async_channel::Sender<RemoteAu>,
+    tx: async_channel::Sender<VideoFrame>,
     pub frame: Slot,
     thread: Option<JoinHandle<()>>,
 }
 
-/// One received access unit.
-pub struct RemoteAu {
-    pub data: Vec<u8>,
-    pub keyframe: bool,
-    /// Rotation bits 0..3 (quarter turns clockwise).
-    pub orientation: u8,
-}
-
 impl Incoming {
     pub fn start() -> Self {
-        let (tx, rx) = async_channel::bounded::<RemoteAu>(4);
+        let (tx, rx) = async_channel::bounded::<VideoFrame>(4);
         let frame: Slot = Arc::default();
         let out = frame.clone();
         let thread = std::thread::Builder::new()
@@ -465,12 +458,50 @@ impl Incoming {
     }
 
     /// Where received access units go.
-    pub fn sender(&self) -> async_channel::Sender<RemoteAu> {
+    pub fn sender(&self) -> async_channel::Sender<VideoFrame> {
         self.tx.clone()
     }
 
     pub fn take_frame(&self) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
         self.frame.lock().unwrap().take()
+    }
+}
+
+// ---------------------------------------------------------------- engine ports
+
+/// Both directions of one call's video.
+pub struct CallVideo {
+    pub out: Arc<Outgoing>,
+    pub inc: Incoming,
+}
+
+impl CallVideo {
+    pub fn new(open: Opener) -> Self {
+        CallVideo { out: Arc::new(Outgoing::new(open)), inc: Incoming::start() }
+    }
+
+    /// The source and sink handed to the voip engine.
+    pub fn ports(&self) -> (Source, Sink) {
+        (Source(self.out.clone()), Sink(self.inc.sender()))
+    }
+}
+
+pub struct Source(Arc<Outgoing>);
+
+impl VideoSource for Source {
+    fn frames(&self) -> async_channel::Receiver<Vec<u8>> {
+        self.0.frames()
+    }
+    fn rtp_timestamp_stride(&self) -> u32 {
+        RTP_STRIDE
+    }
+}
+
+pub struct Sink(async_channel::Sender<VideoFrame>);
+
+impl VideoSink for Sink {
+    fn playout(&self) -> async_channel::Sender<VideoFrame> {
+        self.0.clone()
     }
 }
 
@@ -484,7 +515,7 @@ impl Drop for Incoming {
     }
 }
 
-fn run_decoder(rx: &async_channel::Receiver<RemoteAu>, out: &Slot) {
+fn run_decoder(rx: &async_channel::Receiver<VideoFrame>, out: &Slot) {
     let Ok(mut dec) = openh264::decoder::Decoder::with_api_config(
         openh264::OpenH264API::from_source(),
         openh264::decoder::DecoderConfig::new(),
@@ -517,6 +548,10 @@ fn run_decoder(rx: &async_channel::Receiver<RemoteAu>, out: &Slot) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn au(data: Vec<u8>, keyframe: bool, orientation: u8) -> VideoFrame {
+        VideoFrame::builder().data(data).keyframe(keyframe).orientation(orientation).timestamp(0).generation(0).build()
+    }
 
     /// A fake camera: a moving YUYV gradient, at most `limit` frames.
     struct Fake {
@@ -572,10 +607,10 @@ mod tests {
         // Through the receiving side, as the engine would deliver it.
         let inc = Incoming::start();
         let tx = inc.sender();
-        tx.send_blocking(RemoteAu { data: first, keyframe: true, orientation: 0 }).unwrap();
+        tx.send_blocking(au(first, true, 0)).unwrap();
         for _ in 0..3 {
-            let au = frames.recv_blocking().unwrap();
-            tx.send_blocking(RemoteAu { data: au, keyframe: false, orientation: 1 }).unwrap();
+            let next = frames.recv_blocking().unwrap();
+            tx.send_blocking(au(next, false, 1)).unwrap();
         }
         let t = Instant::now();
         let pic = loop {
@@ -624,7 +659,7 @@ mod tests {
     #[test]
     fn decoder_waits_for_a_keyframe() {
         let inc = Incoming::start();
-        inc.sender().send_blocking(RemoteAu { data: vec![0, 0, 0, 1, 0x41, 1, 2, 3], keyframe: false, orientation: 0 }).unwrap();
+        inc.sender().send_blocking(au(vec![0, 0, 0, 1, 0x41, 1, 2, 3], false, 0)).unwrap();
         std::thread::sleep(Duration::from_millis(100));
         assert!(inc.take_frame().is_none());
     }
