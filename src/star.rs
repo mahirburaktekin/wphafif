@@ -28,6 +28,8 @@ struct Row {
 
 #[derive(Default)]
 struct List {
+    /// Rows read from disk so far, shown or not.
+    read: usize,
     rows: Vec<Row>,
     items: Rc<VecModel<StarItem>>,
 }
@@ -76,7 +78,7 @@ fn title(data: &Data, chat: &str, m: Option<&Msg>) -> String {
 
 /// Reads the next page into the open list.
 fn load_page(app: &AppWindow, s: &Shared) {
-    let offset = LIST.with_borrow(|l| l.as_ref().map_or(0, |l| l.rows.len()));
+    let offset = LIST.with_borrow(|l| l.as_ref().map_or(0, |l| l.read));
     let page = match s.db.lock().unwrap().as_ref().map(|db| db.starred(offset, PAGE + 1)) {
         Some(Ok(p)) => p,
         Some(Err(e)) => {
@@ -86,6 +88,7 @@ fn load_page(app: &AppWindow, s: &Shared) {
         None => Vec::new(),
     };
     let more = page.len() > PAGE;
+    let read = page.len().min(PAGE);
     let now = chrono::Local::now();
     let data = s.data.lock().unwrap();
     let mut rows = Vec::new();
@@ -93,20 +96,20 @@ fn load_page(app: &AppWindow, s: &Shared) {
     for (chat, id, ts, disk) in page.into_iter().take(PAGE) {
         // Not on disk yet (starred within the last seconds): from memory.
         let m = disk.or_else(|| data.chats.get(&chat)?.msgs.iter().find(|m| m.id == id).cloned());
-        let text = match &m {
-            Some(m) => m.preview(),
-            None => "Mesaj bu bilgisayarda yok".to_string(),
-        };
+        // Starred on the phone, but the message never reached this
+        // computer: counted in the note under the list instead.
+        let Some(m) = m else { continue };
+        let text = m.preview();
         items.push(StarItem {
             chat: chat.clone().into(),
             id: id.clone().into(),
-            title: title(&data, &chat, m.as_ref()).into(),
+            title: title(&data, &chat, Some(&m)).into(),
             text: text.into(),
             time: crate::receipts::time_label(ts, now).into(),
         });
         rows.push(Row {
-            from_me: m.as_ref().is_some_and(|m| m.from_me),
-            sender: m.map(|m| m.sender_id).unwrap_or_default(),
+            from_me: m.from_me,
+            sender: m.sender_id,
             chat,
             id,
             ts,
@@ -115,6 +118,7 @@ fn load_page(app: &AppWindow, s: &Shared) {
     drop(data);
     LIST.with_borrow_mut(|l| {
         let l = l.get_or_insert_with(List::default);
+        l.read += read;
         l.rows.extend(rows);
         for it in items {
             l.items.push(it);
@@ -138,6 +142,8 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     g.on_opened(move || {
         let Some(app) = weak.upgrade() else { return };
         LIST.with_borrow_mut(|l| *l = Some(List::default()));
+        let missing = s.db.lock().unwrap().as_ref().and_then(|db| db.star_counts().ok()).map_or(0, |c| c.1);
+        app.global::<StarState>().set_missing(missing.clamp(0, i32::MAX as i64) as i32);
         load_page(&app, &s);
     });
     let (weak, s) = (app.as_weak(), shared.clone());
@@ -206,6 +212,7 @@ mod tests {
         let rest = db.starred(2, 2).unwrap();
         assert_eq!(rest.len(), 1);
         assert!(rest[0].3.is_none());
+        assert_eq!(db.star_counts().unwrap(), (3, 1));
 
         let loaded = db.recent("1@s.whatsapp.net", i64::MAX, 10).unwrap();
         let starred: Vec<_> = loaded.iter().filter(|m| m.starred).map(|m| m.id.as_str()).collect();

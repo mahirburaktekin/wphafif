@@ -434,6 +434,9 @@ pub struct Data {
     /// Whether the address book was fetched once after linking.
     #[serde(default)]
     pub contacts_synced: bool,
+    /// Whether stars set before Hafif knew them were fetched once (#115).
+    #[serde(default)]
+    pub stars_synced: bool,
     /// Community names by community JID.
     #[serde(default)]
     pub communities: HashMap<String, String>,
