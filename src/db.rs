@@ -158,7 +158,14 @@ impl Db {
                  chat TEXT NOT NULL,
                  text TEXT NOT NULL,
                  at INTEGER NOT NULL
-             );",
+             );
+             CREATE TABLE IF NOT EXISTS stars (
+                 chat TEXT NOT NULL,
+                 id TEXT NOT NULL,
+                 ts INTEGER NOT NULL,
+                 PRIMARY KEY (chat, id)
+             );
+             CREATE INDEX IF NOT EXISTS stars_by_time ON stars (ts);",
         )?;
         Ok(Self { conn, written: Written::default() })
     }
@@ -166,7 +173,7 @@ impl Db {
     /// Forgets every chat, message and name (logging out).
     pub fn wipe(&mut self) -> rusqlite::Result<()> {
         self.conn.execute_batch(
-            "DELETE FROM messages; DELETE FROM chats; DELETE FROM meta; DELETE FROM scheduled; DELETE FROM receipts;",
+            "DELETE FROM messages; DELETE FROM chats; DELETE FROM meta; DELETE FROM scheduled; DELETE FROM receipts; DELETE FROM stars;",
         )?;
         self.written = Written::default();
         Ok(())
@@ -215,6 +222,51 @@ impl Db {
             Ok(Scheduled { id: r.get(0)?, chat: r.get(1)?, text: r.get(2)?, at: r.get(3)? })
         })?;
         rows.collect()
+    }
+
+    /// Stars (`ts`: the message's time) or unstars a message.
+    pub fn star_set(&self, chat: &str, id: &str, ts: i64, on: bool) -> rusqlite::Result<()> {
+        if on {
+            self.conn.execute("INSERT OR IGNORE INTO stars (chat, id, ts) VALUES (?1, ?2, ?3)", params![chat, id, ts])?;
+        } else {
+            self.conn.execute("DELETE FROM stars WHERE chat = ?1 AND id = ?2", params![chat, id])?;
+        }
+        Ok(())
+    }
+
+    /// One page of starred messages, newest first: (chat, id, time, the
+    /// message when it is on disk).
+    pub fn starred(&self, offset: usize, limit: usize) -> rusqlite::Result<Vec<(String, String, i64, Option<Msg>)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT s.chat, s.id, s.ts, m.json FROM stars s LEFT JOIN messages m ON m.chat = s.chat AND m.id = s.id
+             ORDER BY s.ts DESC, s.rowid DESC LIMIT ?1 OFFSET ?2",
+        )?;
+        let rows = stmt.query_map(params![limit as i64, offset as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, Option<String>>(3)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (chat, id, ts, json) = row?;
+            let msg = json.and_then(|j| parse_msg(&j).ok());
+            out.push((chat, id, ts, msg));
+        }
+        Ok(out)
+    }
+
+    /// Starred messages, and how many of them are not on disk.
+    pub fn star_counts(&self) -> rusqlite::Result<(i64, i64)> {
+        self.conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(NOT EXISTS (SELECT 1 FROM messages m WHERE m.chat = s.chat AND m.id = s.id)), 0) FROM stars s",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+    }
+
+    /// Ids of the starred messages of `chat`.
+    fn starred_ids(&self, chat: &str) -> rusqlite::Result<std::collections::HashSet<String>> {
+        let mut stmt = self.conn.prepare_cached("SELECT id FROM stars WHERE chat = ?1")?;
+        let ids = stmt.query_map([chat], |r| r.get::<_, String>(0))?;
+        ids.collect()
     }
 
     pub fn is_empty(&self) -> rusqlite::Result<bool> {
@@ -312,6 +364,13 @@ impl Db {
             }
         }
         msgs.reverse();
+        // A star can arrive before its message (sync at linking).
+        let stars = self.starred_ids(chat)?;
+        if !stars.is_empty() {
+            for m in &mut msgs {
+                m.starred = stars.contains(&m.id);
+            }
+        }
         Ok(msgs)
     }
 

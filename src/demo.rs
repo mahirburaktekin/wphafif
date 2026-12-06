@@ -1,7 +1,8 @@
 //! Sample data for `HAFIF_DEMO`, so the UI can be checked without an account.
 //! Modes: login, main, group, community, long, extras, empty, ai, ai-settings,
 //! voice, voice-live, forward, account, schedule, mention, info, status,
-//! status-view, status-new.
+//! status-view, status-new, call-incoming, call-ringing, call-connecting,
+//! call-active, call-video, call-ended, call-mini, call-history.
 
 use std::sync::Arc;
 
@@ -272,6 +273,31 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
     }
     app.set_connection_status("Çevrimiçi".into());
     app.set_online(true);
+    if mode.starts_with("call") {
+        fill_call(app, mode);
+    }
+    if mode == "stars" {
+        // A few starred messages, with the list open (HAFIF_DEMO=stars).
+        let picks: Vec<(String, String, i64)> = {
+            let data = shared.data.lock().unwrap();
+            [DM, GROUP]
+                .iter()
+                .flat_map(|c| data.chats.get(*c).into_iter().flat_map(|ch| ch.msgs.iter().rev().take(2).map(|m| (c.to_string(), m.id.clone(), m.ts))))
+                .collect()
+        };
+        for (chat, id, ts) in picks {
+            crate::star::from_phone(shared, &chat, &id, true, ts);
+        }
+        shared.save_if_dirty();
+        let weak = app.as_weak();
+        slint::Timer::single_shot(std::time::Duration::from_millis(300), move || {
+            if let Some(app) = weak.upgrade() {
+                let g = app.global::<crate::StarState>();
+                g.set_open(true);
+                g.invoke_opened();
+            }
+        });
+    }
     if mode == "extras" {
         // Shows the jump button, a reply bar and the copy toast together.
         app.set_toast("Kopyalandı".into());
@@ -403,6 +429,102 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
 
 /// Assistant panel with a suggestion and an answer, using a canned model.
 /// Nothing here is written to the real settings file.
+/// Call screens with sample data (`HAFIF_DEMO=call-incoming|call-ringing|
+/// call-active|call-video|call-ended|call-mini|call-history`). The buttons
+/// only change the screen here; the real calls are wired in by the backend.
+fn fill_call(app: &AppWindow, mode: &str) {
+    use crate::{CallLogItem, CallState};
+    let g = app.global::<CallState>();
+    g.set_chat(DM.into());
+    g.set_name("Ayşe".into());
+    g.set_number("+90 555 111 22 33".into());
+    g.set_initials("A".into());
+    g.set_speaker(false);
+    let phase = mode.strip_prefix("call-").unwrap_or("incoming");
+    match phase {
+        "video" => {
+            g.set_video(true);
+            g.set_camera_on(true);
+            let far = image::RgbaImage::from_fn(480, 640, |x, y| image::Rgba([60 + (x / 6) as u8, 70 + (y / 8) as u8, 110, 255]));
+            let near = image::RgbaImage::from_fn(120, 160, |x, y| image::Rgba([180, 120 + (y / 2) as u8, 90 + (x / 2) as u8, 255]));
+            let img = |i: image::RgbaImage| {
+                let (w, h) = i.dimensions();
+                slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(i.as_raw(), w, h))
+            };
+            g.set_remote_frame(img(far));
+            g.set_has_remote_frame(true);
+            g.set_local_frame(img(near));
+            g.set_has_local_frame(true);
+        }
+        "mini" => g.set_minimized(true),
+        _ => {}
+    }
+    g.set_phase(match phase {
+        "video" | "mini" => "active",
+        "history" => "",
+        p => p,
+    }
+    .into());
+    g.set_duration("03:12".into());
+    if phase == "history" {
+        let row = |name: &str, time: &str, video, incoming, missed| CallLogItem {
+            chat: DM.into(),
+            name: name.into(),
+            initials: name.chars().next().unwrap_or('?').to_string().into(),
+            time: time.into(),
+            video,
+            incoming,
+            missed,
+        };
+        let items = vec![
+            row("Ayşe", "Bugün 14:05", false, true, true),
+            row("Lena", "Bugün 11:20", true, false, false),
+            row("Annem", "Dün 21:47", false, true, false),
+            row("Can", "3 Ara", true, true, true),
+        ];
+        g.set_history(std::rc::Rc::new(slint::VecModel::from(items)).into());
+        g.set_missed(2);
+        g.set_history_open(true);
+    }
+    let w = app.as_weak();
+    let with = move |f: fn(&CallState)| {
+        let w = w.clone();
+        move || {
+            if let Some(app) = w.upgrade() {
+                f(&app.global::<CallState>());
+            }
+        }
+    };
+    g.on_accept(with(|g| g.set_phase("active".into())));
+    g.on_reject(with(|g| g.set_phase("".into())));
+    g.on_hangup(with(|g| {
+        g.set_phase("".into());
+        g.set_minimized(false);
+    }));
+    g.on_toggle_mute(with(|g| g.set_muted(!g.get_muted())));
+    g.on_toggle_speaker(with(|g| g.set_speaker(!g.get_speaker())));
+    g.on_toggle_camera(with(|g| g.set_camera_on(!g.get_camera_on())));
+    g.on_close_history(with(|g| g.set_history_open(false)));
+    let w = app.as_weak();
+    let start = move |video: bool| {
+        let w = w.clone();
+        move |_chat: slint::SharedString| {
+            if let Some(app) = w.upgrade() {
+                let g = app.global::<CallState>();
+                g.set_video(video);
+                g.set_camera_on(video);
+                g.set_history_open(false);
+                g.set_phase("ringing".into());
+            }
+        }
+    };
+    g.on_start_call(start(false));
+    g.on_start_video_call(start(true));
+    let sc = start(false);
+    let vc = start(true);
+    g.on_call_back(move |chat, video| if video { vc(chat) } else { sc(chat) });
+}
+
 fn fill_ai(app: &AppWindow, shared: &Arc<Shared>) {
     let ai = &shared.ai;
     *ai.llm_override.lock().unwrap() = Some(Arc::new(crate::ai::Canned("8 gibi oradayım, pizza bende 🍕".into())));

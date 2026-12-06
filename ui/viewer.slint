@@ -4,6 +4,8 @@
 
 import { Theme } from "theme.slint";
 import { ToolButton } from "controls.slint";
+import { Glass } from "widgets.slint";
+import { VideoState, VideoPane } from "video.slint";
 
 export struct ViewerThumb {
     id: string,
@@ -22,6 +24,7 @@ export global ViewerState {
     in property <bool> video;
     in property <bool> loading;
     in property <bool> pinned;
+    in property <bool> starred;
     in property <[ViewerThumb]> thumbs;
     // Index of the open item in thumbs.
     in property <int> current;
@@ -35,13 +38,14 @@ export global ViewerState {
     callback close();
 }
 
-component NavArrow inherits Rectangle {
+component NavArrow inherits Glass {
     in property <bool> left;
     callback clicked;
-    width: 44px;
-    height: 44px;
-    border-radius: 22px;
-    background: ta.has-hover ? #3a3e45 : #24272c;
+    width: 46px;
+    height: 46px;
+    radius: 23px;
+    lifted: false;
+    film: ta.has-hover ? Theme.glass-strong : Theme.glass;
     Path {
         width: 18px;
         height: 18px;
@@ -63,9 +67,10 @@ component NavArrow inherits Rectangle {
 }
 
 export component MediaViewer inherits Rectangle {
-    background: #0e1013;
-    property <length> top-h: 64px;
-    property <length> strip-h: 92px;
+    // Space kept free at the top for the window's own title bar buttons.
+    property <length> bar-h: 40px;
+    property <length> top-h: bar-h + 64px;
+    property <length> strip-h: 108px;
     property <length> area-w: root.width;
     property <length> area-h: root.height - top-h - strip-h;
     property <length> fit-w: min(area-w - 140px, (area-h - 16px) * ViewerState.ratio);
@@ -75,12 +80,21 @@ export component MediaViewer inherits Rectangle {
         init => { self.focus(); }
         key-pressed(e) => {
             if e.text == Key.Escape { ViewerState.close(); return accept; }
+            if e.text == " " && VideoState.active { VideoState.toggle(); return accept; }
             if e.text == Key.LeftArrow { ViewerState.step(-1); return accept; }
             if e.text == Key.RightArrow { ViewerState.step(1); return accept; }
             if e.text == "+" || e.text == "=" { ViewerState.zoom = min(4, ViewerState.zoom + 0.5); return accept; }
             if e.text == "-" { ViewerState.zoom = max(1, ViewerState.zoom - 0.5); return accept; }
             reject
         }
+    }
+
+    // The app's blurred backdrop, darkened, as the viewer's floor.
+    Glass {
+        radius: 0px;
+        lifted: false;
+        opaque: true;
+        film: #00000059;
     }
 
     // Swallows clicks so nothing under the viewer reacts.
@@ -110,13 +124,14 @@ export component MediaViewer inherits Rectangle {
         }
     }
 
-    if ViewerState.video: Rectangle {
+    if ViewerState.video && !VideoState.active: Glass {
         x: (root.width - self.width) / 2;
         y: root.top-h + (root.area-h - self.height) / 2;
         width: 72px;
         height: 72px;
-        border-radius: 36px;
-        background: play-ta.has-hover ? #4a4f57 : #2c3036;
+        radius: 36px;
+        lifted: false;
+        film: play-ta.has-hover ? Theme.glass-strong : Theme.glass;
         accessible-role: button;
         accessible-label: "Videoyu oynat";
         accessible-action-default => { ViewerState.action("play"); }
@@ -125,6 +140,13 @@ export component MediaViewer inherits Rectangle {
             mouse-cursor: pointer;
             clicked => { ViewerState.action("play"); }
         }
+    }
+
+    if VideoState.active: VideoPane {
+        x: 70px;
+        y: root.top-h + 8px;
+        width: root.area-w - 140px;
+        height: root.area-h - 16px;
     }
 
     if ViewerState.loading: Text {
@@ -148,108 +170,130 @@ export component MediaViewer inherits Rectangle {
         clicked => { ViewerState.step(1); }
     }
 
-    // Top bar: who sent it and when, then the tools.
-    Rectangle {
-        y: 0;
-        height: root.top-h;
-        background: #0e1013;
-        HorizontalLayout {
-            padding-left: 20px;
-            padding-right: 14px;
-            spacing: 4px;
-            VerticalLayout {
-                alignment: center;
-                spacing: 2px;
-                Text {
-                    text: ViewerState.sender;
-                    color: Theme.text;
-                    font-size: 15px;
-                    font-weight: 600;
-                    overflow: elide;
-                }
-                Text {
-                    text: ViewerState.detail;
-                    color: Theme.muted;
-                    font-size: 12px;
-                    overflow: elide;
-                }
+    // Who sent it and when: a glass pill on the left, under the title bar.
+    Glass {
+        x: 20px;
+        y: root.bar-h + 6px;
+        width: min(who.preferred-width + 36px, root.width / 2 - 40px);
+        height: 52px;
+        radius: 26px;
+        lifted: false;
+        who := VerticalLayout {
+            padding-left: 18px;
+            padding-right: 18px;
+            alignment: center;
+            spacing: 1px;
+            Text {
+                text: ViewerState.sender;
+                color: Theme.text;
+                font-size: 14px;
+                font-weight: 600;
+                overflow: elide;
             }
-            HorizontalLayout {
-                alignment: end;
-                spacing: 4px;
-                padding-top: 13px;
-                padding-bottom: 13px;
-                ToolButton {
-                    label: "Uzaklaştır";
-                    icon: "M2 7 A5 5 0 1 1 12 7 A5 5 0 1 1 2 7 M10.6 10.6 L14.5 14.5 M4.5 7 L9.5 7";
-                    clicked => { ViewerState.zoom = max(1, ViewerState.zoom - 0.5); }
-                }
-                ToolButton {
-                    label: "Yakınlaştır";
-                    icon: "M2 7 A5 5 0 1 1 12 7 A5 5 0 1 1 2 7 M10.6 10.6 L14.5 14.5 M4.5 7 L9.5 7 M7 4.5 L7 9.5";
-                    clicked => { ViewerState.zoom = min(4, ViewerState.zoom + 0.5); }
-                }
-                ToolButton {
-                    label: "Yanıtla";
-                    icon: "M6 3 L2 7 L6 11 M2 7 L10 7 Q14 7 14 11 L14 13";
-                    clicked => { ViewerState.action("reply"); }
-                }
-                ToolButton {
-                    label: ViewerState.pinned ? "Sabitlemeyi kaldır" : "Sabitle";
-                    active: ViewerState.pinned;
-                    icon: "M5.5 2 L10.5 2 M6.5 2 L6.5 7 L4 9.5 L12 9.5 L9.5 7 L9.5 2 M8 9.5 L8 14.5";
-                    clicked => { ViewerState.action("pin"); }
-                }
-                ToolButton {
-                    label: "İlet";
-                    icon: "M10 3 L14 7 L10 11 M14 7 L6 7 Q2 7 2 11 L2 13";
-                    clicked => { ViewerState.action("forward"); }
-                }
-                ToolButton {
-                    label: "İndir";
-                    icon: "M8 2 L8 10 M4.5 6.5 L8 10 L11.5 6.5 M3 13.5 L13 13.5";
-                    clicked => { ViewerState.action("save"); }
-                }
-                ToolButton {
-                    label: "Kapat";
-                    icon: "M3 3 L13 13 M13 3 L3 13";
-                    clicked => { ViewerState.close(); }
-                }
+            Text {
+                text: ViewerState.detail;
+                color: Theme.muted;
+                font-size: 11px;
+                overflow: elide;
             }
         }
     }
 
-    // Bottom strip: the chat's other photos and videos.
-    Rectangle {
-        y: root.height - root.strip-h;
-        height: root.strip-h;
-        background: #0a0b0d;
-        Rectangle {
-            y: 0;
-            height: 1px;
-            background: Theme.line;
+    // The tools: a glass pill on the right, clear of the window buttons.
+    Glass {
+        x: root.width - self.width - 20px;
+        y: root.bar-h + 6px;
+        width: tools.preferred-width;
+        height: 52px;
+        radius: 26px;
+        lifted: false;
+        tools := HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 2px;
+            alignment: center;
+        ToolButton {
+            y: 7px;
+            label: "Uzaklaştır";
+            icon: "M2 7 A5 5 0 1 1 12 7 A5 5 0 1 1 2 7 M10.6 10.6 L14.5 14.5 M4.5 7 L9.5 7";
+            clicked => { ViewerState.zoom = max(1, ViewerState.zoom - 0.5); }
         }
+        ToolButton {
+            y: 7px;
+            label: "Yakınlaştır";
+            icon: "M2 7 A5 5 0 1 1 12 7 A5 5 0 1 1 2 7 M10.6 10.6 L14.5 14.5 M4.5 7 L9.5 7 M7 4.5 L7 9.5";
+            clicked => { ViewerState.zoom = min(4, ViewerState.zoom + 0.5); }
+        }
+        ToolButton {
+            y: 7px;
+            label: "Yanıtla";
+            icon: "M6 3 L2 7 L6 11 M2 7 L10 7 Q14 7 14 11 L14 13";
+            clicked => { ViewerState.action("reply"); }
+        }
+        ToolButton {
+            y: 7px;
+            label: ViewerState.pinned ? "Sabitlemeyi kaldır" : "Sabitle";
+            active: ViewerState.pinned;
+            icon: "M5.5 2 L10.5 2 M6.5 2 L6.5 7 L4 9.5 L12 9.5 L9.5 7 L9.5 2 M8 9.5 L8 14.5";
+            clicked => { ViewerState.action("pin"); }
+        }
+        ToolButton {
+            y: 7px;
+            label: ViewerState.starred ? "Yıldızı kaldır" : "Yıldızla";
+            active: ViewerState.starred;
+            icon: "M8 1.8 L9.8 5.6 L13.9 6.1 L10.9 8.9 L11.7 13 L8 11 L4.3 13 L5.1 8.9 L2.1 6.1 L6.2 5.6 Z";
+            clicked => { ViewerState.action("star"); }
+        }
+        ToolButton {
+            y: 7px;
+            label: "İlet";
+            icon: "M10 3 L14 7 L10 11 M14 7 L6 7 Q2 7 2 11 L2 13";
+            clicked => { ViewerState.action("forward"); }
+        }
+        ToolButton {
+            y: 7px;
+            label: "İndir";
+            icon: "M8 2 L8 10 M4.5 6.5 L8 10 L11.5 6.5 M3 13.5 L13 13.5";
+            clicked => { ViewerState.action("save"); }
+        }
+        ToolButton {
+            y: 7px;
+            label: "Kapat";
+            icon: "M3 3 L13 13 M13 3 L3 13";
+            clicked => { ViewerState.close(); }
+        }
+        }
+    }
+
+    // Bottom strip: the chat's other photos and videos, on a glass bar.
+    Glass {
+        x: (root.width - self.width) / 2;
+        y: root.height - root.strip-h + 8px;
+        width: min(root.width - 40px, ViewerState.thumbs.length * 72px + 28px);
+        height: 88px;
+        radius: 24px;
+        lifted: false;
         strip := Flickable {
-            x: 12px;
-            y: 10px;
-            width: parent.width - 24px;
-            height: 72px;
-            content-width: max(self.width, ViewerState.thumbs.length * 78px);
-            content-x: min(0px, max(self.width - self.content-width, self.width / 2 - ViewerState.current * 78px - 36px));
+            x: 14px;
+            y: 12px;
+            width: parent.width - 28px;
+            height: 64px;
+            content-width: max(self.width, ViewerState.thumbs.length * 72px);
+            content-x: min(0px, max(self.width - self.content-width, self.width / 2 - ViewerState.current * 72px - 32px));
             for t[i] in ViewerState.thumbs: Rectangle {
-                x: i * 78px;
-                width: 72px;
-                height: 72px;
-                border-radius: 6px;
-                border-width: i == ViewerState.current ? 2px : 0px;
-                border-color: Theme.accent;
-                background: #1b1e22;
+                x: i * 72px;
+                width: 64px;
+                height: 64px;
+                border-radius: 14px;
+                border-width: i == ViewerState.current ? 2px : 1px;
+                border-color: i == ViewerState.current ? Theme.accent : tta.has-hover ? Theme.edge : Theme.edge-soft;
+                background: Theme.field;
                 clip: true;
                 Image {
-                    x: 2px;
-                    y: 2px;
-                    width: parent.width - 4px;
-                    height: parent.height - 4px;
+                    x: 3px;
+                    y: 3px;
+                    width: parent.width - 6px;
+                    height: parent.height - 6px;
                     source: t.picture;
                     image-fit: cover;
                 }

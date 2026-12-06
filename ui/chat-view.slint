@@ -8,8 +8,10 @@ import { Avatar, ComposeField, Glass, GlassField, JumpButton, PrimaryButton, Sen
 import { AttachRow, Icons, MenuDivider, MenuPanel, MenuRow, MenuTitle, MoreButton, PinIcon, ReactionBar, Ticks, ToolButton } from "controls.slint";
 import { VoiceState, VoicePlayer, VoiceAurora, NoteText, TextChip } from "voice.slint";
 import { AiHeaderBadge } from "ai.slint";
+import { CallState, CallIcons } from "call.slint";
 import { ScheduleState, ScheduledBubble, ClockIcon } from "schedule.slint";
 import { MentionState, MentionRow } from "mentions.slint";
+import { StarIcon } from "starred.slint";
 
 // Small "gizli" pill in the chat's title bar while stealth mode hides
 // receipts or typing there.
@@ -571,6 +573,10 @@ component Bubble inherits VerticalLayout {
                         label: msg.pinned ? "Sabitlemeyi kaldır" : "Sabitle";
                         clicked => { root.action(msg.pinned ? "unpin" : "pin", ""); }
                     }
+                    if !msg.deleted && msg.status != "pending" && msg.status != "failed": MenuRow {
+                        label: msg.starred ? "Yıldızı kaldır" : "Yıldızla";
+                        clicked => { root.action(msg.starred ? "unstar" : "star", ""); }
+                    }
                     if msg.reactions != "" && !msg.deleted: MenuRow {
                         label: "Tepkimi kaldır";
                         clicked => { root.action("react", ""); }
@@ -864,6 +870,19 @@ component Bubble inherits VerticalLayout {
                     if msg.pinned: VerticalLayout {
                         alignment: center;
                         PinIcon { tint: Theme.faint; height: 10px; width: 9px; }
+                    }
+                    if msg.starred: VerticalLayout {
+                        alignment: center;
+                        Path {
+                            accessible-role: text;
+                            accessible-label: "Yıldızlı";
+                            width: 10px;
+                            height: 10px;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            commands: StarIcon.path;
+                            fill: msg.mine ? Theme.bubble-out-meta : Theme.faint;
+                        }
                     }
                     if msg.edited && !msg.deleted: Text {
                         text: "düzenlendi";
@@ -1179,6 +1198,23 @@ export component ChatView inherits VerticalLayout {
                 StealthBadge { }
             }
             AiHeaderBadge { }
+            // Calls work one to one, so only direct chats get the buttons.
+            if !chat.group && chat.id != "": VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    icon: CallIcons.video;
+                    label: "Görüntülü ara";
+                    clicked => { CallState.start-video-call(chat.id); }
+                }
+            }
+            if !chat.group && chat.id != "": VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    icon: CallIcons.phone;
+                    label: "Sesli ara";
+                    clicked => { CallState.start-call(chat.id); }
+                }
+            }
             VerticalLayout {
                 alignment: center;
                 ToolButton {

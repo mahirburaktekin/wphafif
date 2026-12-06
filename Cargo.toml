@@ -14,16 +14,25 @@ log = "0.4.35"
 notify-rust = "4.19.0"
 ogg = "0.9.2"
 opener = "0.9.0"
+mp4 = "0.14.0"
+openh264 = { version = "0.9.10", default-features = false, features = ["source"] }
 opus-rs = "0.1.42"
 qrcode = "0.15.0"
 rusqlite = "0.43.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11"
+symphonia = { version = "0.5.5", default-features = false, features = ["aac", "isomp4"] }
 slint = { version = "1.19.1", features = ["unstable-winit-030", "image-default-formats"] }
 ureq = "3.5.2"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 whatsapp-rust = "0.8.0"
+# Hands encoded call video to the voip engine (same crate the engine uses).
+async-channel = "2.5.0"
+# Webcam for video calls: the OS camera API only (Media Foundation on
+# Windows, AVFoundation on macOS, V4L2 on Linux); MJPEG is decoded with
+# `image`, so no mozjpeg/CMake.
+nokhwa = { version = "0.10.11", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 keyring = "4.2.0"
 
@@ -37,6 +46,7 @@ lto = "thin"
 codegen-units = 4
 
 [target."cfg(windows)".dependencies]
+nokhwa = { version = "0.10.11", default-features = false, features = ["input-msmf"] }
 winreg = "0.56.0"
 
 # File dialog for the attach menu. Linux uses the desktop portal only, so
@@ -45,10 +55,12 @@ winreg = "0.56.0"
 rfd = { version = "0.18", default-features = false }
 
 [target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+nokhwa = { version = "0.10.11", default-features = false, features = ["input-v4l"] }
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 
 # Skia draws colour emoji on macOS, where FemtoVG shows empty boxes.
 [target.'cfg(target_os = "macos")'.dependencies]
+nokhwa = { version = "0.10.11", default-features = false, features = ["input-avfoundation"] }
 slint = { version = "1.19.1", features = ["renderer-skia"] }
 
 [dev-dependencies]
