@@ -117,6 +117,8 @@ export component AppWindow inherits Window {
     callback attach(string);
     callback send-sticker(string);
     callback send-poll(string, string, string, string, string);
+    callback send-location(string, string) -> bool;
+    callback open-map();
     in property <bool> show-mic;
     callback mic-pressed();
     // Scrolled to the top of the open chat.
@@ -249,6 +251,8 @@ export component AppWindow inherits Window {
                         attach(k) => { root.attach(k); }
                         send-sticker(id) => { root.send-sticker(id); }
                         send-poll(q, a, b, c, d) => { root.send-poll(q, a, b, c, d); }
+                        send-location(p, n) => { return root.send-location(p, n); }
+                        open-map => { root.open-map(); }
                         mic-pressed => { root.mic-pressed(); }
                         load-older => { root.load-older(); }
                         msg-step(id, step) => { return root.msg-step(id, step); }
