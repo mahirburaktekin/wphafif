@@ -140,12 +140,79 @@ fn filter_chips_narrow_the_list() {
     assert_eq!(t.chat_names(), vec!["Kargo"]);
     t.click("Topluluklar");
     t.refresh();
-    let mut names = t.chat_names();
-    names.sort();
-    assert_eq!(names, vec!["B Blok", "Duyurular"]);
+    // The community's header, then its groups, announcements first.
+    assert_eq!(t.chat_names(), vec!["Site Sakinleri", "Duyurular", "B Blok"]);
     t.click("Tümü");
     t.refresh();
     assert!(t.chat_names().len() >= 6);
+}
+
+#[test]
+fn community_header_folds_its_groups() {
+    let t = setup("main");
+    t.click("Topluluklar");
+    t.refresh();
+    let header = t.app.get_chats().row_data(0).unwrap();
+    assert!(header.header && !header.folded);
+    assert_eq!(header.preview, "2 grup");
+    assert!(t.app.get_chats().iter().skip(1).all(|c| c.nested && c.community.is_empty()));
+    // Clicking the header folds it: only the header stays, and stays folded.
+    t.app.invoke_chat_action("toggle-community".into(), header.id.clone());
+    assert_eq!(t.chat_names(), vec!["Site Sakinleri"]);
+    assert!(t.app.get_chats().row_data(0).unwrap().folded);
+    assert_eq!(t.s.data.lock().unwrap().folded_communities, vec![demo::COMMUNITY.to_string()]);
+    t.app.invoke_chat_action("toggle-community".into(), header.id);
+    assert_eq!(t.chat_names().len(), 3);
+    assert_eq!(t.app.get_current_chat_id(), DM);
+}
+
+#[test]
+fn mute_for_a_while_or_always() {
+    let t = setup("main");
+    let until = || t.s.data.lock().unwrap().chats[GROUP].muted_until;
+    let now = chrono::Utc::now().timestamp();
+    t.app.invoke_chat_action("mute-8h".into(), GROUP.into());
+    assert!((until() - (now + 8 * 3600)).abs() < 5);
+    t.app.invoke_chat_action("mute-1w".into(), GROUP.into());
+    assert!((until() - (now + 7 * 24 * 3600)).abs() < 5);
+    t.app.invoke_chat_action("mute".into(), GROUP.into());
+    assert_eq!(until(), i64::MAX);
+    t.app.invoke_chat_action("unmute".into(), GROUP.into());
+    assert_eq!(until(), 0);
+}
+
+#[test]
+fn failed_text_is_sent_again() {
+    let t = setup("extras");
+    assert_eq!(t.msg("a9").status, "failed");
+    let text = t.msg("a9").text.to_string();
+    t.app.invoke_msg_action("retry".into(), "a9".into(), "".into());
+    t.refresh();
+    let msgs = t.app.get_messages();
+    assert!(!msgs.iter().any(|m| m.id == "a9"));
+    let last = msgs.iter().filter(|m| m.mine).last().unwrap();
+    assert_eq!(last.text, text.as_str());
+    assert_ne!(last.status, "failed");
+}
+
+#[test]
+fn sender_numbers_come_from_pn_or_lid() {
+    let mut d = crate::store::Data::default();
+    d.lid_to_pn.insert("123@lid".into(), "905551112233@s.whatsapp.net".into());
+    assert_eq!(ui::sender_number(&d, "905554443322@s.whatsapp.net").as_deref(), Some("+905554443322"));
+    assert_eq!(ui::sender_number(&d, "905554443322:7@s.whatsapp.net").as_deref(), Some("+905554443322"));
+    assert_eq!(ui::sender_number(&d, "123@lid").as_deref(), Some("+905551112233"));
+    assert_eq!(ui::sender_number(&d, "999@lid"), None);
+}
+
+#[test]
+fn admins_only_group_shows_a_note_instead_of_the_input() {
+    let t = setup("community");
+    assert!(!t.by_label("Mesaj yaz").is_empty());
+    t.s.data.lock().unwrap().chat_mut(BLOCK).read_only = true;
+    t.refresh();
+    assert!(t.app.get_current_chat().read_only);
+    assert!(!t.by_label("Yalnızca yöneticiler mesaj gönderebilir").is_empty());
 }
 
 #[test]
@@ -153,6 +220,12 @@ fn community_chats_show_community_name() {
     let t = setup("community");
     assert_eq!(t.app.get_current_chat_id(), BLOCK);
     assert_eq!(t.app.get_current_subtitle(), "Site Sakinleri topluluğu");
+    // Under the communities view the name is on the header row; in the
+    // full list each group carries it as a tag.
+    let chats = t.app.get_chats();
+    assert!(chats.row_data(0).is_some_and(|h| h.header && h.name == "Site Sakinleri"));
+    t.click("Tümü");
+    t.refresh();
     let ann = t.app.get_chats().iter().find(|c| c.id == ANNOUNCE).unwrap();
     assert_eq!(ann.community, "Site Sakinleri");
 }

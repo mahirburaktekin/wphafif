@@ -325,6 +325,9 @@ pub struct Chat {
     /// Unix seconds until which the chat is muted; `i64::MAX` is "always".
     #[serde(default)]
     pub muted_until: i64,
+    /// Only admins may write here and we are not one.
+    #[serde(default)]
+    pub read_only: bool,
     #[serde(default)]
     pub archived: bool,
     /// JID of the community this group belongs to.
@@ -431,6 +434,9 @@ pub struct Data {
     /// Community names by community JID.
     #[serde(default)]
     pub communities: HashMap<String, String>,
+    /// Communities whose groups are hidden under their header in the list.
+    #[serde(default)]
+    pub folded_communities: Vec<String>,
     /// Community JID by group JID, for groups whose chat does not exist yet.
     #[serde(default)]
     pub group_parent: HashMap<String, String>,

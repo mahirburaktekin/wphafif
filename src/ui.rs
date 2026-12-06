@@ -1058,8 +1058,87 @@ pub fn msg_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str, extr
         }
         "forward" => crate::forward::start(app, s, &chat, vec![id]),
         "info" => crate::receipts::show(app, s, &chat, &id),
+        "retry" => {
+            // A failed text goes out again as a new message in its place.
+            let mut data = s.data.lock().unwrap();
+            let Some(m) = data.chats.get(&chat).and_then(|c| c.msgs.iter().find(|m| m.id == id)) else { return };
+            if !(m.from_me && m.failed && m.media.is_empty() && !m.text.is_empty()) {
+                return;
+            }
+            let (text, reply_to) = (m.text.clone(), m.quote.as_ref().map(|q| q.id.clone()));
+            data.delete_for_me(&chat, &id);
+            drop(data);
+            s.dirty.store(true, Ordering::Relaxed);
+            s.send(Cmd::Send { chat, text, reply_to });
+        }
+        "copy-name" | "copy-number" => {
+            let data = s.data.lock().unwrap();
+            let Some(m) = data.chats.get(&chat).and_then(|c| c.msgs.iter().find(|m| m.id == id)) else { return };
+            let text = if action == "copy-name" { Some(data.sender_name(m).to_string()) } else { sender_number(&data, &m.sender_id) };
+            drop(data);
+            let Some(text) = text else {
+                show_toast(app, "Bu kişinin numarası bilinmiyor");
+                return;
+            };
+            let ok = arboard::Clipboard::new().and_then(|mut c| c.set_text(text)).is_ok();
+            show_toast(app, if ok { "Kopyalandı" } else { "Kopyalanamadı" });
+        }
         _ => log::warn!("unknown message action {action}"),
     }
+}
+
+/// A row of the list in the communities view.
+pub enum CommunityRow<'a> {
+    Header(ChatItem),
+    Group(&'a Chat),
+}
+
+/// The communities view: each community as a header (newest activity
+/// first), followed by its groups unless folded, announcements first.
+pub fn community_rows<'a>(data: &Data, chats: &[&'a Chat], now: i64) -> Vec<CommunityRow<'a>> {
+    let mut order: Vec<&str> = Vec::new();
+    let mut groups: HashMap<&str, Vec<&'a Chat>> = HashMap::new();
+    for c in chats {
+        let Some(k) = c.community.as_deref() else { continue };
+        if !groups.contains_key(k) {
+            order.push(k);
+        }
+        groups.entry(k).or_default().push(c);
+    }
+    let mut out = Vec::new();
+    for k in order {
+        let mut list = groups.remove(k).unwrap_or_default();
+        let folded = data.folded_communities.iter().any(|f| f == k);
+        let name = data.communities.get(k).cloned().unwrap_or_else(|| "Topluluk".into());
+        let newest = list.iter().map(|c| c.last_ts).max().unwrap_or(0);
+        let unread: u32 = list.iter().filter(|c| !c.is_muted(now)).map(|c| c.unread).sum();
+        out.push(CommunityRow::Header(ChatItem {
+            id: format!("community:{k}").into(),
+            initial: initial(&name).into(),
+            preview: format!("{} grup", list.len()).into(),
+            name: name.into(),
+            time: if newest > 0 { short_time(newest) } else { String::new() }.into(),
+            unread: unread.min(i32::MAX as u32) as i32,
+            tint: tint(k),
+            group: true,
+            header: true,
+            folded,
+            ..Default::default()
+        }));
+        if !folded {
+            list.sort_by(|a, b| b.announcement.cmp(&a.announcement).then(b.last_ts.cmp(&a.last_ts)).then(a.id.cmp(&b.id)));
+            out.extend(list.into_iter().map(CommunityRow::Group));
+        }
+    }
+    out
+}
+
+/// "+905551234567" for a sender's JID, through the LID map when WhatsApp
+/// only gave the LID.
+pub fn sender_number(data: &Data, sender: &str) -> Option<String> {
+    let pn = if sender.ends_with("@lid") { data.lid_to_pn.get(sender).map(String::as_str)? } else { sender };
+    let user = pn.strip_suffix("@s.whatsapp.net")?.split(':').next()?;
+    (!user.is_empty() && user.chars().all(|c| c.is_ascii_digit())).then(|| format!("+{user}"))
 }
 
 pub fn chat_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str) {
@@ -1067,11 +1146,26 @@ pub fn chat_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str) {
     match action {
         "pin" => s.send(Cmd::PinChat { chat, pin: true }),
         "unpin" => s.send(Cmd::PinChat { chat, pin: false }),
-        "mute" => s.send(Cmd::Mute { chat, mute: true }),
-        "unmute" => s.send(Cmd::Mute { chat, mute: false }),
+        "mute" => s.send(Cmd::Mute { chat, until: i64::MAX }),
+        "mute-8h" => s.send(Cmd::Mute { chat, until: chrono::Utc::now().timestamp() + 8 * 3600 }),
+        "mute-1w" => s.send(Cmd::Mute { chat, until: chrono::Utc::now().timestamp() + 7 * 24 * 3600 }),
+        "unmute" => s.send(Cmd::Mute { chat, until: 0 }),
         "archive" => s.send(Cmd::Archive { chat, archive: true }),
         "unarchive" => s.send(Cmd::Archive { chat, archive: false }),
         "unread" => s.send(Cmd::MarkUnread { chat }),
+        "toggle-community" => {
+            let Some(k) = chat.strip_prefix("community:") else { return };
+            let mut data = s.data.lock().unwrap();
+            match data.folded_communities.iter().position(|f| f == k) {
+                Some(i) => {
+                    data.folded_communities.remove(i);
+                }
+                None => data.folded_communities.push(k.to_string()),
+            }
+            drop(data);
+            s.dirty.store(true, Ordering::Relaxed);
+            refresh(app, s);
+        }
         "translate-on" => {
             s.send(Cmd::AutoTranslate { chat: chat.clone(), on: true });
             // Also translate what is already on screen.
@@ -1130,21 +1224,41 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
     let filter = Filter::parse(&app.get_filter());
     let media_dir = s.media_dir();
 
-    let items: Vec<ChatItem> = data
-        .visible_chats(filter, &app.get_search())
-        .into_iter()
-        .take(600)
-        .map(|c| {
-            let mut item = chat_item(&data, c, now);
-            if c.id != current
-                && let Some(p) = draft_preview(&data, &c.id)
-            {
-                item.preview = p.into();
-            }
-            set_photo(&mut item, &data, &media_dir);
-            item
-        })
-        .collect();
+    let row = |c: &Chat| {
+        let mut item = chat_item(&data, c, now);
+        if c.id != current
+            && let Some(p) = draft_preview(&data, &c.id)
+        {
+            item.preview = p.into();
+        }
+        set_photo(&mut item, &data, &media_dir);
+        item
+    };
+    let visible = data.visible_chats(filter, &app.get_search());
+    let items: Vec<ChatItem> = if filter == store::Filter::Communities {
+        community_rows(&data, &visible, now)
+            .into_iter()
+            .take(600)
+            .map(|r| match r {
+                CommunityRow::Header(mut item) => {
+                    // The community's picture is stored under its own JID.
+                    let jid: SharedString = item.id.trim_start_matches("community:").into();
+                    let id = std::mem::replace(&mut item.id, jid);
+                    set_photo(&mut item, &data, &media_dir);
+                    item.id = id;
+                    item
+                }
+                CommunityRow::Group(c) => {
+                    let mut item = row(c);
+                    item.nested = true;
+                    item.community = Default::default();
+                    item
+                }
+            })
+            .collect()
+    } else {
+        visible.into_iter().take(600).map(row).collect()
+    };
     app.set_total_unread(data.total_unread(now).min(i32::MAX as u32) as i32);
 
     // Tiles of the pinned chats, and the counts on the rail.
@@ -1447,6 +1561,7 @@ pub fn chat_item(data: &Data, c: &Chat, now: i64) -> ChatItem {
         typing: c.typing_now(now).is_some(),
         last_ack: last.map(ack_level).unwrap_or(0),
         auto_translate: c.auto_translate,
+        read_only: c.read_only,
         stealth: c.stealth,
         mention: c.mentioned && c.unread > 0,
         blocked: data.is_blocked(&c.id),

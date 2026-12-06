@@ -25,7 +25,8 @@ pub enum Cmd {
     React { chat: String, id: String, emoji: String },
     PinMsg { chat: String, id: String, pin: bool },
     PinChat { chat: String, pin: bool },
-    Mute { chat: String, mute: bool },
+    /// Mute until a unix time in seconds; 0 unmutes, `i64::MAX` is "always".
+    Mute { chat: String, until: i64 },
     Archive { chat: String, archive: bool },
     MarkUnread { chat: String },
     DeleteChat { chat: String },
@@ -199,8 +200,8 @@ pub fn apply_local(s: &Arc<Shared>, cmd: &Cmd) {
             data.chat_mut(chat).pinned = *pin;
             true
         }
-        Cmd::Mute { chat, mute } => {
-            data.chat_mut(chat).muted_until = if *mute { i64::MAX } else { 0 };
+        Cmd::Mute { chat, until } => {
+            data.chat_mut(chat).muted_until = *until;
             true
         }
         Cmd::Archive { chat, archive } => {
@@ -314,9 +315,14 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
                 let r = if pin { client.chat_actions().pin_chat(&jid).await } else { client.chat_actions().unpin_chat(&jid).await };
                 r.map_err(|e| e.to_string())
             }
-            Cmd::Mute { chat, mute } => {
+            Cmd::Mute { chat, until } => {
                 let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
-                let r = if mute { client.chat_actions().mute_chat(&jid).await } else { client.chat_actions().unmute_chat(&jid).await };
+                let actions = client.chat_actions();
+                let r = match until {
+                    0 => actions.unmute_chat(&jid).await,
+                    i64::MAX => actions.mute_chat(&jid).await,
+                    until => actions.mute_chat_until(&jid, until.saturating_mul(1000)).await,
+                };
                 r.map_err(|e| e.to_string())
             }
             Cmd::Archive { chat, archive } => {
@@ -1947,9 +1953,23 @@ async fn learn_members(s: &Arc<Shared>, client: &Client, group: &Jid) {
             return;
         }
     };
+    // Only admins may write in an announcement-mode group.
+    let me: Vec<String> = [client.pn(), client.lid()].into_iter().flatten().map(|j| j.user.to_string()).collect();
+    let is_me = |j: &Jid| me.iter().any(|m| m.as_str() == j.user.as_str());
+    let admin = meta.participants.iter().any(|p| {
+        p.is_admin() && (is_me(&p.jid) || p.phone_number.as_ref().is_some_and(is_me) || p.lid.as_ref().is_some_and(is_me))
+    });
+    let read_only = meta.is_announcement && !admin;
     let mut learned = false;
+    let mut changed = false;
     {
         let mut data = s.data.lock().unwrap();
+        if let Some(chat) = data.chats.get_mut(&group.to_non_ad_string())
+            && chat.read_only != read_only
+        {
+            chat.read_only = read_only;
+            changed = true;
+        }
         let members = meta.participants.iter().map(|p| p.jid.to_non_ad_string()).collect();
         data.members.insert(group.to_non_ad_string(), members);
         for p in &meta.participants {
@@ -1962,6 +1982,9 @@ async fn learn_members(s: &Arc<Shared>, client: &Client, group: &Jid) {
     }
     if learned {
         s.merge_lid_chats();
+    }
+    if changed {
+        s.changed();
     }
 }
 
