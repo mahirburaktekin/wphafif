@@ -425,6 +425,8 @@ component LinkChips inherits HorizontalLayout {
 
 component Bubble inherits VerticalLayout {
     in property <MsgItem> msg;
+    // Inside the visible part of the message list.
+    in property <bool> on-screen: true;
     in property <length> max-bubble-width;
     callback action(string, string);
     property <length> menu-x;
@@ -604,11 +606,12 @@ component Bubble inherits VerticalLayout {
                     height: root.frame-height;
                     border-radius: root.sticker ? 0px : Theme.radius - 6px;
                     clip: true;
-                    // Animated stickers advance only while their bubble exists,
-                    // that is while it is on screen.
+                    // Animated stickers advance only while scrolled into view;
+                    // off screen they hold still and cause no redraws.
+                    property <bool> moving: msg.animated && root.on-screen && StickerAnim.playing && Settings.animate-stickers;
                     Timer {
                         interval: 80ms;
-                        running: msg.animated && StickerAnim.playing && Settings.animate-stickers;
+                        running: moving;
                         triggered => { root.anim-ms += 80; }
                     }
                     property <image> frame: msg.animated ? StickerAnim.frame(msg.id, root.anim-ms) : msg.thumb;
@@ -1195,7 +1198,7 @@ export component ChatView inherits VerticalLayout {
                 // over the bottom.
                 padding-bottom: (root.composing ? 150px : 96px) + root.capsule-extra;
                 spacing: 6px;
-                for m in root.messages: VerticalLayout {
+                for m in root.messages: entry := VerticalLayout {
                     spacing: 6px;
                     if m.day-label != "": DayLabel { text: m.day-label; }
                     row := Rectangle {
@@ -1213,6 +1216,10 @@ export component ChatView inherits VerticalLayout {
                         }
                         Bubble {
                             msg: m;
+                            // Every bubble of the open page exists, scrolled
+                            // into view or not; only the visible ones animate.
+                            on-screen: entry.y + entry.height + scroller.content-y > 0px
+                                && entry.y + scroller.content-y < scroller.visible-height;
                             max-bubble-width: scroller.visible-width * 0.66;
                             action(a, extra) => { root.msg-action(a, m.id, extra); }
                         }
