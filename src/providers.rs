@@ -6,8 +6,10 @@
 //! Like Gemini, keys go in headers only, so they never show up in URLs,
 //! logs or error messages.
 
+#[cfg(test)]
 use std::collections::HashMap;
 use std::io::BufRead;
+#[cfg(test)]
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -27,6 +29,7 @@ pub enum Provider {
 }
 
 impl Provider {
+    #[cfg(test)]
     pub const ALL: [Provider; 3] = [Provider::Gemini, Provider::Claude, Provider::OpenAi];
 
     pub fn parse(s: &str) -> Self {
@@ -106,9 +109,11 @@ impl KeyStore for OsKeys {
 }
 
 /// Keys in memory only, for tests.
+#[cfg(test)]
 #[derive(Default)]
 pub struct MemKeys(pub Mutex<HashMap<Provider, String>>);
 
+#[cfg(test)]
 impl KeyStore for MemKeys {
     fn get(&self, p: Provider) -> Result<Option<String>, String> {
         Ok(self.0.lock().unwrap().get(&p).cloned())

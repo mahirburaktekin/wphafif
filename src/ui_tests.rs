@@ -791,7 +791,7 @@ fn ai_provider_switch_keeps_keys_models_and_persona() {
 
 #[test]
 fn old_key_in_file_moves_to_the_credential_store() {
-    use crate::providers::{KeyStore, MemKeys, Provider};
+    use crate::providers::{MemKeys, Provider};
     let dir = std::env::temp_dir().join(format!("hafif-keymove-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("ai.json"), r#"{"api_key":"AIza-eski","model":"gemini-3.5-flash"}"#).unwrap();

@@ -32,6 +32,7 @@ import { AccountState, BlockedItem } from "account.slint";
 import { ScheduleState, SchedItem, ScheduleDialog, MissedDialog } from "schedule.slint";
 import { MentionState, MentionItem } from "mentions.slint";
 import { InfoState, ReceiptRow, InfoDialog } from "info.slint";
+import { MaintState, CrashDialog } from "maintenance.slint";
 import { StatusState, StatusPerson, StoryItem, StatusPage, StatusViewer } from "status.slint";
 
 export { Settings } from "theme.slint";
@@ -44,6 +45,7 @@ export { AccountState, BlockedItem }
 export { ScheduleState, SchedItem }
 export { MentionState, MentionItem }
 export { InfoState, ReceiptRow }
+export { MaintState }
 export { StatusState, StatusPerson, StoryItem }
 
 export component AppWindow inherits Window {
@@ -333,6 +335,12 @@ export component AppWindow inherits Window {
     }
 
     if StatusState.viewing: StatusViewer {
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if MaintState.crash-open && root.view == "main": CrashDialog {
         y: 0;
         width: root.width;
         height: root.height;

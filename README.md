@@ -58,3 +58,12 @@ Testler: `cargo test` (veri katmanı, WhatsApp mesaj çözümleme ve gerçek pen
 - `src/backend.rs`: WhatsApp bağlantısı ve olaylar
 - `src/store.rs`: yerel sohbet önbelleği
 - `src/ui.rs`: veriyi arayüze aktaran kısım
+
+## Sürüm yayınlama (otomatik güncelleme için)
+
+Uygulama, Ayarlar > "Güncellemeleri denetle" ile ve günde bir kez kendiliğinden GitHub'daki son sürümü (Releases) denetler. Bir sürümün kurulabilmesi için:
+
+- Etiket `vX.Y.Z` biçiminde ve `Cargo.toml`'daki sürümden büyük olmalı.
+- Sürüme şu dosyalar eklenmeli: `hafif-windows-x64.exe` (macOS: `hafif-macos-aarch64` / `hafif-macos-x86_64`, Linux: `hafif-linux-x86_64`) ve `SHA256SUMS` (`sha256sum hafif-* > SHA256SUMS`).
+
+İndirilen dosya `SHA256SUMS` ile doğrulanmadan kurulmaz. Günlük `%LOCALAPPDATA%\Hafif\hafif.log`, çökme raporları `%LOCALAPPDATA%\Hafif\crashes\` içinde.
