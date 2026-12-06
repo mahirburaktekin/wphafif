@@ -24,6 +24,7 @@ export global ViewerState {
     in property <bool> video;
     in property <bool> loading;
     in property <bool> pinned;
+    in property <bool> starred;
     in property <[ViewerThumb]> thumbs;
     // Index of the open item in thumbs.
     in property <int> current;
@@ -235,6 +236,13 @@ export component MediaViewer inherits Rectangle {
             active: ViewerState.pinned;
             icon: "M5.5 2 L10.5 2 M6.5 2 L6.5 7 L4 9.5 L12 9.5 L9.5 7 L9.5 2 M8 9.5 L8 14.5";
             clicked => { ViewerState.action("pin"); }
+        }
+        ToolButton {
+            y: 7px;
+            label: ViewerState.starred ? "Yıldızı kaldır" : "Yıldızla";
+            active: ViewerState.starred;
+            icon: "M8 1.8 L9.8 5.6 L13.9 6.1 L10.9 8.9 L11.7 13 L8 11 L4.3 13 L5.1 8.9 L2.1 6.1 L6.2 5.6 Z";
+            clicked => { ViewerState.action("star"); }
         }
         ToolButton {
             y: 7px;

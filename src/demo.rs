@@ -272,6 +272,28 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
     }
     app.set_connection_status("Çevrimiçi".into());
     app.set_online(true);
+    if mode == "stars" {
+        // A few starred messages, with the list open (HAFIF_DEMO=stars).
+        let picks: Vec<(String, String, i64)> = {
+            let data = shared.data.lock().unwrap();
+            [DM, GROUP]
+                .iter()
+                .flat_map(|c| data.chats.get(*c).into_iter().flat_map(|ch| ch.msgs.iter().rev().take(2).map(|m| (c.to_string(), m.id.clone(), m.ts))))
+                .collect()
+        };
+        for (chat, id, ts) in picks {
+            crate::star::from_phone(shared, &chat, &id, true, ts);
+        }
+        shared.save_if_dirty();
+        let weak = app.as_weak();
+        slint::Timer::single_shot(std::time::Duration::from_millis(300), move || {
+            if let Some(app) = weak.upgrade() {
+                let g = app.global::<crate::StarState>();
+                g.set_open(true);
+                g.invoke_opened();
+            }
+        });
+    }
     if mode == "extras" {
         // Shows the jump button, a reply bar and the copy toast together.
         app.set_toast("Kopyalandı".into());
