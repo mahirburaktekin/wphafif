@@ -33,6 +33,9 @@ pub struct Shared {
     /// Whether incoming messages in the open chat count as read.
     pub focused: AtomicBool,
     pub dirty: AtomicBool,
+    /// Bumped after each part of history from the phone, so a chat whose
+    /// start was reached is read again.
+    pub history_gen: std::sync::atomic::AtomicU64,
     /// Gemini settings, suggestions and assistant notes.
     pub ai: crate::ai::Ai,
     refresh_pending: AtomicBool,
@@ -55,6 +58,7 @@ impl Shared {
             presence: Mutex::new(HashMap::new()),
             focused: AtomicBool::new(true),
             dirty: AtomicBool::new(merged),
+            history_gen: Default::default(),
             ai: crate::ai::Ai::load(cache_path.parent().unwrap_or(std::path::Path::new("."))),
             refresh_pending: AtomicBool::new(false),
             tx: Mutex::new(None),
@@ -251,6 +255,10 @@ struct Models {
     last_older: Option<std::time::Instant>,
     /// The open chat whose first message is on screen: nothing older to read.
     chat_start: Option<String>,
+    /// `Shared::history_gen` when `chat_start` was set.
+    start_gen: u64,
+    /// Oldest message id we asked the phone to go back from, by chat.
+    phone_asked: HashMap<String, String>,
     /// Chats already read up to `MAX_MESSAGES_PER_CHAT` this session.
     filled: std::collections::HashSet<String>,
     /// Chat, first unread message and how many were unread when the chat
@@ -615,7 +623,7 @@ fn load_older(app: &AppWindow, s: &Arc<Shared>) {
     // more database reads once the start of the chat was reached.
     let now = std::time::Instant::now();
     let busy = MODELS.with_borrow(|m| {
-        m.chat_start.as_deref() == Some(chat.as_str())
+        (m.chat_start.as_deref() == Some(chat.as_str()) && m.start_gen == s.history_gen.load(Ordering::Relaxed))
             || m.last_older.is_some_and(|t| now.duration_since(t) < std::time::Duration::from_millis(OLDER_GAP_MS))
     });
     if busy {
@@ -637,7 +645,12 @@ fn load_older(app: &AppWindow, s: &Arc<Shared>) {
         })
     };
     if hidden == 0 && s.load_older(&chat, 200) == 0 {
-        MODELS.with_borrow_mut(|m| m.chat_start = Some(chat));
+        ask_phone_for_older(s, &chat);
+        let generation = s.history_gen.load(Ordering::Relaxed);
+        MODELS.with_borrow_mut(|m| {
+            m.chat_start = Some(chat);
+            m.start_gen = generation;
+        });
         return;
     }
     MODELS.with_borrow_mut(|m| m.limit += PAGE);
@@ -650,6 +663,30 @@ fn load_older(app: &AppWindow, s: &Arc<Shared>) {
     if over > 0 {
         slide_window(&chat, s, -(over as isize));
         refresh(app, s);
+    }
+}
+
+/// Past the oldest message on this computer, asks the phone for older
+/// ones, once per oldest message. They arrive later as a history part.
+fn ask_phone_for_older(s: &Arc<Shared>, chat: &str) {
+    let oldest = {
+        let data = s.data.lock().unwrap();
+        let Some(c) = data.chats.get(chat) else { return };
+        let Some(m) = c.msgs.iter().find(|m| !m.id.starts_with("hs-") && !m.id.starts_with("local-")) else {
+            return;
+        };
+        (m.id.clone(), m.from_me, m.ts)
+    };
+    let fresh = MODELS.with_borrow_mut(|m| {
+        if m.phone_asked.get(chat) == Some(&oldest.0) {
+            return false;
+        }
+        m.phone_asked.insert(chat.to_string(), oldest.0.clone());
+        true
+    });
+    if fresh {
+        let (id, from_me, ts) = oldest;
+        s.send(Cmd::FetchHistory { chat: chat.to_string(), id, from_me, ts });
     }
 }
 
