@@ -351,6 +351,9 @@ pub struct Chat {
     /// Disappearing messages timer in seconds, 0 when off.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub ephemeral: u32,
+    /// Ids of the phone's chat lists (labels) this chat is in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
     #[serde(skip)]
     pub typing: Option<Typing>,
 }
@@ -386,6 +389,13 @@ impl Chat {
     fn find_mut(&mut self, id: &str) -> Option<&mut Msg> {
         self.msgs.iter_mut().rev().find(|m| m.id == id)
     }
+}
+
+/// One of the phone's chat lists (WhatsApp labels).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Label {
+    pub id: String,
+    pub name: String,
 }
 
 /// Which chats the list shows.
@@ -458,6 +468,12 @@ pub struct Data {
     /// Stickers favourited on the phone ("fav-…" ids), newest first.
     #[serde(default)]
     pub favorite_stickers: Vec<String>,
+    /// The phone's chat lists ("Listeler", labels), in the phone's order.
+    #[serde(default)]
+    pub labels: Vec<Label>,
+    /// The phone's "Favoriler" list, chat ids in its order.
+    #[serde(default)]
+    pub favorite_chats: Vec<String>,
     /// Unsent text per chat, kept across restarts.
     #[serde(default)]
     pub drafts: HashMap<String, String>,
@@ -477,6 +493,9 @@ pub struct Data {
     /// Chats (phone-number JIDs where known) the user blocked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked: Vec<String>,
+    /// Privacy settings as WhatsApp has them: (what, who), in Turkish.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub privacy: Vec<(String, String)>,
     /// Removals and moves not yet written to disk.
     #[serde(skip)]
     pub disk_ops: Vec<DiskOp>,
@@ -917,6 +936,46 @@ impl Data {
     }
 
     /// Chats for the list: pinned first, then newest first.
+    /// Replaces the chat lists and who is in them with the phone's.
+    /// `members` pairs a label id with a chat JID. Returns whether
+    /// anything changed.
+    pub fn set_labels(&mut self, labels: Vec<Label>, members: &[(String, String)]) -> bool {
+        let mut by_chat: HashMap<String, Vec<String>> = HashMap::new();
+        for (label, jid) in members {
+            if labels.iter().any(|l| &l.id == label) {
+                by_chat.entry(self.chat_id(jid)).or_default().push(label.clone());
+            }
+        }
+        let mut changed = self.labels != labels;
+        self.labels = labels;
+        for c in self.chats.values_mut() {
+            let mut now = by_chat.remove(&c.id).unwrap_or_default();
+            now.sort();
+            now.dedup();
+            if c.labels != now {
+                c.labels = now;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// The lists the rail offers: favourites first when there are any,
+    /// then the phone's labels. Keys are "favorites" or the label id.
+    pub fn chat_lists(&self) -> Vec<Label> {
+        let fav = (!self.favorite_chats.is_empty()).then(|| Label { id: "favorites".into(), name: "Favoriler".into() });
+        fav.into_iter().chain(self.labels.iter().cloned()).collect()
+    }
+
+    /// Whether a chat is in the list `key` (see [`Self::chat_lists`]).
+    pub fn in_list(&self, key: &str, c: &Chat) -> bool {
+        if key == "favorites" {
+            self.favorite_chats.iter().any(|f| *f == c.id)
+        } else {
+            c.labels.iter().any(|l| l == key)
+        }
+    }
+
     pub fn visible_chats(&self, filter: Filter, search: &str) -> Vec<&Chat> {
         let search = search.to_lowercase();
         let mut out: Vec<&Chat> = self
@@ -1110,6 +1169,23 @@ mod tests {
         assert!(d.disk_ops.contains(&DiskOp::DeleteMsg { chat: DM.into(), id: "theirs".into() }));
         // Expired messages read back from disk are dropped too.
         assert_eq!(d.merge_older(DM, vec![Msg { expires: 1, ..msg("ancient", false, 5) }]), 0);
+    }
+
+    #[test]
+    fn phone_lists_pick_their_chats() {
+        let mut d = Data::default();
+        d.chat_mut("a@s.whatsapp.net");
+        d.chat_mut("b@g.us");
+        let labels = vec![Label { id: "1".into(), name: "İş".into() }];
+        assert!(d.set_labels(labels.clone(), &[("1".into(), "b@g.us".into()), ("9".into(), "a@s.whatsapp.net".into())]));
+        assert!(!d.set_labels(labels, &[("1".into(), "b@g.us".into())]), "same again changes nothing");
+        assert!(d.in_list("1", &d.chats["b@g.us"]) && !d.in_list("1", &d.chats["a@s.whatsapp.net"]));
+        assert_eq!(d.chat_lists().len(), 1);
+        d.favorite_chats = vec!["a@s.whatsapp.net".into()];
+        assert_eq!(d.chat_lists()[0].name, "Favoriler");
+        assert!(d.in_list("favorites", &d.chats["a@s.whatsapp.net"]));
+        assert!(d.set_labels(Vec::new(), &[]));
+        assert!(d.chats["b@g.us"].labels.is_empty());
     }
 
     #[test]

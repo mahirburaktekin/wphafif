@@ -162,6 +162,21 @@ fn filter_chips_narrow_the_list() {
 }
 
 #[test]
+fn phone_lists_in_the_rail_narrow_the_list() {
+    let t = setup("main");
+    t.click("Liste: İş");
+    t.refresh();
+    assert_eq!(t.chat_names(), vec!["Halı saha"]);
+    assert_eq!(t.app.get_list_name(), "İş");
+    t.click("Liste: Favoriler");
+    t.refresh();
+    assert_eq!(t.chat_names(), vec!["Ayşe"]);
+    t.click("Tümü");
+    t.refresh();
+    assert_eq!(t.app.get_list_name(), "");
+}
+
+#[test]
 fn keyboard_shortcuts_move_between_chats_and_pages() {
     use slint::platform::Key;
     let t = setup("main");

@@ -78,6 +78,8 @@ pub enum Cmd {
     /// viewer afterwards.
     FetchStatus { id: String, open: bool },
     StatusReply { id: String, text: String },
+    /// Profile pictures of people with statuses (who may have no chat).
+    StatusAvatars { keys: Vec<String> },
     /// Something that happens to a call (see `call::step`).
     Call(crate::call::Ev),
     Quit,
@@ -575,6 +577,14 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
                 crate::status::reply(s.clone(), Some(client), id, text).await;
                 Ok(())
             }
+            Cmd::StatusAvatars { keys } => {
+                for k in &keys {
+                    fetch_avatar(&s, &client, k, 24 * 3600).await;
+                }
+                let s2 = s.clone();
+                s.ui_do(move |app| crate::status::refresh(&app, &s2));
+                Ok(())
+            }
             Cmd::Call(ev) => {
                 crate::call::handle(s.clone(), client, ev).await;
                 Ok(())
@@ -730,6 +740,7 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
                 app.set_online(true);
                 app.set_view("main".into());
             });
+            refresh_labels(s, client);
             let s = s.clone();
             let client = client.clone();
             tokio::spawn(async move {
@@ -744,6 +755,7 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
                 }
                 load_groups(s.clone(), client.clone()).await;
                 crate::account::load_blocklist(&s, &client).await;
+                crate::account::load_privacy(&s, &client).await;
                 sync_contacts(s.clone(), client.clone()).await;
                 sync_stars(s.clone(), client.clone()).await;
                 sync_stickers(s.clone(), client.clone()).await;
@@ -793,6 +805,18 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
             data.chat_mut(&id).muted_until = until;
             drop(data);
             s.changed();
+        }
+        Event::LabelEditUpdate(_) | Event::LabelAssociationUpdate(_) => refresh_labels(s, client),
+        Event::FavoritesUpdate(f) => {
+            let mut data = s.data.lock().unwrap();
+            let ids: Vec<String> =
+                f.action.favorites.iter().filter_map(|x| x.id.as_deref()).map(|j| data.chat_id(j)).collect();
+            log::info!("Favoriler listesi: {} sohbet", ids.len());
+            if data.favorite_chats != ids {
+                data.favorite_chats = ids;
+                drop(data);
+                s.changed();
+            }
         }
         Event::ArchiveUpdate(a) => {
             let mut data = s.data.lock().unwrap();
@@ -922,6 +946,48 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
         }
         _ => {}
     }
+}
+
+static LABELS_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Reads the phone's chat lists (labels) and who is in them from the
+/// library's synced store. Changes come in bursts, so one read follows
+/// a short pause.
+fn refresh_labels(s: &Arc<Shared>, client: &Arc<Client>) {
+    if LABELS_PENDING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let (s, client) = (s.clone(), client.clone());
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        LABELS_PENDING.store(false, Ordering::SeqCst);
+        let view = match client.labels().view().await {
+            Ok(v) => v,
+            Err(e) => {
+                log::warn!("Listeler (etiketler) okunamadı: {e}");
+                return;
+            }
+        };
+        let mut labels: Vec<_> = view
+            .labels
+            .iter()
+            .filter(|l| l.is_active != Some(false) && !l.name.trim().is_empty())
+            .collect();
+        labels.sort_by_key(|l| l.order_index.unwrap_or(i32::MAX));
+        let labels: Vec<store::Label> =
+            labels.into_iter().map(|l| store::Label { id: l.id.clone(), name: l.name.clone() }).collect();
+        let members: Vec<(String, String)> =
+            view.memberships.iter().map(|m| (m.label_id.clone(), m.chat_jid.to_non_ad_string())).collect();
+        log::info!(
+            "Listeler (etiketler): {} liste, {} sohbet bağı, durum={:?}",
+            labels.len(),
+            members.len(),
+            view.sync_state
+        );
+        if s.data.lock().unwrap().set_labels(labels, &members) {
+            s.changed();
+        }
+    });
 }
 
 async fn set_presence(client: &Client, online: bool) -> Result<(), String> {
