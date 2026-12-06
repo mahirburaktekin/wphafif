@@ -35,6 +35,7 @@ import { InfoState, ReceiptRow, InfoDialog } from "info.slint";
 import { MaintState, CrashDialog } from "maintenance.slint";
 import { StatusState, StatusPerson, StoryItem, StatusPage, StatusViewer } from "status.slint";
 import { ViewerState, ViewerThumb, MediaViewer } from "viewer.slint";
+import { VideoState } from "video.slint";
 
 export { Settings, BackgroundItem } from "theme.slint";
 export { ChatItem, MsgItem, StickerItem } from "types.slint";
@@ -49,6 +50,7 @@ export { InfoState, ReceiptRow }
 export { MaintState }
 export { StatusState, StatusPerson, StoryItem }
 export { ViewerState, ViewerThumb }
+export { VideoState }
 
 export component AppWindow inherits Window {
     in property <int> total-unread;
@@ -62,6 +64,11 @@ export component AppWindow inherits Window {
     // The system title bar does not match the glass look; ours replaces it.
     no-frame: true;
     icon: @image-url("assets/icon-256.png");
+    // Closing the status viewer stops a playing status video.
+    property <bool> status-viewing: StatusState.viewing;
+    changed status-viewing => {
+        if !self.status-viewing { VideoState.close(); }
+    }
 
     in property <bool> is-maximized;
     callback drag-window();

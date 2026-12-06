@@ -864,6 +864,7 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     crate::mentions::install(app, shared);
     crate::status::install(app, shared);
     crate::viewer::install(app, shared);
+    crate::video::install(app);
 
     // "typing…" fades out by itself after a few seconds.
     let s = shared.clone();

@@ -3,6 +3,7 @@
 
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+import { VideoState, VideoPane } from "video.slint";
 import { Avatar, Glass, GlassField, PrimaryButton } from "widgets.slint";
 import { MenuRow } from "controls.slint";
 import { PickItem } from "forward.slint";
@@ -460,7 +461,10 @@ export component StatusViewer inherits Rectangle {
         }
     }
 
-    changed cur => { root.progress = 0; }
+    changed cur => {
+        root.progress = 0;
+        VideoState.close();
+    }
 
     Timer {
         interval: 50ms;
@@ -516,7 +520,11 @@ export component StatusViewer inherits Rectangle {
         hold := TouchArea {
             clicked => { root.go(self.mouse-x < self.width / 3 ? -1 : 1); }
         }
-        if root.cur.kind == "video": Rectangle {
+        if root.cur.kind == "video" && VideoState.active: VideoPane {
+            width: parent.width;
+            height: parent.height;
+        }
+        if root.cur.kind == "video" && !VideoState.active: Rectangle {
             width: 72px;
             height: 72px;
             border-radius: 36px;
