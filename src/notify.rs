@@ -29,13 +29,28 @@ pub fn configure(enabled: bool, preview: bool) {
     PREVIEW.store(preview, Ordering::Relaxed);
 }
 
-/// Notifications come from Hafif (with its name and icon) instead of
-/// Finder when the app runs from its bundle. Call once at startup.
+/// Notifications come from Hafif (with its name and icon) when the app runs
+/// from its bundle. Call once at startup.
 pub fn init() {
     #[cfg(target_os = "macos")]
-    if std::env::current_exe().is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS")) {
-        let _ = notify_rust::set_application("app.hafif.desktop");
+    {
+        let bundled = std::env::current_exe().is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS"));
+        let _ = notify_rust::set_application(&sender(bundled, std::env::var("__CFBundleIdentifier").ok()));
     }
+}
+
+/// The app notifications are sent as. Outside the bundle one must be set
+/// too: otherwise the notification library looks up an app named
+/// "use_default" with AppleScript and macOS asks the user where it is.
+/// The app that started Hafif (Terminal, …) is used, else Finder.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn sender(bundled: bool, launcher: Option<String>) -> String {
+    if bundled {
+        return "app.hafif.desktop".into();
+    }
+    launcher
+        .filter(|id| !id.is_empty() && id.as_str() != "app.hafif.desktop")
+        .unwrap_or_else(|| "com.apple.Finder".into())
 }
 
 /// Opens the chat of a clicked notification in `app`.
@@ -165,5 +180,15 @@ mod tests {
         let b = body_for(&long, true);
         assert_eq!(b.chars().count(), MAX_BODY + 1);
         assert!(b.ends_with('…'));
+    }
+
+    #[test]
+    fn sender_is_always_a_real_app() {
+        assert_eq!(sender(true, Some("com.apple.Terminal".into())), "app.hafif.desktop");
+        assert_eq!(sender(false, Some("com.apple.Terminal".into())), "com.apple.Terminal");
+        assert_eq!(sender(false, None), "com.apple.Finder");
+        assert_eq!(sender(false, Some(String::new())), "com.apple.Finder");
+        // Hafif's own id is only there inside the bundle.
+        assert_eq!(sender(false, Some("app.hafif.desktop".into())), "com.apple.Finder");
     }
 }
