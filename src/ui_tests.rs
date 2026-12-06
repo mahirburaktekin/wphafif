@@ -536,7 +536,8 @@ fn received_sticker_shows_picture() {
     let st = t.msg("st0");
     assert_eq!(st.media, "sticker");
     assert!(st.has_thumb);
-    assert_eq!(st.thumb.size().width, 512);
+    // Decoded no larger than a bubble needs.
+    assert_eq!(st.thumb.size().width, 480);
 }
 
 #[test]

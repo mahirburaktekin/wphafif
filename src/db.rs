@@ -18,7 +18,9 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
-use crate::store::{Chat, Data, DiskOp, MAX_MESSAGES_PER_CHAT, Msg, STARTUP_MESSAGES_PER_CHAT};
+use crate::store::{Chat, Data, DiskOp, Msg, STARTUP_MESSAGES_PER_CHAT};
+#[cfg(test)]
+use crate::store::MAX_MESSAGES_PER_CHAT;
 
 /// What was last written, to find what changed since.
 #[derive(Default)]
