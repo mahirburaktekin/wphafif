@@ -282,6 +282,27 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
             }
         });
     }
+    if mode == "photos" {
+        // A long chat of photos, to try scrolling and memory.
+        let dir = shared.media_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let now = chrono::Utc::now().timestamp();
+        let big = image::RgbImage::from_fn(720, 960, |x, y| image::Rgb([(x / 3) as u8, (y / 4) as u8, ((x + y) / 7) as u8]));
+        let small = image::imageops::thumbnail(&big, 75, 100);
+        let mut data = shared.data.lock().unwrap();
+        for k in 0..400 {
+            let id = format!("photo-{k}");
+            let stem = crate::backend::media_stem(&id);
+            let _ = big.save(crate::media::preview_path(&dir, &id));
+            let _ = small.save(dir.join(format!("{stem}.jpg")));
+            let mut m = msg(&id, k % 2 == 0, "Ayşe", "", now - 4000 + k as i64 * 10);
+            m.media = "image".into();
+            m.has_thumb = true;
+            m.width = 720;
+            m.height = 960;
+            data.add_msg(DM, m);
+        }
+    }
     if mode.starts_with("voice") {
         // Real files, so the notes play in the demo.
         let _ = std::fs::create_dir_all(shared.media_dir());

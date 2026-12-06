@@ -236,6 +236,9 @@ struct Models {
     /// bubble is a live UI element, so a chat opens with one page and grows
     /// a page at a time when scrolled to the top.
     limit: usize,
+    /// The newest message on screen when the window was slid up past
+    /// `MAX_SHOWN` rows; None shows the chat up to its newest message.
+    to_id: Option<String>,
     toast_timer: Option<slint::Timer>,
     typing_timer: Option<slint::Timer>,
     draft_timer: Option<slint::Timer>,
@@ -589,6 +592,10 @@ const OLDER_GAP_MS: u64 = 250;
 
 /// Bubbles added to the open chat at a time.
 pub const PAGE: usize = 60;
+/// The most bubbles on screen at once. Scrolling further up drops the
+/// newest ones from the bottom, and scrolling back down brings them back,
+/// so a long scroll never holds more than this many live rows.
+pub const MAX_SHOWN: usize = 150;
 
 /// Keys of `Models::thumbs` that are photo files (the others are profile
 /// pictures and stickers).
@@ -615,8 +622,19 @@ fn load_older(app: &AppWindow, s: &Arc<Shared>) {
     }
     MODELS.with_borrow_mut(|m| m.last_older = Some(now));
     let offset = app.invoke_bottom_offset();
-    let in_memory = s.data.lock().unwrap().chats.get(&chat).map_or(0, |c| c.msgs.len());
-    let hidden = MODELS.with_borrow(|m| in_memory.saturating_sub(m.limit));
+    // Messages above the first one on screen.
+    let hidden = {
+        let data = s.data.lock().unwrap();
+        let Some(c) = data.chats.get(&chat) else { return };
+        MODELS.with_borrow(|m| {
+            let end = m
+                .to_id
+                .as_ref()
+                .and_then(|id| c.msgs.iter().rposition(|x| x.id == *id))
+                .map_or(c.msgs.len(), |i| i + 1);
+            end.saturating_sub(m.limit)
+        })
+    };
     if hidden == 0 && s.load_older(&chat, 200) == 0 {
         MODELS.with_borrow_mut(|m| m.chat_start = Some(chat));
         return;
@@ -625,6 +643,74 @@ fn load_older(app: &AppWindow, s: &Arc<Shared>) {
     refresh(app, s);
     app.set_show_jump(false);
     app.invoke_keep_bottom_offset(offset);
+    // Past the cap, the newest rows (far below the view) go, so the window
+    // slides up instead of growing. The view keeps its place from the top.
+    let over = MODELS.with_borrow(|m| m.limit.saturating_sub(MAX_SHOWN));
+    if over > 0 {
+        slide_window(&chat, s, -(over as isize));
+        refresh(app, s);
+    }
+}
+
+/// Moves the bottom of the window of shown messages by `by` messages
+/// (negative: towards older) and shrinks or grows `limit` to match.
+fn slide_window(chat: &str, s: &Arc<Shared>, by: isize) {
+    let data = s.data.lock().unwrap();
+    let Some(c) = data.chats.get(chat) else { return };
+    MODELS.with_borrow_mut(|m| {
+        let end = m
+            .to_id
+            .as_ref()
+            .and_then(|id| c.msgs.iter().rposition(|x| x.id == *id))
+            .map_or(c.msgs.len(), |i| i + 1);
+        let new_end = (end as isize + by).clamp(1, c.msgs.len() as isize) as usize;
+        m.to_id = (new_end < c.msgs.len()).then(|| c.msgs[new_end - 1].id.clone());
+        if by < 0 {
+            m.limit = m.limit.saturating_sub(end - new_end).max(PAGE);
+        } else {
+            m.limit += new_end - end;
+        }
+    });
+}
+
+/// Scrolled to the bottom of a window slid up: brings back a page of newer
+/// messages below and drops as many from the top, keeping the view.
+fn load_newer(app: &AppWindow, s: &Arc<Shared>) {
+    let chat = app.get_current_chat_id().to_string();
+    let now = std::time::Instant::now();
+    let busy = MODELS.with_borrow(|m| {
+        m.to_id.is_none()
+            || m.last_older.is_some_and(|t| now.duration_since(t) < std::time::Duration::from_millis(OLDER_GAP_MS))
+    });
+    if chat.is_empty() || busy {
+        return;
+    }
+    MODELS.with_borrow_mut(|m| {
+        m.last_older = Some(now);
+        m.chat_start = None;
+    });
+    slide_window(&chat, s, PAGE as isize);
+    refresh(app, s);
+    let offset = app.invoke_bottom_offset();
+    MODELS.with_borrow_mut(|m| m.limit = m.limit.min(MAX_SHOWN));
+    refresh(app, s);
+    app.invoke_keep_bottom_offset(offset);
+}
+
+/// The jump button: back to the newest messages.
+fn load_newest(app: &AppWindow, s: &Arc<Shared>) {
+    let windowed = MODELS.with_borrow_mut(|m| {
+        let was = m.to_id.take().is_some();
+        if was {
+            m.limit = PAGE;
+            m.chat_start = None;
+        }
+        was
+    });
+    if windowed {
+        refresh(app, s);
+    }
+    app.invoke_scroll_to_bottom();
 }
 
 pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
@@ -642,6 +728,20 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
         app.on_load_older(move || {
             if let Some(app) = weak.upgrade() {
                 load_older(&app, &s);
+            }
+        });
+        let s = shared.clone();
+        let weak = app.as_weak();
+        app.on_load_newer(move || {
+            if let Some(app) = weak.upgrade() {
+                load_newer(&app, &s);
+            }
+        });
+        let s = shared.clone();
+        let weak = app.as_weak();
+        app.on_load_newest(move || {
+            if let Some(app) = weak.upgrade() {
+                load_newest(&app, &s);
             }
         });
     }
@@ -1454,19 +1554,33 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
         if m.shown.0 != key.0 || m.limit == 0 {
             m.limit = PAGE;
             m.chat_start = None;
+            m.to_id = None;
         }
+        // Own new message: back to the newest.
+        if m.shown.0 == key.0 && m.shown != key && chat.msgs.last().is_some_and(|x| x.from_me) {
+            m.to_id = None;
+        }
+        let end = m
+            .to_id
+            .as_ref()
+            .and_then(|id| chat.msgs.iter().rposition(|x| x.id == *id))
+            .map_or(chat.msgs.len(), |i| i + 1);
+        if end == chat.msgs.len() {
+            m.to_id = None;
+        }
+        app.set_windowed(m.to_id.is_some());
         // The first unread message and a few before it are on screen.
         let mark = m.unread_mark.clone().filter(|(c, _, _)| *c == chat.id);
         let mark_at = mark.as_ref().and_then(|(_, id, _)| chat.msgs.iter().position(|x| x.id == *id));
         if let Some(i) = mark_at {
             m.limit = m.limit.max((chat.msgs.len() - i + 3).min(UNREAD_PAGE_MAX));
         }
-        let from = chat.msgs.len().saturating_sub(m.limit);
+        let from = end.saturating_sub(m.limit);
         // Full pictures for the newest media and those scrolled near the
         // view; the rest show their small thumbnail until they come near.
         let mut sharp: std::collections::HashSet<String> = m.hot.iter().cloned().collect();
         sharp.extend(
-            chat.msgs[from.min(chat.msgs.len())..]
+            chat.msgs[from..end]
                 .iter()
                 .rev()
                 .filter(|x| !x.media.is_empty() && !x.deleted)
@@ -1479,7 +1593,7 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
         let mut msgs = message_items_from(
             &data,
             chat,
-            from,
+            from..end,
             now,
             |msg| {
                 let shown = shown_media(
@@ -1519,7 +1633,7 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
         if switched {
             to_unread = mark.as_ref().map(|(_, _, n)| *n as i32);
         }
-        if switched || own_last || was_at_bottom {
+        if switched || own_last || (was_at_bottom && m.to_id.is_none()) {
             true
         } else {
             // Something arrived while the user reads older messages: leave
@@ -1868,21 +1982,22 @@ pub fn message_items(
     card_thumb: impl FnMut(&Msg) -> Option<Image>,
     is_animated: impl Fn(&Msg) -> bool,
 ) -> Vec<MsgItem> {
-    message_items_from(data, c, 0, now, media, card_thumb, is_animated)
+    message_items_from(data, c, 0..c.msgs.len(), now, media, card_thumb, is_animated)
 }
 
-/// The bubbles for `c`'s messages from index `from` on.
+/// The bubbles for `c`'s messages in `range`.
 pub fn message_items_from(
     data: &Data,
     c: &Chat,
-    from: usize,
+    range: std::ops::Range<usize>,
     now: i64,
     mut media: impl FnMut(&Msg) -> MediaShown,
     mut card_thumb: impl FnMut(&Msg) -> Option<Image>,
     is_animated: impl Fn(&Msg) -> bool,
 ) -> Vec<MsgItem> {
     let group = c.is_group();
-    let msgs = &c.msgs[from.min(c.msgs.len())..];
+    let end = range.end.min(c.msgs.len());
+    let msgs = &c.msgs[range.start.min(end)..end];
     let mut out = Vec::with_capacity(msgs.len());
     let mut prev_day = None;
     let mut prev_sender: Option<&str> = None;

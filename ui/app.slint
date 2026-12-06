@@ -127,6 +127,9 @@ export component AppWindow inherits Window {
     callback mic-pressed();
     // Scrolled to the top of the open chat.
     callback load-older();
+    callback load-newer();
+    callback load-newest();
+    in property <bool> windowed;
     // See ChatView.msg-step.
     pure callback msg-step(string, int) -> string;
     // Files are being dragged over the window.
@@ -344,6 +347,9 @@ export component AppWindow inherits Window {
                             open-map => { root.open-map(); }
                             mic-pressed => { root.mic-pressed(); }
                             load-older => { root.load-older(); }
+                            load-newer => { root.load-newer(); }
+                            load-newest => { root.load-newest(); }
+                            windowed: root.windowed;
                             msg-step(id, step) => { return root.msg-step(id, step); }
                         }
                         if root.current-chat-id == "": Splash {
