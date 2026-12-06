@@ -11,6 +11,7 @@ mod backend;
 mod call_video;
 mod db;
 mod demo;
+mod emoji;
 mod forward;
 mod maintenance;
 mod memreport;

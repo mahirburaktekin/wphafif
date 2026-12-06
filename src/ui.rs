@@ -902,6 +902,7 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     crate::status::install(app, shared);
     crate::viewer::install(app, shared);
     crate::star::install(app, shared);
+    crate::emoji::install(app, shared);
     crate::video::install(app);
     crate::call::install(app, shared);
 

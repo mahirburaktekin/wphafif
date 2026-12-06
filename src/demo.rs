@@ -425,6 +425,16 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
         ui::msg_action(app, shared, "forward", "a3", "");
         app.global::<crate::ForwardState>().invoke_toggle(GROUP.into());
     }
+    if mode == "emoji" || mode == "emoji-search" {
+        // The emoji picker open over the chat (HAFIF_DEMO=emoji|emoji-search).
+        app.set_draft("Çok güzel ".into());
+        let g = app.global::<crate::EmojiState>();
+        g.invoke_open_for("".into());
+        if mode == "emoji-search" {
+            g.set_query("kalp".into());
+            g.invoke_search("kalp".into());
+        }
+    }
     if mode == "extras" {
         ui::msg_action(app, shared, "reply", "a6", "");
         app.set_draft("Yarın görüşürüz".into());

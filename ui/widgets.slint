@@ -341,6 +341,11 @@ export component ComposeField inherits Rectangle {
         input.focus();
     }
 
+    // Caret after the last character (after an emoji was added there).
+    public function caret-to-end() {
+        input.set-selection-offsets(2147483647, 2147483647);
+    }
+
     if root.text == "": Text {
         width: parent.width;
         height: parent.height;

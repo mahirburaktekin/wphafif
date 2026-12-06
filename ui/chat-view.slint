@@ -12,6 +12,7 @@ import { CallState, CallIcons } from "call.slint";
 import { ScheduleState, ScheduledBubble, ClockIcon } from "schedule.slint";
 import { MentionState, MentionRow } from "mentions.slint";
 import { StarIcon } from "starred.slint";
+import { EmojiState, EmojiPanel } from "emoji.slint";
 
 // Small "gizli" pill in the chat's title bar while stealth mode hides
 // receipts or typing there.
@@ -523,6 +524,7 @@ component Bubble inherits VerticalLayout {
                 MenuPanel {
                     if !msg.deleted: ReactionBar {
                         picked(e) => { root.action("react", e); }
+                        more => { EmojiState.open-for(msg.id); }
                     }
                     if !msg.deleted: MenuDivider { }
                     if msg.status == "failed" && msg.media == "" && msg.text != "": MenuRow {
@@ -928,7 +930,7 @@ component Bubble inherits VerticalLayout {
             background: #16224ae8;
             border-width: 1px;
             border-color: Theme.edge;
-            rt := Text { text: msg.reactions; color: Theme.text; font-size: 13px; font-family: "Segoe UI Emoji"; }
+            rt := Text { text: msg.reactions; color: Theme.text; font-size: 13px; font-family: EmojiState.font; }
         }
     }
 }
@@ -1514,6 +1516,21 @@ export component ChatView inherits VerticalLayout {
                         clicked => { sticker-menu.show(); }
                     }
                 }
+                VerticalLayout {
+                    alignment: end;
+                    ToolButton {
+                        icon: Icons.smile;
+                        label: "Emoji";
+                        active: EmojiState.open && EmojiState.react-to == "";
+                        clicked => {
+                            if EmojiState.open {
+                                EmojiState.close();
+                            } else {
+                                EmojiState.open-for("");
+                            }
+                        }
+                    }
+                }
                 FocusScope {
                     horizontal-stretch: 1;
                     // Not a focus target of its own: focus goes to the box inside.
@@ -1625,6 +1642,40 @@ export component ChatView inherits VerticalLayout {
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // Emoji picker over the messages; a click elsewhere closes it.
+        if EmojiState.open && !root.chat.read-only: Rectangle {
+            TouchArea {
+                clicked => { EmojiState.close(); }
+            }
+            emoji-panel := EmojiPanel {
+                x: capsule.x + 6px;
+                y: capsule.y - self.height - 8px;
+                init => { self.focus-search(); }
+                picked(e) => {
+                    EmojiState.used(e);
+                    if EmojiState.react-to != "" {
+                        root.msg-action("react", EmojiState.react-to, e);
+                        EmojiState.close();
+                    } else {
+                        root.draft += e;
+                        root.typed();
+                        input.caret-to-end();
+                    }
+                }
+            }
+            FocusScope {
+                width: 0px;
+                height: 0px;
+                key-pressed(ev) => {
+                    if ev.text == Key.Escape {
+                        EmojiState.close();
+                        return accept;
+                    }
+                    reject
                 }
             }
         }
