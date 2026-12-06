@@ -1,0 +1,55 @@
+// Voice and video calls. src/call.rs fills CallState and handles its
+// callbacks; the call screens read it. A call only starts when the user
+// presses a call button: nothing here dials by itself.
+
+export struct CallLogItem {
+    chat: string,
+    name: string,
+    initials: string,
+    // "Dün 21:04"
+    time: string,
+    video: bool,
+    incoming: bool,
+    missed: bool,
+}
+
+export global CallState {
+    // "" (no call), "incoming", "ringing" (our outgoing call is ringing),
+    // "connecting", "active", "ended".
+    in-out property <string> phase;
+    // Peer's chat JID, name, phone number and initials.
+    in-out property <string> chat;
+    in-out property <string> name;
+    in-out property <string> number;
+    in-out property <string> initials;
+    in-out property <image> avatar;
+    in-out property <bool> has-avatar;
+    // The call has video (offered or running).
+    in-out property <bool> video;
+    in-out property <bool> muted;
+    in-out property <bool> speaker: true;
+    in-out property <bool> camera-on;
+    // "03:12", written by Rust every second while active.
+    in-out property <string> duration;
+    // Short status line: "Bağlanıyor…", "Meşgul", "Reddedildi".
+    in-out property <string> note;
+    // Video frames (video calls only).
+    in-out property <image> remote-frame;
+    in-out property <image> local-frame;
+    in-out property <bool> history-open;
+    in-out property <[CallLogItem]> history;
+
+    callback accept();
+    callback reject();
+    callback hangup();
+    callback toggle-mute();
+    callback toggle-speaker();
+    callback toggle-camera();
+    // Chat JID.
+    callback start-call(string);
+    callback start-video-call(string);
+    callback open-history();
+    callback close-history();
+    // Chat JID, video.
+    callback call-back(string, bool);
+}
