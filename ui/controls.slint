@@ -2,6 +2,7 @@
 // the popup menus opened by a right click or the hover "⌄" button.
 
 import { Theme } from "theme.slint";
+import { EmojiState } from "emoji.slint";
 
 export global Icons {
     out property <string> clip: "M 11 5 L 5.5 10.5 A 1.6 1.6 0 0 0 7.8 12.8 L 13 7.5 A 3 3 0 0 0 8.8 3.2 L 3.5 8.5 A 4.3 4.3 0 0 0 9.6 14.6 L 14 10";
@@ -14,6 +15,7 @@ export global Icons {
     out property <string> poll: "M 3 4 L 13 4 M 3 8 L 9 8 M 3 12 L 11 12";
     out property <string> globe: "M 8 1.5 A 6.5 6.5 0 1 0 8 14.5 A 6.5 6.5 0 1 0 8 1.5 Z M 1.5 8 L 14.5 8 M 8 1.5 C 5.5 4 5.5 12 8 14.5 M 8 1.5 C 10.5 4 10.5 12 8 14.5";
     out property <string> mic: "M 6 2.5 A 2 2 0 0 1 10 2.5 L 10 8 A 2 2 0 0 1 6 8 Z M 3.5 7.5 A 4.5 4.5 0 0 0 12.5 7.5 M 8 12 L 8 14.5";
+    out property <string> smile: "M 8 1.5 A 6.5 6.5 0 1 0 8 14.5 A 6.5 6.5 0 1 0 8 1.5 Z M 5.8 6.2 L 5.8 6.8 M 10.2 6.2 L 10.2 6.8 M 5 9.6 C 6.4 11.6 9.6 11.6 11 9.6";
     out property <string> dots: "M 2.5 8 L 3.5 8 M 7.5 8 L 8.5 8 M 12.5 8 L 13.5 8";
     // Rail icons use a 24 × 24 box. Eight-toothed gear with a hole.
     out property <string> gear: "M 10.50 4.96 L 10.83 2.47 L 13.17 2.47 L 13.50 4.96 A 7.2 7.2 0 0 1 15.92 5.96 L 17.91 4.44 L 19.56 6.09 L 18.04 8.08 A 7.2 7.2 0 0 1 19.04 10.50 L 21.53 10.83 L 21.53 13.17 L 19.04 13.50 A 7.2 7.2 0 0 1 18.04 15.92 L 19.56 17.91 L 17.91 19.56 L 15.92 18.04 A 7.2 7.2 0 0 1 13.50 19.04 L 13.17 21.53 L 10.83 21.53 L 10.50 19.04 A 7.2 7.2 0 0 1 8.08 18.04 L 6.09 19.56 L 4.44 17.91 L 5.96 15.92 A 7.2 7.2 0 0 1 4.96 13.50 L 2.47 13.17 L 2.47 10.83 L 4.96 10.50 A 7.2 7.2 0 0 1 5.96 8.08 L 4.44 6.09 L 6.09 4.44 L 8.08 5.96 A 7.2 7.2 0 0 1 10.50 4.96 Z M 15 12 A 3 3 0 1 0 9 12 A 3 3 0 1 0 15 12 Z";
@@ -196,6 +198,8 @@ export component MenuTitle inherits HorizontalLayout {
 // Quick reactions in one row, like WhatsApp.
 export component ReactionBar inherits HorizontalLayout {
     callback picked(string);
+    // "+": every emoji, in the emoji picker.
+    callback more;
     padding: 2px;
     spacing: 2px;
     alignment: space-between;
@@ -207,7 +211,7 @@ export component ReactionBar inherits HorizontalLayout {
         animate background { duration: 100ms; }
         Text {
             text: e;
-            font-family: "Segoe UI Emoji";
+            font-family: EmojiState.font;
             font-size: eta.has-hover ? 22px : 19px;
             animate font-size { duration: 100ms; }
         }
@@ -218,6 +222,29 @@ export component ReactionBar inherits HorizontalLayout {
         accessible-role: button;
         accessible-label: e;
         accessible-action-default => { root.picked(e); }
+    }
+    Rectangle {
+        width: 34px;
+        height: 34px;
+        border-radius: 17px;
+        background: mta.has-hover ? #ffffff24 : #ffffff10;
+        Path {
+            width: 14px;
+            height: 14px;
+            viewbox-width: 14;
+            viewbox-height: 14;
+            commands: "M 7 1.5 L 7 12.5 M 1.5 7 L 12.5 7";
+            stroke: mta.has-hover ? Theme.text : Theme.muted;
+            stroke-width: 1.6px;
+            stroke-line-cap: round;
+        }
+        mta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.more(); }
+        }
+        accessible-role: button;
+        accessible-label: "Diğer emojiler";
+        accessible-action-default => { root.more(); }
     }
 }
 
