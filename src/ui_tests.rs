@@ -1590,3 +1590,32 @@ fn clipboard_picture_becomes_a_jpeg() {
     assert!(crate::ui::save_clipboard_jpeg(4, 3, &rgba[..8], &path).is_none());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn media_viewer_opens_steps_and_frees_pictures() {
+    use crate::{ViewerState, viewer};
+    let t = setup("photos");
+    let chat = DM.to_string();
+    assert!(viewer::handles(&t.s, &chat, "photo-370"));
+    viewer::open(&t.app, &t.s, &chat, "photo-370");
+    let g = t.app.global::<ViewerState>();
+    assert!(g.get_open());
+    assert_eq!(g.get_sender(), "Sen");
+    // Only a window of small thumbnails around the open photo.
+    assert_eq!(g.get_thumbs().row_count(), 41);
+    assert_eq!(g.get_current(), 20);
+    assert!(g.get_picture().size().width > 0);
+    assert!(g.get_thumbs().row_data(0).unwrap().picture.size().width <= 96);
+    g.invoke_step(1);
+    assert_eq!(g.get_thumbs().row_data(g.get_current() as usize).unwrap().id, "photo-371");
+    g.invoke_show("photo-369".into());
+    assert_eq!(g.get_thumbs().row_data(g.get_current() as usize).unwrap().id, "photo-369");
+    // The newest photo has nothing after it.
+    viewer::open(&t.app, &t.s, &chat, "photo-399");
+    assert!(g.get_can_prev() && !g.get_can_next());
+    assert_eq!(g.get_current(), 20);
+    g.invoke_close();
+    assert!(!g.get_open());
+    assert_eq!(g.get_thumbs().row_count(), 0);
+    assert_eq!(g.get_picture().size().width, 0);
+}

@@ -27,6 +27,7 @@ mod voice;
 mod audio_io;
 mod transcribe;
 mod translate;
+mod viewer;
 mod voice_ui;
 mod window;
 #[cfg(test)]

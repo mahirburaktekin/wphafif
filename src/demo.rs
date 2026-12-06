@@ -282,7 +282,7 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
             }
         });
     }
-    if mode == "photos" {
+    if mode == "photos" || mode == "viewer" {
         // A long chat of photos, to try scrolling and memory.
         let dir = shared.media_dir();
         let _ = std::fs::create_dir_all(&dir);
@@ -322,6 +322,9 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
         app.set_filter("communities".into());
     }
     ui::open_chat(app, shared, open);
+    if mode == "viewer" {
+        crate::viewer::open(app, shared, DM, "photo-397");
+    }
     if mode == "voice-live" {
         // A note half played and a recording in progress, for the design.
         let v = app.global::<crate::VoiceState>();
