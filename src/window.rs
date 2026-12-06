@@ -1,7 +1,8 @@
-//! Files dragged onto the window from Finder or Explorer, and the window's
-//! rounded corners on Windows 11.
+//! Files dragged onto the window from Finder or Explorer, whether the
+//! window has the keyboard focus, and its rounded corners on Windows 11.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use slint::ComponentHandle;
 use slint::winit_030::winit::event::WindowEvent;
@@ -11,6 +12,15 @@ use crate::AppWindow;
 
 const MB: u64 = 1024 * 1024;
 
+/// Whether the window is the one in front taking keyboard input. A window
+/// can be visible and not minimized while another app covers it; messages
+/// arriving then are not seen.
+static FOCUSED: AtomicBool = AtomicBool::new(true);
+
+pub fn is_focused() -> bool {
+    FOCUSED.load(Ordering::Relaxed)
+}
+
 /// Calls `hover` with `true` while files are dragged over the window and
 /// `false` when they leave or are dropped, and `dropped` with each dropped
 /// file.
@@ -19,6 +29,7 @@ pub fn watch(app: &AppWindow, hover: impl Fn(bool) + 'static, dropped: impl Fn(P
         match event {
             // Also fires on maximize and restore.
             WindowEvent::Resized(_) => corners::update(),
+            WindowEvent::Focused(f) => FOCUSED.store(*f, Ordering::Relaxed),
             WindowEvent::HoveredFile(_) => hover(true),
             WindowEvent::HoveredFileCancelled => hover(false),
             WindowEvent::DroppedFile(path) => {
