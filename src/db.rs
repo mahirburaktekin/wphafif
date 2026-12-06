@@ -18,7 +18,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
-use crate::store::{Chat, Data, DiskOp, MAX_MESSAGES_PER_CHAT, Msg};
+use crate::store::{Chat, Data, DiskOp, MAX_MESSAGES_PER_CHAT, Msg, STARTUP_MESSAGES_PER_CHAT};
 
 /// What was last written, to find what changed since.
 #[derive(Default)]
@@ -271,7 +271,7 @@ impl Db {
             if let Ok(json) = serde_json::to_string(&chat) {
                 self.written.chats.insert(id.clone(), fingerprint(&json));
             }
-            chat.msgs = self.recent(&id, i64::MAX, MAX_MESSAGES_PER_CHAT)?;
+            chat.msgs = self.recent(&id, i64::MAX, STARTUP_MESSAGES_PER_CHAT)?;
             self.remember(&id, &chat.msgs);
             data.chats.insert(id, chat);
         }
@@ -761,7 +761,7 @@ mod tests {
         assert_eq!(db.count("c").unwrap(), MAX_MESSAGES_PER_CHAT as i64 + extra);
         let loaded = reopen(&mut db);
         let c = &loaded.chats["c"];
-        assert_eq!(c.msgs.len(), MAX_MESSAGES_PER_CHAT);
+        assert_eq!(c.msgs.len(), STARTUP_MESSAGES_PER_CHAT);
         assert_eq!(c.msgs.last().unwrap().id, (MAX_MESSAGES_PER_CHAT as i64 + extra - 1).to_string());
         assert!(c.pinned && c.muted_until == i64::MAX);
         assert_eq!(loaded.contacts["1@s.whatsapp.net"], "Ayşe Abla");
@@ -772,7 +772,8 @@ mod tests {
         // Older messages are still there.
         let older = db.recent("c", c.msgs[0].ts, 10).unwrap();
         assert_eq!(older.len(), 10);
-        assert_eq!(older.last().unwrap().id, (extra - 1).to_string());
+        let first_loaded = MAX_MESSAGES_PER_CHAT as i64 + extra - STARTUP_MESSAGES_PER_CHAT as i64;
+        assert_eq!(older.last().unwrap().id, (first_loaded - 1).to_string());
     }
 
     #[test]
@@ -950,8 +951,8 @@ mod tests {
         db.save(&mut d).unwrap();
         let mut d = reopen(&mut db);
         let first = d.chats["c"].msgs[0].ts;
-        let older = db.older("c", first + 1, 40).unwrap();
-        assert_eq!(d.merge_older("c", older), 30);
+        let older = db.older("c", first + 1, total as usize).unwrap();
+        assert_eq!(d.merge_older("c", older), total as usize - STARTUP_MESSAGES_PER_CHAT);
         let msgs = &d.chats["c"].msgs;
         assert_eq!(msgs.len(), total as usize);
         assert!(msgs.windows(2).all(|w| w[0].ts <= w[1].ts));
@@ -1160,7 +1161,8 @@ mod tests {
             s.save_if_dirty();
         }
         let s = crate::ui::Shared::new(slint::Weak::default(), dir.join("chats.json"));
-        assert_eq!(s.data.lock().unwrap().chats["1@lid"].msgs.len(), MAX_MESSAGES_PER_CHAT);
+        assert_eq!(s.data.lock().unwrap().chats["1@lid"].msgs.len(), STARTUP_MESSAGES_PER_CHAT);
+        assert_eq!(s.load_older("1@lid", MAX_MESSAGES_PER_CHAT - STARTUP_MESSAGES_PER_CHAT), MAX_MESSAGES_PER_CHAT - STARTUP_MESSAGES_PER_CHAT);
         assert_eq!(s.load_older("1@lid", 10), 10);
         assert_eq!(s.load_older("1@lid", 100), 15);
         assert_eq!(s.load_older("1@lid", 100), 0, "start of the chat");
@@ -1175,7 +1177,7 @@ mod tests {
         let s = crate::ui::Shared::new(slint::Weak::default(), dir.join("chats.json"));
         let d = s.data.lock().unwrap();
         assert!(!d.chats.contains_key("1@lid"));
-        assert_eq!(d.chats["9@s.whatsapp.net"].msgs.len(), MAX_MESSAGES_PER_CHAT);
+        assert_eq!(d.chats["9@s.whatsapp.net"].msgs.len(), STARTUP_MESSAGES_PER_CHAT);
         drop(d);
         drop(s);
         std::fs::remove_dir_all(&dir).unwrap();
