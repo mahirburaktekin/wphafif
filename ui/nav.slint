@@ -5,6 +5,7 @@ import { Theme } from "theme.slint";
 import { Glass } from "widgets.slint";
 import { Icons } from "controls.slint";
 import { StarState, StarIcon } from "starred.slint";
+import { CallState, CallIcons } from "call.slint";
 
 component RailButton inherits Rectangle {
     in property <string> icon;
@@ -119,6 +120,16 @@ export component NavRail inherits Glass {
             clicked => {
                 StarState.open = true;
                 StarState.opened();
+            }
+        }
+        RailButton {
+            label: "Aramalar";
+            icon: CallIcons.rail;
+            count: CallState.missed;
+            active: CallState.history-open;
+            clicked => {
+                CallState.history-open = true;
+                CallState.open-history();
             }
         }
         RailButton {

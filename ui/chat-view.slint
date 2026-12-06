@@ -8,6 +8,7 @@ import { Avatar, ComposeField, Glass, GlassField, JumpButton, PrimaryButton, Sen
 import { AttachRow, Icons, MenuDivider, MenuPanel, MenuRow, MenuTitle, MoreButton, PinIcon, ReactionBar, Ticks, ToolButton } from "controls.slint";
 import { VoiceState, VoicePlayer, VoiceAurora, NoteText, TextChip } from "voice.slint";
 import { AiHeaderBadge } from "ai.slint";
+import { CallState, CallIcons } from "call.slint";
 import { ScheduleState, ScheduledBubble, ClockIcon } from "schedule.slint";
 import { MentionState, MentionRow } from "mentions.slint";
 import { StarIcon } from "starred.slint";
@@ -1197,6 +1198,23 @@ export component ChatView inherits VerticalLayout {
                 StealthBadge { }
             }
             AiHeaderBadge { }
+            // Calls work one to one, so only direct chats get the buttons.
+            if !chat.group && chat.id != "": VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    icon: CallIcons.video;
+                    label: "Görüntülü ara";
+                    clicked => { CallState.start-video-call(chat.id); }
+                }
+            }
+            if !chat.group && chat.id != "": VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    icon: CallIcons.phone;
+                    label: "Sesli ara";
+                    clicked => { CallState.start-call(chat.id); }
+                }
+            }
             VerticalLayout {
                 alignment: center;
                 ToolButton {
