@@ -447,6 +447,8 @@ component LinkChips inherits HorizontalLayout {
 
 component Bubble inherits VerticalLayout {
     in property <MsgItem> msg;
+    // In a group: offers copying who sent a message.
+    in property <bool> group;
     in property <length> max-bubble-width;
     callback action(string, string);
     property <length> menu-x;
@@ -513,6 +515,10 @@ component Bubble inherits VerticalLayout {
                         picked(e) => { root.action("react", e); }
                     }
                     if !msg.deleted: MenuDivider { }
+                    if msg.status == "failed" && msg.media == "" && msg.text != "": MenuRow {
+                        label: "Tekrar gönder";
+                        clicked => { root.action("retry", ""); }
+                    }
                     if !msg.deleted: MenuRow {
                         label: "Yanıtla";
                         clicked => { root.action("reply", ""); }
@@ -520,6 +526,14 @@ component Bubble inherits VerticalLayout {
                     if !msg.deleted && msg.text != "" && !msg.voice: MenuRow {
                         label: "Kopyala";
                         clicked => { root.action("copy", ""); }
+                    }
+                    if root.group && !msg.mine: MenuRow {
+                        label: "Gönderenin adını kopyala";
+                        clicked => { root.action("copy-name", ""); }
+                    }
+                    if root.group && !msg.mine: MenuRow {
+                        label: "Gönderenin numarasını kopyala";
+                        clicked => { root.action("copy-number", ""); }
                     }
                     if msg.mine && !msg.deleted && msg.status != "pending" && msg.status != "failed": MenuRow {
                         label: "Bilgi";
@@ -1176,8 +1190,16 @@ export component ChatView inherits VerticalLayout {
                     label: chat.pinned ? "Sabitlemeyi kaldır" : "Sohbeti sabitle";
                     clicked => { root.chat-action(chat.pinned ? "unpin" : "pin"); }
                 }
+                if !chat.muted: MenuRow {
+                    label: "8 saat sessize al";
+                    clicked => { root.chat-action("mute-8h"); }
+                }
+                if !chat.muted: MenuRow {
+                    label: "1 hafta sessize al";
+                    clicked => { root.chat-action("mute-1w"); }
+                }
                 MenuRow {
-                    label: chat.muted ? "Sesi aç" : "Sessize al";
+                    label: chat.muted ? "Sesi aç" : "Her zaman sessize al";
                     clicked => { root.chat-action(chat.muted ? "unmute" : "mute"); }
                 }
                 MenuRow {
@@ -1270,6 +1292,7 @@ export component ChatView inherits VerticalLayout {
                         }
                         Bubble {
                             msg: m;
+                            group: root.chat.group;
                             max-bubble-width: scroller.visible-width * 0.66;
                             action(a, extra) => { root.msg-action(a, m.id, extra); }
                         }
@@ -1378,8 +1401,27 @@ export component ChatView inherits VerticalLayout {
             }
         }
 
+        // Only admins may write here: a note in place of the input.
+        if root.chat.read-only: Glass {
+            x: 18px;
+            y: parent.height - self.height - 18px;
+            width: parent.width - 36px;
+            height: 60px;
+            radius: 30px;
+            opaque: true;
+            film: Theme.glass-strong;
+            Text {
+                text: "Yalnızca yöneticiler mesaj gönderebilir";
+                color: Theme.muted;
+                font-size: 13px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
         // Input capsule.
         capsule := Glass {
+            visible: !root.chat.read-only;
             x: 18px;
             y: parent.height - self.height - 18px;
             width: parent.width - 36px;

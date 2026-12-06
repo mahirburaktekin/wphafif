@@ -20,6 +20,13 @@ export struct ChatItem {
     photo: image,
     has-photo: bool,
     auto-translate: bool,
+    // Only admins may write here and we are not one.
+    read-only: bool,
+    // In the communities view: a community's header row (folded: its
+    // groups hidden), and a group listed under its header.
+    header: bool,
+    folded: bool,
+    nested: bool,
     // Stealth mode for this chat only (no read receipts or typing).
     stealth: bool,
     blocked: bool,

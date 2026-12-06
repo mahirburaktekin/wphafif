@@ -31,8 +31,16 @@ component ChatMenu inherits MenuPanel {
         label: chat.pinned ? "Sabitlemeyi kaldır" : "Sohbeti sabitle";
         clicked => { root.action(chat.pinned ? "unpin" : "pin"); }
     }
+    if !chat.muted: MenuRow {
+        label: "8 saat sessize al";
+        clicked => { root.action("mute-8h"); }
+    }
+    if !chat.muted: MenuRow {
+        label: "1 hafta sessize al";
+        clicked => { root.action("mute-1w"); }
+    }
     MenuRow {
-        label: chat.muted ? "Sesi aç" : "Sessize al";
+        label: chat.muted ? "Sesi aç" : "Her zaman sessize al";
         clicked => { root.action(chat.muted ? "unmute" : "mute"); }
     }
     MenuRow {
@@ -122,9 +130,11 @@ component ChatRow inherits Rectangle {
     callback action(string);
     property <length> menu-x;
     property <length> menu-y;
-    height: 74px;
+    height: chat.nested ? 66px : 74px;
     accessible-role: button;
     accessible-label: chat.name;
+    accessible-expandable: chat.header;
+    accessible-expanded: chat.header && !chat.folded;
     accessible-action-default => { root.clicked(); }
 
     // Rounded highlight inset from the panel edges.
@@ -141,7 +151,8 @@ component ChatRow inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: 18px;
+        // Groups of a community sit indented under its header.
+        padding-left: chat.nested ? 38px : 18px;
         padding-right: 20px;
         spacing: 12px;
         VerticalLayout {
@@ -151,7 +162,8 @@ component ChatRow inherits Rectangle {
                 tint: chat.tint;
                 picture: chat.photo;
                 has-picture: chat.has-photo;
-                size: 46px;
+                square: chat.header;
+                size: chat.nested ? 40px : 46px;
             }
         }
         VerticalLayout {
@@ -171,6 +183,16 @@ component ChatRow inherits Rectangle {
                     text: chat.time;
                     color: chat.unread > 0 && !chat.muted ? Theme.accent.brighter(20%) : Theme.faint;
                     font-size: 12px;
+                }
+                // Open or folded community.
+                if chat.header: Path {
+                    width: 12px;
+                    height: 12px;
+                    viewbox-width: 12;
+                    viewbox-height: 12;
+                    commands: chat.folded ? "M 4 2 L 8 6 L 4 10" : "M 2 4 L 6 8 L 10 4";
+                    stroke: Theme.muted;
+                    stroke-width: 1.6px;
                 }
             }
             HorizontalLayout {
@@ -220,14 +242,14 @@ component ChatRow inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
         pointer-event(ev) => {
-            if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up {
+            if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up && !chat.header {
                 root.menu-x = min(self.mouse-x, parent.width - 244px);
                 root.menu-y = self.mouse-y;
                 menu.show();
             }
         }
     }
-    MoreButton {
+    if !chat.header: MoreButton {
         x: parent.width - self.width - 20px;
         y: parent.height - self.height - 8px;
         shown: ta.has-hover;
@@ -326,9 +348,15 @@ export component ChatsPanel inherits Glass {
             ListView {
                 for c in root.chats: ChatRow {
                     chat: c;
-                    active: c.id == root.current-chat-id;
+                    active: !c.header && c.id == root.current-chat-id;
                     action(a) => { root.chat-action(a, c.id); }
-                    clicked => { root.open-chat(c.id); }
+                    clicked => {
+                        if c.header {
+                            root.chat-action("toggle-community", c.id);
+                        } else {
+                            root.open-chat(c.id);
+                        }
+                    }
                 }
             }
             if root.chats.length == 0: Text {
