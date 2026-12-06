@@ -36,6 +36,8 @@ pub enum Cmd {
     Read { chat: String, items: Vec<(String, String)> },
     Typing { chat: String },
     Opened { chat: String },
+    /// Ask the phone for messages before the oldest one we have.
+    FetchHistory { chat: String, id: String, from_me: bool, ts: i64 },
     OpenMedia { chat: String, id: String },
     /// `kind`: "document", "media", "audio" or "sticker-file".
     SendFile { chat: String, path: PathBuf, kind: String },
@@ -434,6 +436,15 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
             Cmd::Typing { chat } => {
                 let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
                 client.chatstate().send_composing(&jid).await.map_err(|e| e.to_string())
+            }
+            Cmd::FetchHistory { chat, id, from_me, ts } => {
+                let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
+                log::info!("Telefondan eski geçmiş istendi: sohbet={chat} en_eski={id} adet={HISTORY_PAGE}");
+                client
+                    .fetch_message_history(&jid, &id, from_me, ts * 1000, HISTORY_PAGE)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| format!("eski geçmiş isteği: {e}"))
             }
             Cmd::Opened { chat } => {
                 let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
@@ -1766,7 +1777,17 @@ pub(crate) fn apply_conversation_state(chat: &mut crate::store::Chat, conv: &wa:
     }
 }
 
+/// Messages asked from the phone at a time when scrolling past the start.
+const HISTORY_PAGE: i32 = 50;
+
 fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync, own: Option<String>) {
+    log::info!(
+        "Geçmiş senkronu: tür={:?} parça={:?} sohbet={} mesaj={}",
+        hs.sync_type,
+        hs.chunk_order,
+        hs.conversations.len(),
+        hs.conversations.iter().map(|c| c.messages.len()).sum::<usize>()
+    );
     crate::status::from_history(s, hs);
     {
         let mut data = s.data.lock().unwrap();
@@ -1945,6 +1966,7 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync, own: Option<String>) {
         }
     }
     s.merge_lid_chats();
+    s.history_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     s.changed();
 }
 
