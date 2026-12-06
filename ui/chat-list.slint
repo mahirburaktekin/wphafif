@@ -283,6 +283,10 @@ export component ChatsPanel inherits Glass {
     callback search-changed(string);
     callback chat-action(string, string);
 
+    public function focus-search() {
+        search-field.focus-text();
+    }
+
     property <length> tile-width: (self.width - 32px) / 3;
     property <int> tiles: min(root.pinned.length, 6);
 
@@ -319,7 +323,7 @@ export component ChatsPanel inherits Glass {
         HorizontalLayout {
             padding-left: 16px;
             padding-right: 16px;
-            GlassField {
+            search-field := GlassField {
                 placeholder: "Ara";
                 search-icon: true;
                 text <=> root.search;
