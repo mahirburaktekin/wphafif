@@ -16,6 +16,9 @@ pub struct Settings {
     /// `#rrggbb`
     pub accent: String,
     pub show_background: bool,
+    /// Name of the photo picked as background (see [`crate::background`]);
+    /// "" for the built-in one.
+    pub background: String,
     /// Desktop notifications for new messages.
     pub notifications: bool,
     /// Show the message in notifications, not only who sent it.
@@ -37,6 +40,7 @@ impl Default for Settings {
             dim: 0.15,
             accent: "#6e9bff".into(),
             show_background: true,
+            background: String::new(),
             notifications: true,
             notify_preview: true,
             stealth_read: false,
@@ -93,6 +97,13 @@ pub fn init(path: PathBuf) -> Settings {
     settings.share();
     *CURRENT.lock().unwrap() = Some((path, settings.clone()));
     settings
+}
+
+/// The folder the settings file is in, where the app keeps its data.
+pub fn data_dir() -> Option<PathBuf> {
+    let current = CURRENT.lock().unwrap();
+    let (path, _) = current.as_ref()?;
+    path.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf)
 }
 
 /// The settings in use.

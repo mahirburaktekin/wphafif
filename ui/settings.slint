@@ -27,6 +27,47 @@ component SliderRow inherits VerticalLayout {
     Text { text: root.hint; color: Theme.faint; font-size: 11px; wrap: word-wrap; }
 }
 
+// One background photo to pick, or the "+" tile that opens the file dialog.
+component BgTile inherits Rectangle {
+    in property <image> thumb;
+    in property <bool> chosen;
+    in property <bool> add;
+    in property <string> label;
+    callback clicked;
+    width: 84px;
+    height: 54px;
+    border-radius: 12px;
+    clip: true;
+    background: ta.has-hover ? #ffffff2e : #ffffff17;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    if !root.add: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.thumb;
+        image-fit: cover;
+    }
+    if root.add: Path {
+        width: 18px;
+        height: 18px;
+        viewbox-width: 18;
+        viewbox-height: 18;
+        commands: "M 9 2 L 9 16 M 2 9 L 16 9";
+        stroke: Theme.text;
+        stroke-width: 1.8px;
+    }
+    Rectangle {
+        border-radius: parent.border-radius;
+        border-width: root.chosen ? 3px : 1px;
+        border-color: root.chosen ? Theme.accent : #ffffff30;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 component Swatch inherits Rectangle {
     in property <color> swatch;
     callback clicked;
@@ -117,6 +158,36 @@ export component SettingsPage inherits Glass {
                             accessible-label: "Arka plan resmi";
                             checked <=> Settings.show-background;
                             toggled => { Settings.changed(); }
+                        }
+                    }
+                    if Settings.show-background: VerticalLayout {
+                        spacing: 8px;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+                            BgTile {
+                                label: "Varsayılan arka plan";
+                                thumb: @image-url("assets/background-blur.jpg");
+                                chosen: !Settings.custom-background;
+                                clicked => { Settings.use-background(""); }
+                            }
+                            for b in Settings.backgrounds: BgTile {
+                                label: "Önceki arka plan";
+                                thumb: b.thumb;
+                                chosen: Settings.custom-background && Settings.background-id == b.id;
+                                clicked => { Settings.use-background(b.id); }
+                            }
+                            BgTile {
+                                add: true;
+                                label: "Bilgisayardan seç";
+                                clicked => { Settings.pick-background(); }
+                            }
+                        }
+                        Text {
+                            text: Settings.background-status != "" ? Settings.background-status : "Bilgisayarından bir fotoğraf seç (JPG, PNG, WebP). Bir kopyası Hafif'in klasörüne alınır.";
+                            color: Theme.faint;
+                            font-size: 11px;
+                            wrap: word-wrap;
                         }
                     }
 

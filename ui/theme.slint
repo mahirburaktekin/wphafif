@@ -3,6 +3,12 @@
 
 // Appearance the user can change in the settings panel. Rust loads and
 // saves these; `changed` fires after every edit.
+// A background photo on the settings page.
+export struct BackgroundItem {
+    id: string,
+    thumb: image,
+}
+
 export global Settings {
     // How much the glass film lightens what is behind a panel, 0..1.
     in-out property <float> glass: 0.45;
@@ -16,6 +22,18 @@ export global Settings {
     in-out property <string> accent-hex: "#6e9bff";
     in-out property <bool> accent-light;
     in-out property <bool> show-background: true;
+    // A photo picked from the computer, and its blurred copy for the glass
+    // panels; the built-in photo when `custom-background` is false.
+    in-out property <bool> custom-background;
+    in-out property <image> background-image;
+    in-out property <image> background-blur;
+    // Name of the picked photo ("" built-in), the recently picked ones, and
+    // "Hazırlanıyor…" or an error while a new one is read.
+    in-out property <string> background-id;
+    in-out property <[BackgroundItem]> backgrounds;
+    in-out property <string> background-status;
+    callback pick-background();
+    callback use-background(string);
     in-out property <bool> notifications: true;
     in-out property <bool> notify-preview: true;
     in-out property <bool> animate-stickers: true;

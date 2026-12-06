@@ -3,6 +3,7 @@
 
 mod account;
 mod ai;
+mod background;
 mod backend;
 mod db;
 mod demo;
