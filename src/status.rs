@@ -252,7 +252,11 @@ pub fn incoming(
     if ts + LIFETIME <= now {
         return;
     }
-    let Some((kind, text, bg, thumb)) = parse(msg) else { return };
+    let Some((kind, text, bg, thumb)) = parse(msg) else {
+        log::debug!("status {id}: nothing to show");
+        return;
+    };
+    log::info!("status {id} ({kind}) from {}", if from_me { "me" } else { "a contact" });
     let dir = s.media_dir();
     if kind != "text" {
         let _ = std::fs::create_dir_all(&dir);
@@ -277,6 +281,33 @@ pub fn incoming(
     };
     if book(s).add(story) {
         after_change(s);
+    }
+}
+
+/// Statuses in a history sync: WhatsApp sends the ones already up as
+/// `statusV3Messages` (and some phones as a `status@broadcast` chat).
+pub fn from_history(s: &Arc<Shared>, hs: &wa::HistorySync) {
+    let chat_msgs = hs
+        .conversations
+        .iter()
+        .filter(|c| c.id == BROADCAST)
+        .flat_map(|c| c.messages.iter().filter_map(|m| m.message.as_option()));
+    let all: Vec<&wa::WebMessageInfo> = hs.status_v3_messages.iter().chain(chat_msgs).collect();
+    if all.is_empty() {
+        return;
+    }
+    log::info!("history sync: {} statuses", all.len());
+    for wmi in all {
+        let Some(msg) = wmi.message.as_option() else { continue };
+        let Some(id) = wmi.key.id.clone() else { continue };
+        let from_me = wmi.key.from_me.unwrap_or(false);
+        let author = wmi.participant.clone().or_else(|| wmi.key.participant.clone()).unwrap_or_default();
+        if author.is_empty() && !from_me {
+            continue;
+        }
+        let key = s.data.lock().unwrap().chat_id(&author);
+        let ts = wmi.message_timestamp.unwrap_or(0) as i64;
+        incoming(s, msg, &id, &author, &key, wmi.push_name.as_deref().unwrap_or(""), from_me, ts);
     }
 }
 
