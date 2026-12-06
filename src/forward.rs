@@ -222,25 +222,51 @@ pub fn start_contacts(app: &AppWindow, s: &Arc<Shared>) {
     g.set_open(true);
 }
 
-/// People that can be sent as a card: saved contacts and 1:1 chats with a
-/// phone number, by name, matching `search`.
+/// People that can be sent as a card: first the phone's saved contacts,
+/// then other 1:1 chats with a phone number; each part in Turkish
+/// alphabetical order, matching `search`.
 pub fn people(data: &crate::store::Data, search: &str) -> Vec<(String, String)> {
     let search = search.to_lowercase();
-    let mut out: Vec<(String, String)> = Vec::new();
-    let mut add = |jid: &str, name: String| {
-        if jid.ends_with("@s.whatsapp.net") && !name.is_empty() && !out.iter().any(|(j, _)| j == jid) {
-            out.push((jid.to_string(), name));
+    let mut out: Vec<(String, String, bool)> = Vec::new();
+    let mut add = |jid: &str, name: String, saved: bool| {
+        if jid.ends_with("@s.whatsapp.net") && !name.trim().is_empty() && !out.iter().any(|(j, _, _)| j == jid) {
+            out.push((jid.to_string(), name, saved));
         }
     };
     for (jid, name) in &data.contacts {
-        add(jid, name.clone());
+        add(jid, name.clone(), true);
     }
     for c in data.chats.values().filter(|c| !c.is_group()) {
-        add(&c.id, c.display_name());
+        add(&c.id, c.display_name(), false);
     }
-    out.retain(|(j, n)| search.is_empty() || n.to_lowercase().contains(&search) || j.contains(&search));
-    out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
-    out
+    out.retain(|(j, n, _)| search.is_empty() || n.to_lowercase().contains(&search) || j.contains(&search));
+    out.sort_by(|a, b| (!a.2, sort_key(&a.1)).cmp(&(!b.2, sort_key(&b.1))));
+    out.into_iter().map(|(j, n, _)| (j, n)).collect()
+}
+
+/// Key for Turkish alphabetical order (a b c ç d … g ğ h ı i … o ö … s ş … u ü …),
+/// ignoring case.
+fn sort_key(name: &str) -> Vec<u32> {
+    name.trim()
+        .chars()
+        .map(|c| {
+            let c = match c {
+                'I' => 'ı',
+                'İ' => 'i',
+                c => c.to_lowercase().next().unwrap_or(c),
+            };
+            // Each letter gets twice its code; Turkish letters sit right after their base.
+            match c {
+                'ç' => 'c' as u32 * 2 + 1,
+                'ğ' => 'g' as u32 * 2 + 1,
+                'ı' => 'h' as u32 * 2 + 1,
+                'ö' => 'o' as u32 * 2 + 1,
+                'ş' => 's' as u32 * 2 + 1,
+                'ü' => 'u' as u32 * 2 + 1,
+                c => c as u32 * 2,
+            }
+        })
+        .collect()
 }
 
 fn fill(app: &AppWindow, s: &Shared) {
@@ -389,6 +415,17 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn people_saved_contacts_first_in_turkish_order() {
+        let mut d = crate::store::Data::default();
+        for (j, n) in [("1@s.whatsapp.net", "Zeynep"), ("2@s.whatsapp.net", "Çağla"), ("3@s.whatsapp.net", "can"), ("4@s.whatsapp.net", "Ilgın"), ("5@s.whatsapp.net", "İrem")] {
+            d.contacts.insert(j.into(), n.into());
+        }
+        d.chats.insert("9@s.whatsapp.net".into(), crate::store::Chat { id: "9@s.whatsapp.net".into(), name: Some("Ahmet".into()), ..Default::default() });
+        let names: Vec<String> = people(&d, "").into_iter().map(|(_, n)| n).collect();
+        assert_eq!(names, ["can", "Çağla", "Ilgın", "İrem", "Zeynep", "Ahmet"]);
+    }
     use super::*;
 
     fn text(id: &str, t: &str) -> Msg {
