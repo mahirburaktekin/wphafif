@@ -18,6 +18,9 @@ use crate::{AppWindow, ChatItem, MsgItem, PollOption, StickerItem};
 
 /// Own text messages can be edited for this long, like in WhatsApp.
 const EDIT_WINDOW_SECS: i64 = 15 * 60;
+/// WhatsApp takes "delete for everyone" only this long after sending; later
+/// revokes are accepted by the server but ignored by the other phones.
+pub const REVOKE_WINDOW_SECS: i64 = 60 * 60 * 60;
 
 /// State shared by the UI thread and the WhatsApp thread.
 pub struct Shared {
@@ -1056,7 +1059,12 @@ pub fn msg_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str, extr
             }
             app.invoke_focus_input();
         }
-        "revoke" => s.send(Cmd::Revoke { chat, id }),
+        "revoke" => {
+            if app.get_reply_id() == id.as_str() || app.get_editing_id() == id.as_str() {
+                clear_compose(app);
+            }
+            s.send(Cmd::Revoke { chat, id });
+        }
         "delete-me" => {
             if app.get_reply_id() == id.as_str() || app.get_editing_id() == id.as_str() {
                 clear_compose(app);
@@ -1917,6 +1925,7 @@ pub fn message_items_from(
             file_info: shown.file_info.clone().into(),
             loading: shown.loading,
             can_edit: can_edit(m, now),
+            can_revoke: can_revoke(m, now),
             voice: m.voice && !m.deleted,
             duration: crate::voice::clock(m.seconds).into(),
             wave: if m.voice { wave_model(&m.id, &m.waveform) } else { ModelRc::default() },
@@ -1994,6 +2003,13 @@ pub fn status_name(m: &Msg) -> &'static str {
 
 pub fn can_edit(m: &Msg, now: i64) -> bool {
     m.from_me && !m.deleted && !m.pending() && !m.failed && m.media.is_empty() && now - m.ts < EDIT_WINDOW_SECS
+}
+
+/// Whether "delete for everyone" is offered: own, not yet deleted, not
+/// failed and still inside WhatsApp's window. A message still being sent is
+/// fine: the revoke waits for its server id.
+pub fn can_revoke(m: &Msg, now: i64) -> bool {
+    m.from_me && !m.deleted && !m.failed && now - m.ts < REVOKE_WINDOW_SECS
 }
 
 fn local(ts: i64) -> Option<DateTime<Local>> {
@@ -2173,6 +2189,17 @@ mod tests {
         assert!(!can_edit(&own("local-9", store::ACK_PENDING, now), now));
         let theirs = Msg { from_me: false, ..own("b", store::ACK_SENT, now) };
         assert!(!can_edit(&theirs, now));
+    }
+
+    #[test]
+    fn revoke_offered_only_for_own_recent_messages() {
+        let now = 10_000_000;
+        assert!(can_revoke(&own("a", store::ACK_READ, now - 3600), now));
+        assert!(can_revoke(&own("local-1", store::ACK_PENDING, now), now), "pending waits for its id");
+        assert!(!can_revoke(&own("a", store::ACK_SENT, now - REVOKE_WINDOW_SECS - 1), now));
+        assert!(!can_revoke(&Msg { from_me: false, ..own("b", store::ACK_SENT, now) }, now));
+        assert!(!can_revoke(&Msg { deleted: true, ..own("c", store::ACK_SENT, now) }, now));
+        assert!(!can_revoke(&Msg { failed: true, ..own("d", store::ACK_PENDING, now) }, now));
     }
 
     #[test]
