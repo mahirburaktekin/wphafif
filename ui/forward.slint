@@ -20,6 +20,8 @@ export struct PickItem {
 
 export global ForwardState {
     in-out property <bool> open;
+    // Picking people to send as contact cards, not chats to forward to.
+    in property <bool> contacts;
     // "1 mesaj" / "3 mesaj"
     in property <string> what;
     in property <[PickItem]> chats;
@@ -107,13 +109,13 @@ export component ForwardDialog inherits Rectangle {
             padding: 20px;
             spacing: 10px;
             Text {
-                text: "İlet · " + ForwardState.what;
+                text: ForwardState.contacts ? "Kişi gönder" : "İlet · " + ForwardState.what;
                 color: Theme.text;
                 font-size: 17px;
                 font-weight: 600;
             }
             GlassField {
-                placeholder: "Sohbet ara";
+                placeholder: ForwardState.contacts ? "Kişi ara" : "Sohbet ara";
                 search-icon: true;
                 text <=> ForwardState.search;
                 edited(t) => { ForwardState.search-changed(t); }
@@ -127,7 +129,7 @@ export component ForwardDialog inherits Rectangle {
                         clicked => { ForwardState.toggle(c.id); }
                     }
                     if ForwardState.chats.length == 0: Text {
-                        text: "Sohbet bulunamadı";
+                        text: ForwardState.contacts ? "Kişi bulunamadı" : "Sohbet bulunamadı";
                         color: Theme.faint;
                         font-size: 13px;
                         horizontal-alignment: center;
@@ -144,7 +146,8 @@ export component ForwardDialog inherits Rectangle {
                 }
                 PrimaryButton {
                     width: 150px;
-                    label: ForwardState.picked > 1 ? ForwardState.picked + " sohbete gönder" : "Gönder";
+                    label: ForwardState.contacts ? (ForwardState.picked > 1 ? ForwardState.picked + " kişiyi gönder" : "Gönder")
+                        : ForwardState.picked > 1 ? ForwardState.picked + " sohbete gönder" : "Gönder";
                     enabled: ForwardState.picked > 0;
                     clicked => { ForwardState.send(); }
                 }

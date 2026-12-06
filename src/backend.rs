@@ -62,6 +62,8 @@ pub enum Cmd {
     Logout { wipe: bool },
     /// Copies of messages of `from` (in their order there) to each of `to`.
     Forward { from: String, ids: Vec<String>, to: Vec<String> },
+    /// Contact cards for (JID, name) pairs.
+    SendContacts { chat: String, people: Vec<(String, String)> },
     /// Our status to the given chat ids; `except` marks a "my contacts
     /// except…" audience.
     PostStatus { what: crate::status::Post, to: Vec<String>, except: bool },
@@ -453,6 +455,10 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
             Cmd::Presence(online) => set_presence(&client, online).await,
             Cmd::Block { chat, block } => crate::account::block(&s, &client, &chat, block).await,
             Cmd::Logout { .. } => Ok(()),
+            Cmd::SendContacts { chat, people } => {
+                crate::media::send_contacts(s.clone(), client, chat, people).await;
+                Ok(())
+            }
             Cmd::Forward { from, ids, to } => {
                 crate::forward::send(s.clone(), client, from, ids, to).await;
                 Ok(())

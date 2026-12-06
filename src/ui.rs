@@ -607,6 +607,10 @@ fn install_compose_extras(app: &AppWindow, shared: &Arc<Shared>) {
         if chat.is_empty() {
             return;
         }
+        if kind == "contact" {
+            crate::forward::start_contacts(&app, &s);
+            return;
+        }
         if let Some(path) = pick_file(&kind) {
             s.send(Cmd::SendFile { chat, path, kind: kind.to_string() });
         }

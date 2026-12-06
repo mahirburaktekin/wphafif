@@ -389,6 +389,57 @@ pub async fn send_poll(s: Arc<Shared>, client: Arc<Client>, chat: String, questi
     finish(&s, &chat, &local, result, None);
 }
 
+/// vCard for a WhatsApp user, as WhatsApp itself writes it.
+pub fn vcard(name: &str, jid: &str) -> String {
+    let num = jid.split('@').next().unwrap_or("");
+    let name = name.replace(['\n', '\r', ';'], " ");
+    format!("BEGIN:VCARD\nVERSION:3.0\nN:;{name};;;\nFN:{name}\nitem1.TEL;waid={num}:+{num}\nitem1.X-ABLabel:Cep\nEND:VCARD")
+}
+
+/// The message for one or more contact cards.
+pub fn contacts_message(people: &[(String, String)]) -> wa::Message {
+    let cards: Vec<wa::message::ContactMessage> = people
+        .iter()
+        .map(|(jid, name)| {
+            let mut c = wa::message::ContactMessage::default();
+            c.display_name = Some(name.clone());
+            c.vcard = Some(vcard(name, jid));
+            c
+        })
+        .collect();
+    let mut msg = wa::Message::default();
+    if cards.len() == 1 {
+        msg.contact_message = MessageField::some(cards.into_iter().next().unwrap());
+    } else {
+        let mut a = wa::message::ContactsArrayMessage::default();
+        a.display_name = Some(format!("{} kişi", cards.len()));
+        a.contacts = cards;
+        msg.contacts_array_message = MessageField::some(a);
+    }
+    msg
+}
+
+/// Adds our own message for `msg` (text and card as a received one would
+/// get) right away and returns its id.
+pub fn add_pending_card(s: &Arc<Shared>, chat: &str, msg: &wa::Message) -> String {
+    let local = add_pending(s, chat, &crate::backend::describe(msg).unwrap_or_default(), "", None);
+    if let Some(m) = s.data.lock().unwrap().msg_mut(chat, &local) {
+        m.card = crate::backend::card_of(msg).map(|c| Box::new(c.0));
+    }
+    s.changed();
+    local
+}
+
+pub async fn send_contacts(s: Arc<Shared>, client: Arc<Client>, chat: String, people: Vec<(String, String)>) {
+    if people.is_empty() {
+        return;
+    }
+    let msg = contacts_message(&people);
+    let local = add_pending_card(&s, &chat, &msg);
+    let result = crate::backend::send_to_chat(&s, &client, &chat, msg.clone()).await.map(|r| r.message_id.to_string());
+    finish(&s, &chat, &local, result, None);
+}
+
 /// Downloads a received sticker so it can be shown and sent again.
 pub async fn fetch_sticker(s: Arc<Shared>, client: Arc<Client>, chat: String, id: String) {
     let dir = s.media_dir();
@@ -835,6 +886,17 @@ pub fn human_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contact_cards_round_trip() {
+        let one = contacts_message(&[("905551234567@s.whatsapp.net".into(), "Mert Kaya".into())]);
+        let (card, _) = crate::backend::card_of(&one).unwrap();
+        assert_eq!((card.title.as_str(), card.body.as_str()), ("Mert Kaya", "+905551234567"));
+        assert_eq!(card.jid, "905551234567@s.whatsapp.net");
+        let two = contacts_message(&[("1@s.whatsapp.net".into(), "A".into()), ("2@s.whatsapp.net".into(), "B".into())]);
+        assert_eq!(crate::backend::describe(&two).unwrap(), "👤 2 kişi");
+        assert_eq!(crate::backend::card_of(&two).unwrap().0.more, 1);
+    }
 
     #[test]
     fn base64_both_alphabets() {
