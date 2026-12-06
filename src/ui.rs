@@ -238,6 +238,9 @@ struct Models {
     glow_timer: Option<slint::Timer>,
     /// Chats already read up to `MAX_MESSAGES_PER_CHAT` this session.
     filled: std::collections::HashSet<String>,
+    /// Chat, first unread message and how many were unread when the chat
+    /// was opened; drawn as a separator until another chat is opened.
+    unread_mark: Option<(String, String, u32)>,
     thumbs: HashMap<String, Image>,
     stickers: Rc<VecModel<StickerItem>>,
     sticker_ids: Vec<String>,
@@ -387,6 +390,17 @@ fn keep_draft(s: &Shared, chat: &str, text: &str) {
     if changed {
         s.dirty.store(true, Ordering::Relaxed);
     }
+}
+
+/// The first of a chat's unread messages and how many there are: the
+/// newest `unread` messages from others.
+pub fn first_unread(c: &Chat) -> Option<(String, u32)> {
+    let n = c.unread;
+    if n == 0 {
+        return None;
+    }
+    let first = c.msgs.iter().rev().filter(|m| !m.from_me).nth(n as usize - 1).or_else(|| c.msgs.iter().find(|m| !m.from_me))?;
+    Some((first.id.clone(), n))
 }
 
 /// "Taslak: …" in place of the last message, for chats other than the open one.
@@ -788,6 +802,7 @@ pub fn open_chat(app: &AppWindow, s: &Arc<Shared>, id: &str) {
                 app.set_draft("".into());
             }
             keep_draft(s, &previous, &app.get_draft());
+            m.unread_mark = s.data.lock().unwrap().chats.get(id).and_then(first_unread).map(|(msg, n)| (id.to_string(), msg, n));
             let draft = s.data.lock().unwrap().drafts.get(id).cloned().unwrap_or_default();
             app.set_draft(draft.into());
             app.set_reply_id("".into());
@@ -1055,6 +1070,7 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
     let open = data.chats.get(&current);
     // Read before the message list changes: were we following the newest?
     let was_at_bottom = app.invoke_at_bottom();
+    let mut to_unread = None;
     let scroll = MODELS.with_borrow_mut(|m| {
         if !same_items(&m.chats, &items) {
             m.chats.set_vec(items);
@@ -1077,10 +1093,16 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
         if m.shown.0 != key.0 || m.limit == 0 {
             m.limit = PAGE;
         }
+        // The first unread message and a few before it are on screen.
+        let mark = m.unread_mark.clone().filter(|(c, _, _)| *c == chat.id);
+        let mark_at = mark.as_ref().and_then(|(_, id, _)| chat.msgs.iter().position(|x| x.id == *id));
+        if let Some(i) = mark_at {
+            m.limit = m.limit.max(chat.msgs.len() - i + 3);
+        }
         let from = chat.msgs.len().saturating_sub(m.limit);
         let used = RefCell::new(std::collections::HashSet::new());
         let thumbs = RefCell::new(std::mem::take(&mut m.thumbs));
-        let msgs = message_items_from(
+        let mut msgs = message_items_from(
             &data,
             chat,
             from,
@@ -1094,6 +1116,11 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
             |msg| crate::sticker_anim::animated(&media_dir, &msg.id),
         );
         m.thumbs = thumbs.into_inner();
+        if let Some((_, id, n)) = &mark
+            && let Some(item) = msgs.iter_mut().find(|x| x.id == id.as_str())
+        {
+            item.unread_label = format!("{n} okunmamış mesaj").into();
+        }
         // Decoded photos stay in memory only while their bubble is shown;
         // profile pictures, stickers and link cards are small and kept.
         let used = used.into_inner();
@@ -1108,6 +1135,9 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
         let grew = !switched && key.1 >= m.shown.1;
         let own_last = chat.msgs.last().is_some_and(|x| x.from_me);
         m.shown = key;
+        if switched {
+            to_unread = mark.as_ref().map(|(_, _, n)| *n as i32);
+        }
         if switched || own_last || was_at_bottom {
             true
         } else {
@@ -1175,7 +1205,10 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
         let weak = app.as_weak();
         slint::Timer::single_shot(std::time::Duration::from_millis(16), move || {
             if let Some(app) = weak.upgrade() {
-                app.invoke_scroll_to_bottom();
+                match to_unread {
+                    Some(n) => app.invoke_scroll_to_unread(n),
+                    None => app.invoke_scroll_to_bottom(),
+                }
             }
         });
     }
@@ -1463,6 +1496,7 @@ pub fn message_items_from(
             links: links_model(&m.id, links),
             animated: m.media == "sticker" && !m.deleted && shown.picture.is_some() && is_animated(m),
             sticker_sound: m.sticker_sound && !m.deleted,
+            unread_label: Default::default(),
         });
     }
     out

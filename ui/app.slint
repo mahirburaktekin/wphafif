@@ -143,6 +143,10 @@ export component AppWindow inherits Window {
         chat-view.scroll-to-bottom();
     }
 
+    public function scroll-to-unread(count: int) {
+        chat-view.scroll-to-unread(count);
+    }
+
     public function focus-input() {
         chat-view.focus-input();
     }

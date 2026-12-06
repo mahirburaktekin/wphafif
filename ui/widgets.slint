@@ -210,6 +210,8 @@ export component SendButton inherits Rectangle {
 
 // Round glass button with a down arrow and a dot: "jump to newest".
 export component JumpButton inherits Glass {
+    // Unread messages below; 0 shows a plain dot.
+    in property <int> count;
     callback clicked;
     width: 44px;
     height: 44px;
@@ -224,13 +226,27 @@ export component JumpButton inherits Glass {
         stroke: Theme.text;
         stroke-width: 1.8px;
     }
-    Rectangle {
+    if root.count == 0: Rectangle {
         x: parent.width - 11px;
         y: 1px;
         width: 10px;
         height: 10px;
         border-radius: 5px;
         background: Theme.accent;
+    }
+    if root.count > 0: Rectangle {
+        x: parent.width - self.width + 4px;
+        y: -4px;
+        width: max(18px, n.preferred-width + 10px);
+        height: 18px;
+        border-radius: 9px;
+        background: Theme.accent;
+        n := Text {
+            text: root.count > 99 ? "99+" : root.count;
+            color: white;
+            font-size: 10px;
+            font-weight: 700;
+        }
     }
     ta := TouchArea {
         mouse-cursor: pointer;
