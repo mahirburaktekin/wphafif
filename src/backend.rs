@@ -76,6 +76,8 @@ pub enum Cmd {
     /// viewer afterwards.
     FetchStatus { id: String, open: bool },
     StatusReply { id: String, text: String },
+    /// Something that happens to a call (see `call::step`).
+    Call(crate::call::Ev),
     Quit,
 }
 
@@ -562,6 +564,10 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
                 crate::status::reply(s.clone(), Some(client), id, text).await;
                 Ok(())
             }
+            Cmd::Call(ev) => {
+                crate::call::handle(s.clone(), client, ev).await;
+                Ok(())
+            }
             Cmd::PairPhone(_) | Cmd::Quit => Ok(()),
         }
     }
@@ -891,6 +897,9 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
             s.set_connection_status(&format!("WhatsApp hesabı geçici olarak kısıtladı ({:?})", b.code));
         }
         Event::Messages(batch) => on_messages(s, batch, client),
+        Event::IncomingCall(c) => crate::call::on_incoming(s, client, c),
+        Event::MissedCall(m) => crate::call::on_missed(s, client, &m.call_id),
+        Event::CallEndedElsewhere(e) => crate::call::on_elsewhere(s, client, &e.call_id),
         Event::FavoriteStickerUpdate(u) => {
             let (s, client) = (s.clone(), client.clone());
             let (hash, action) = (u.filehash.clone(), (*u.action).clone());
