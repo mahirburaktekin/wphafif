@@ -23,6 +23,9 @@ GPU=1 scripts/measure/measure.sh main          # GPU da (şifre ister)
   ile `powermetrics --show-process-gpu` kullanılır ("GPU ms/s" / 10 = %).
   Sistem geneli GPU kullanımı (ioreg) pencere birleştirme yüzünden çok
   gürültülü, kullanılmıyor.
+- Ölçerken ekran açık olmalı (kilitliyken pencere çizilmez, betik durur)
+  ve fare imleci Hafif penceresinin dışında durmalı: üzerine gelince
+  hareketli çıkartmalar oynar, hover efektleri yeniden çizer.
 - `procstat.c` ilk çalıştırmada `clang` ile derlenir (Xcode komut satırı
   araçları).
 
@@ -64,7 +67,8 @@ kaynak kullanımını etkileyebiliyorsa önce/sonra.
 | `voice-live` | %9–35 | 183–210 MB | 208–217 MB |
 | `real` (boşta, 60 sn) | %3.7 | 130 MB | 160 MB |
 
-- `group` boştayken ~%10 CPU: ekranda sürekli yeniden çizilen bir şey var.
+- `group` ~%10 CPU: ölçümde imleç pencerenin üstündeydi, hareketli çıkartma
+  üzerine gelince oynuyordu. İmleç dışarıdayken tekrar ölçülecek.
 - Çizim GPU'da (Skia/Metal): aynı aurora `SLINT_BACKEND=winit-skia-software`
   ile %100 CPU, `winit-femtovg` ile 400 MB RAM.
 - GPU yüzdesi henüz `GPU=1` ile ölçülmedi.
