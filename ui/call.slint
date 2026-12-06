@@ -1,12 +1,19 @@
-// Voice and video calls. src/call.rs fills CallState and handles its
-// callbacks; the call screens read it. A call only starts when the user
-// presses a call button: nothing here dials by itself.
+// Voice and video call screens: the incoming call card, the full call
+// screen (ringing, connecting, in a call, ended), a small pill while the
+// call screen is folded away, and the call history. Rust drives everything
+// through CallState; the UI only shows it and calls back.
 
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Glass, Avatar } from "widgets.slint";
+import { MenuRow } from "controls.slint";
+
+// One line of the call history, newest first.
 export struct CallLogItem {
     chat: string,
     name: string,
     initials: string,
-    // "Dün 21:04"
+    // "Bugün 14:05", "Dün", "3 Ara"
     time: string,
     video: bool,
     incoming: bool,
@@ -14,42 +21,502 @@ export struct CallLogItem {
 }
 
 export global CallState {
-    // "" (no call), "incoming", "ringing" (our outgoing call is ringing),
+    // "" (no call), "incoming", "ringing" (we call, their phone rings),
     // "connecting", "active", "ended".
     in-out property <string> phase;
-    // Peer's chat JID, name, phone number and initials.
     in-out property <string> chat;
     in-out property <string> name;
     in-out property <string> number;
     in-out property <string> initials;
     in-out property <image> avatar;
     in-out property <bool> has-avatar;
-    // The call has video (offered or running).
     in-out property <bool> video;
     in-out property <bool> muted;
     in-out property <bool> speaker: true;
     in-out property <bool> camera-on;
-    // "03:12", written by Rust every second while active.
+    // "03:12", written by Rust once a second while active.
     in-out property <string> duration;
-    // Short status line: "Bağlanıyor…", "Meşgul", "Reddedildi".
+    // Extra line under the name: "Bağlanıyor…", "Meşgul", "Cevap yok".
     in-out property <string> note;
-    // Video frames (video calls only).
+    // Video frames, set by the video side; empty until the first frame.
     in-out property <image> remote-frame;
+    in-out property <bool> has-remote-frame;
     in-out property <image> local-frame;
+    in-out property <bool> has-local-frame;
+    // The call screen folded into a small pill (UI only).
+    in-out property <bool> minimized;
     in-out property <bool> history-open;
     in-out property <[CallLogItem]> history;
-
+    // Missed calls not yet seen, for the badge on the rail.
+    in-out property <int> missed;
     callback accept();
     callback reject();
     callback hangup();
     callback toggle-mute();
     callback toggle-speaker();
     callback toggle-camera();
-    // Chat JID.
+    // Chat id (JID) to call.
     callback start-call(string);
     callback start-video-call(string);
     callback open-history();
     callback close-history();
-    // Chat JID, video.
     callback call-back(string, bool);
+}
+
+// Icons on a 16 × 16 box.
+export global CallIcons {
+    out property <string> phone: "M 3.5 1.5 L 6 1.5 L 7 5 L 5.4 6.3 C 6.3 8.1 7.9 9.7 9.7 10.6 L 11 9 L 14.5 10 L 14.5 12.5 C 14.5 13.6 13.6 14.5 12.5 14.5 C 7 14.5 1.5 9 1.5 3.5 C 1.5 2.4 2.4 1.5 3.5 1.5 Z";
+    out property <string> video: "M 1.5 4 L 10.5 4 L 10.5 12 L 1.5 12 Z M 10.5 7 L 14.5 4.5 L 14.5 11.5 L 10.5 9";
+    out property <string> video-off: "M 1.5 4 L 10.5 4 L 10.5 12 L 1.5 12 Z M 10.5 7 L 14.5 4.5 L 14.5 11.5 L 10.5 9 M 1.5 1.5 L 14.5 14.5";
+    out property <string> mic: "M 6 2.5 A 2 2 0 0 1 10 2.5 L 10 8 A 2 2 0 0 1 6 8 Z M 3.5 7.5 A 4.5 4.5 0 0 0 12.5 7.5 M 8 12 L 8 14.5";
+    out property <string> mic-off: "M 6 2.5 A 2 2 0 0 1 10 2.5 L 10 8 A 2 2 0 0 1 6 8 Z M 3.5 7.5 A 4.5 4.5 0 0 0 12.5 7.5 M 8 12 L 8 14.5 M 2 1.5 L 14 14.5";
+    out property <string> speaker: "M 2 6 L 5 6 L 8.5 2.5 L 8.5 13.5 L 5 10 L 2 10 Z M 11 5.5 C 12.2 6.8 12.2 9.2 11 10.5 M 13 3.5 C 15 5.7 15 10.3 13 12.5";
+    out property <string> hangup: "M 1.5 9.5 C 4.5 6.3 11.5 6.3 14.5 9.5 L 13.6 11.8 L 10.6 11 L 10.4 9.3 C 8.9 8.8 7.1 8.8 5.6 9.3 L 5.4 11 L 2.4 11.8 Z";
+    out property <string> fold: "M 3.5 6 L 8 10.5 L 12.5 6";
+    out property <string> clock: "M 8 1.5 A 6.5 6.5 0 1 0 8 14.5 A 6.5 6.5 0 1 0 8 1.5 Z M 8 4.5 L 8 8 L 10.5 9.5";
+    // Rail icon, 24 × 24: handset with a clock hand.
+    out property <string> rail: "M 5.5 3 L 9 3 L 10.3 7.8 L 8.2 9.5 C 9.4 12 11.6 14.2 14.1 15.4 L 15.8 13.3 L 20.5 14.6 L 20.5 18 C 20.5 19.6 19.2 21 17.6 21 C 10 21 3 14 3 6.2 C 3 4.6 4.1 3 5.5 3 Z M 17 3 A 4 4 0 1 0 17 3.01 M 17 4.8 L 17 7 L 18.4 7.9";
+}
+
+// Round call button with its name under it.
+component CallButton inherits VerticalLayout {
+    in property <string> icon;
+    in property <string> label;
+    // Hint for screen readers and tests when it differs from the label.
+    in property <string> name: label;
+    // "plain", "on" (toggled), "accept", "danger".
+    in property <string> kind: "plain";
+    in property <length> size: 56px;
+    in property <bool> show-label: true;
+    callback clicked;
+    spacing: 6px;
+    alignment: start;
+    HorizontalLayout {
+        alignment: center;
+        Rectangle {
+            width: root.size;
+            height: root.size;
+            border-radius: root.size / 2;
+            background: root.kind == "accept" ? (ta.has-hover ? Theme.online.brighter(10%) : Theme.online.darker(8%))
+                : root.kind == "danger" ? (ta.has-hover ? #ff5f6d : #e5484d)
+                : root.kind == "on" ? #ffffffd9
+                : ta.has-hover ? #ffffff2e : #ffffff1c;
+            border-width: root.kind == "plain" ? 1px : 0px;
+            border-color: Theme.edge;
+            animate background { duration: 120ms; }
+            accessible-role: button;
+            accessible-label: root.name;
+            accessible-action-default => { root.clicked(); }
+            Path {
+                width: root.size * 0.42;
+                height: root.size * 0.42;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                commands: root.icon;
+                stroke: root.kind == "on" ? #101830 : #ffffff;
+                stroke-width: 1.5px;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+                fill: root.kind == "accept" || root.kind == "danger" ? #ffffff : transparent;
+            }
+            ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.clicked(); }
+            }
+        }
+    }
+    if root.show-label: Text {
+        text: root.label;
+        color: Theme.muted;
+        font-size: 11px;
+        horizontal-alignment: center;
+    }
+}
+
+// Floating card at the top for a call coming in; the rest of the app stays
+// usable under it.
+export component IncomingCall inherits Glass {
+    width: 380px;
+    height: 112px;
+    radius: 26px;
+    film: Theme.glass-strong;
+    opaque: true;
+    accessible-role: groupbox;
+    accessible-label: "Gelen arama: " + CallState.name;
+    TouchArea { }
+    HorizontalLayout {
+        padding: 16px;
+        padding-right: 18px;
+        spacing: 14px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 60px;
+                height: 60px;
+                border-radius: 30px;
+                border-width: 2px;
+                border-color: Theme.online.with-alpha(0.7);
+                Avatar {
+                    initial: CallState.initials;
+                    tint: Theme.accent;
+                    picture: CallState.avatar;
+                    has-picture: CallState.has-avatar;
+                    size: 52px;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Text { text: CallState.name; color: Theme.text; font-size: 16px; font-weight: 600; overflow: elide; }
+            Text {
+                text: CallState.video ? "Görüntülü arama geliyor" : "Sesli arama geliyor";
+                color: Theme.online;
+                font-size: 12px;
+            }
+            if CallState.number != "" && CallState.number != CallState.name: Text {
+                text: CallState.number;
+                color: Theme.faint;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: end;
+            VerticalLayout {
+                alignment: center;
+                CallButton {
+                    icon: CallIcons.hangup;
+                    label: "Reddet";
+                    kind: "danger";
+                    size: 46px;
+                    show-label: false;
+                    clicked => { CallState.reject(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                CallButton {
+                    icon: CallState.video ? CallIcons.video : CallIcons.phone;
+                    label: "Kabul et";
+                    kind: "accept";
+                    size: 46px;
+                    show-label: false;
+                    clicked => { CallState.accept(); }
+                }
+            }
+        }
+    }
+}
+
+// The call screen for ringing, connecting, an ongoing call and the moment
+// after it ends. Video calls show the other side's picture behind it all.
+export component CallScreen inherits Rectangle {
+    property <bool> live: CallState.phase == "active";
+    property <bool> show-video: CallState.video && live && CallState.has-remote-frame;
+    background: #050a18d9;
+    TouchArea { }
+
+    panel := Glass {
+        width: min(440px, parent.width - 40px);
+        height: min(580px, parent.height - 100px);
+        x: (parent.width - self.width) / 2;
+        y: 44px + (parent.height - 44px - self.height) / 2;
+        radius: 32px;
+        film: Theme.glass-strong;
+        opaque: true;
+
+        if root.show-video: Rectangle {
+            border-radius: panel.radius;
+            clip: true;
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: CallState.remote-frame;
+                image-fit: cover;
+            }
+            // Keeps the name and buttons readable over the picture.
+            Rectangle { background: @linear-gradient(180deg, #00000066 0%, #00000000 30%, #00000000 62%, #000000a0 100%); }
+        }
+
+        VerticalLayout {
+            padding: 24px;
+            padding-top: 18px;
+            spacing: 10px;
+            HorizontalLayout {
+                vertical-stretch: 0;
+                alignment: space-between;
+                Text {
+                    text: CallState.video ? "Görüntülü arama" : "Sesli arama";
+                    color: Theme.faint;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                CallButton {
+                    icon: CallIcons.fold;
+                    label: "Küçült";
+                    size: 32px;
+                    show-label: false;
+                    clicked => { CallState.minimized = true; }
+                }
+            }
+            if !root.show-video: VerticalLayout {
+                alignment: center;
+                vertical-stretch: 1;
+                spacing: 14px;
+                HorizontalLayout {
+                    alignment: center;
+                    // A soft ring while it rings; no animation, so the idle
+                    // call screen costs nothing.
+                    Rectangle {
+                        width: 136px;
+                        height: 136px;
+                        border-radius: 68px;
+                        background: CallState.phase == "ringing" || CallState.phase == "connecting" ? #ffffff10 : transparent;
+                        border-width: CallState.phase == "ringing" ? 1px : 0px;
+                        border-color: #ffffff30;
+                        Avatar {
+                            initial: CallState.initials;
+                            tint: Theme.accent;
+                            picture: CallState.avatar;
+                            has-picture: CallState.has-avatar;
+                            size: 112px;
+                        }
+                    }
+                }
+                Text {
+                    text: CallState.name;
+                    color: Theme.text;
+                    font-size: 24px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+                if CallState.number != "" && CallState.number != CallState.name: Text {
+                    text: CallState.number;
+                    color: Theme.faint;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: CallState.phase == "ringing" ? "Çalıyor…"
+                        : CallState.phase == "connecting" ? "Bağlanıyor…"
+                        : CallState.phase == "ended" ? "Arama sona erdi"
+                        : CallState.duration;
+                    color: root.live ? Theme.text : Theme.muted;
+                    font-size: root.live ? 18px : 14px;
+                    horizontal-alignment: center;
+                    accessible-role: text;
+                    accessible-label: "Arama durumu";
+                }
+                if CallState.note != "": Text {
+                    text: CallState.note;
+                    color: Theme.warn;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                }
+            }
+            if root.show-video: VerticalLayout {
+                vertical-stretch: 0;
+                alignment: start;
+                spacing: 2px;
+                Text { text: CallState.name; color: #ffffff; font-size: 18px; font-weight: 600; overflow: elide; }
+                Text { text: CallState.duration; color: #ffffffcc; font-size: 13px; }
+            }
+            if root.show-video: Rectangle { vertical-stretch: 1; }
+            if CallState.phase != "ended": HorizontalLayout {
+                vertical-stretch: 0;
+                alignment: center;
+                spacing: 18px;
+                CallButton {
+                    icon: CallState.muted ? CallIcons.mic-off : CallIcons.mic;
+                    label: CallState.muted ? "Sesi aç" : "Sessiz";
+                    name: "Mikrofonu sessize al";
+                    kind: CallState.muted ? "on" : "plain";
+                    clicked => { CallState.toggle-mute(); }
+                }
+                CallButton {
+                    icon: CallIcons.speaker;
+                    label: "Hoparlör";
+                    kind: CallState.speaker ? "on" : "plain";
+                    clicked => { CallState.toggle-speaker(); }
+                }
+                CallButton {
+                    icon: CallState.camera-on ? CallIcons.video : CallIcons.video-off;
+                    label: "Kamera";
+                    name: CallState.camera-on ? "Kamerayı kapat" : "Kamerayı aç";
+                    kind: CallState.camera-on ? "on" : "plain";
+                    clicked => { CallState.toggle-camera(); }
+                }
+                CallButton {
+                    icon: CallIcons.hangup;
+                    label: "Kapat";
+                    name: "Aramayı kapat";
+                    kind: "danger";
+                    clicked => { CallState.hangup(); }
+                }
+            }
+        }
+
+        // Own camera, small in the corner above the buttons.
+        if CallState.video && CallState.camera-on && CallState.has-local-frame && CallState.phase != "ended": Rectangle {
+            width: 96px;
+            height: 128px;
+            x: parent.width - self.width - 18px;
+            y: 54px;
+            border-radius: 16px;
+            clip: true;
+            border-width: 1px;
+            border-color: Theme.edge;
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: CallState.local-frame;
+                image-fit: cover;
+            }
+        }
+    }
+}
+
+// The folded call: a pill in the middle of the title bar, click to open it
+// again. It sits clear of the window buttons on the right.
+export component CallPill inherits Glass {
+    width: row.preferred-width;
+    height: 34px;
+    radius: 17px;
+    lifted: false;
+    film: Theme.glass-strong;
+    opaque: true;
+    accessible-role: button;
+    accessible-label: "Aramaya dön";
+    accessible-action-default => { CallState.minimized = false; }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { CallState.minimized = false; }
+    }
+    row := HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 4px;
+        spacing: 10px;
+        Rectangle {
+            width: 8px;
+            height: 8px;
+            y: (parent.height - 8px) / 2;
+            border-radius: 4px;
+            background: Theme.online;
+        }
+        Text {
+            text: CallState.name + " · " + (CallState.phase == "active" ? CallState.duration : CallState.phase == "ringing" ? "Çalıyor…" : "Bağlanıyor…");
+            color: Theme.text;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+            CallButton {
+                icon: CallIcons.hangup;
+                label: "Kapat";
+                name: "Aramayı kapat";
+                kind: "danger";
+                size: 26px;
+                show-label: false;
+                clicked => { CallState.hangup(); }
+            }
+        }
+    }
+}
+
+component CallRow inherits Rectangle {
+    in property <CallLogItem> item;
+    height: 58px;
+    border-radius: 14px;
+    background: ta.has-hover ? #ffffff14 : transparent;
+    accessible-role: list-item;
+    accessible-label: item.name + (item.missed ? ", cevapsız" : item.incoming ? ", gelen" : ", giden");
+    ta := TouchArea { }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 6px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Avatar { initial: item.initials; tint: Theme.accent; size: 40px; }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Text {
+                text: item.name;
+                color: item.missed ? Theme.danger : Theme.text;
+                font-size: 14px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: (item.incoming ? "↙ " : "↗ ") + (item.missed ? "Cevapsız" : item.incoming ? "Gelen" : "Giden")
+                    + (item.video ? " görüntülü" : " sesli") + " · " + item.time;
+                color: item.missed ? Theme.danger.with-alpha(0.8) : Theme.muted;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            width: 40px;
+            CallButton {
+                icon: item.video ? CallIcons.video : CallIcons.phone;
+                label: "Geri ara";
+                name: item.name + " ara";
+                size: 34px;
+                show-label: false;
+                clicked => { CallState.call-back(item.chat, item.video); }
+            }
+        }
+    }
+}
+
+export component CallHistory inherits Rectangle {
+    background: #00000080;
+    TouchArea { clicked => { CallState.close-history(); } }
+    Glass {
+        width: min(440px, parent.width - 40px);
+        height: min(580px, parent.height - 80px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        radius: 26px;
+        film: Theme.glass-strong;
+        opaque: true;
+        TouchArea { }
+        VerticalLayout {
+            padding: 20px;
+            spacing: 10px;
+            Text { text: "Aramalar"; color: Theme.text; font-size: 17px; font-weight: 600; }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 2px;
+                    for c in CallState.history: CallRow { item: c; }
+                    if CallState.history.length == 0: Text {
+                        text: "Henüz arama yok. Bir sohbetin başlığındaki telefon düğmesiyle arayabilirsin.";
+                        color: Theme.faint;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                MenuRow {
+                    width: 90px;
+                    label: "Kapat";
+                    clicked => { CallState.close-history(); }
+                }
+            }
+        }
+    }
 }
