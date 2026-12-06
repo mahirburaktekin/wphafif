@@ -1739,6 +1739,33 @@ pub fn history_ack(status: Option<i32>) -> u8 {
     }
 }
 
+/// Archive, pin, mute and the "unread" mark as the phone had them when
+/// it sent this part of the history. Later app-state changes win, since
+/// they arrive afterwards.
+pub(crate) fn apply_conversation_state(chat: &mut crate::store::Chat, conv: &wa::Conversation) {
+    if let Some(a) = conv.archived {
+        chat.archived = a;
+    }
+    if let Some(p) = conv.pinned {
+        chat.pinned = p > 0;
+    }
+    if let Some(end) = conv.mute_end_time {
+        let end = end as i64;
+        let now = chrono::Utc::now().timestamp();
+        // Sent in milliseconds; seconds are accepted too.
+        let secs = if end > 100_000_000_000 { end / 1000 } else { end };
+        chat.muted_until = match end {
+            0 => 0,
+            e if e < 0 => i64::MAX,
+            _ if secs > now => secs,
+            _ => 0,
+        };
+    }
+    if conv.marked_as_unread == Some(true) {
+        chat.unread = chat.unread.max(1);
+    }
+}
+
 fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync, own: Option<String>) {
     crate::status::from_history(s, hs);
     {
@@ -1843,6 +1870,21 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync, own: Option<String>) {
                             }
                             Box::new(p)
                         });
+                        let reactions: Vec<(String, String)> = wmi
+                            .reactions
+                            .iter()
+                            .filter_map(|r| {
+                                let key = r.key.as_option()?;
+                                let who = if key.from_me.unwrap_or(false) {
+                                    String::new()
+                                } else {
+                                    let v = key.participant.clone().or_else(|| key.remote_jid.clone())?;
+                                    data.resolve(&v).to_string()
+                                };
+                                Some((who, r.text.clone().unwrap_or_default()))
+                            })
+                            .collect();
+                        let target = msg_id.clone();
                         data.add_msg(
                             &id,
                             Msg {
@@ -1865,6 +1907,9 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync, own: Option<String>) {
                                 ..if media == "view-once" { Msg::default() } else { media_fields(msg) }
                             },
                         );
+                        for (who, emoji) in reactions {
+                            data.react(&id, &target, &who, &emoji);
+                        }
                     }
                     Inbound::Reaction { target, emoji } => {
                         data.react(&id, &target, &by, &emoji);
@@ -1890,6 +1935,7 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync, own: Option<String>) {
             if let Some(e) = conv.ephemeral_expiration {
                 chat.ephemeral = e;
             }
+            apply_conversation_state(chat, conv);
             if chat.last_ts == 0 {
                 chat.last_ts = conv
                     .conversation_timestamp
@@ -2150,6 +2196,25 @@ pub fn qr_buffer(code: &str) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_brings_chat_state() {
+        let mut chat = crate::store::Chat::default();
+        let mut conv = wa::Conversation::default();
+        conv.archived = Some(true);
+        conv.pinned = Some(1_700_000_000);
+        conv.mute_end_time = Some(((chrono::Utc::now().timestamp() + 3600) * 1000) as u64);
+        conv.marked_as_unread = Some(true);
+        apply_conversation_state(&mut chat, &conv);
+        assert!(chat.archived && chat.pinned && chat.unread == 1);
+        assert!(chat.muted_until > chrono::Utc::now().timestamp());
+        // An expired mute and missing fields change nothing else.
+        let mut conv = wa::Conversation::default();
+        conv.mute_end_time = Some(1000);
+        apply_conversation_state(&mut chat, &conv);
+        assert_eq!(chat.muted_until, 0);
+        assert!(chat.archived && chat.pinned);
+    }
 
     fn text(t: &str) -> wa::Message {
         wa::Message::text(t)
