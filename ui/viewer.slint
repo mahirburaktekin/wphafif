@@ -36,6 +36,9 @@ export global ViewerState {
     // reply, pin, forward, save, play
     callback action(string);
     callback close();
+    // Bumped when the window gets the keyboard back (Alt+Tab), so the
+    // viewer takes it again from whatever grabbed it.
+    in-out property <int> refocus;
 }
 
 component NavArrow inherits Glass {
@@ -68,7 +71,7 @@ component NavArrow inherits Glass {
 
 export component MediaViewer inherits Rectangle {
     // Space kept free at the top for the window's own title bar buttons.
-    property <length> bar-h: 40px;
+    property <length> bar-h: 52px;
     property <length> top-h: bar-h + 64px;
     property <length> strip-h: 108px;
     property <length> area-w: root.width;
@@ -76,6 +79,8 @@ export component MediaViewer inherits Rectangle {
     property <length> fit-w: min(area-w - 140px, (area-h - 16px) * ViewerState.ratio);
     property <length> fit-h: fit-w / ViewerState.ratio;
 
+    changed refocus-tick => { keys.focus(); }
+    property <int> refocus-tick: ViewerState.refocus;
     keys := FocusScope {
         init => { self.focus(); }
         key-pressed(e) => {
@@ -147,6 +152,7 @@ export component MediaViewer inherits Rectangle {
         y: root.top-h + 8px;
         width: root.area-w - 140px;
         height: root.area-h - 16px;
+        floor: transparent;
     }
 
     if ViewerState.loading: Text {
