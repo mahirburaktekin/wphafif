@@ -1619,3 +1619,75 @@ fn media_viewer_opens_steps_and_frees_pictures() {
     assert_eq!(g.get_thumbs().row_count(), 0);
     assert_eq!(g.get_picture().size().width, 0);
 }
+
+#[test]
+fn select_several_messages_then_forward_and_delete() {
+    let t = setup("main");
+    let sel = t.app.global::<crate::SelectState>();
+    let act = |what: &str, id: &str| sel.invoke_action(what.into(), id.into());
+
+    act("start", "a2");
+    act("toggle", "a7");
+    assert!(sel.get_active() && crate::select::active());
+    assert_eq!(sel.get_count(), 2);
+    assert!(sel.get_can_revoke(), "both are own, recent messages");
+    assert!(t.msg("a2").selected && t.msg("a7").selected && !t.msg("a6").selected);
+    // The bar takes the title bar's place.
+    assert!(!t.by_label("Kopyala").is_empty());
+
+    // Someone else's message: only "delete for me" stays possible.
+    act("toggle", "a6");
+    assert_eq!(sel.get_count(), 3);
+    assert!(!sel.get_can_revoke());
+    act("revoke", "");
+    assert!(sel.get_active(), "refused, the selection stays");
+    assert!(!t.msg("a6").deleted);
+    act("toggle", "a6");
+
+    // A refresh (new data) keeps the check marks.
+    t.refresh();
+    assert!(t.msg("a7").selected && !t.msg("a6").selected);
+
+    act("revoke", "");
+    t.refresh();
+    assert!(!sel.get_active() && !crate::select::active());
+    assert!(t.msg("a2").deleted && t.msg("a7").deleted);
+    assert!(!t.msg("a7").selected);
+
+    // Forward two at once.
+    act("start", "a1");
+    act("toggle", "a3");
+    act("forward", "");
+    let fs = t.app.global::<crate::ForwardState>();
+    assert!(fs.get_open());
+    assert_eq!(fs.get_what(), "2 mesaj");
+    assert!(!sel.get_active());
+    fs.set_open(false);
+
+    // Delete for me; dropping the last pick ends the mode.
+    act("start", "a1");
+    act("toggle", "a3");
+    act("delete-me", "");
+    t.refresh();
+    let texts = t.texts();
+    assert!(!texts.contains(&"Akşam geliyor musun?".to_string()));
+    assert!(!texts.contains(&"Adres: Moda Cad. No 12, zil 3".to_string()));
+    act("start", "a5");
+    act("toggle", "a5");
+    assert!(!sel.get_active());
+}
+
+#[test]
+fn selection_ends_with_escape_and_on_another_chat() {
+    let t = setup("main");
+    let sel = t.app.global::<crate::SelectState>();
+    sel.invoke_action("start".into(), "a1".into());
+    t.keys(&[], slint::platform::Key::Escape);
+    assert!(!sel.get_active());
+    assert!(!t.msg("a1").selected);
+
+    sel.invoke_action("start".into(), "a1".into());
+    t.click("Halı saha");
+    assert_eq!(t.app.get_current_chat_id(), GROUP);
+    assert!(!sel.get_active());
+}

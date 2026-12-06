@@ -24,6 +24,7 @@ WhatsApp bağlantısı [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust
 - Kendi cam başlık çubuğu (sürükleyip taşı, çift tıkla büyüt, kenarlardan boyutlandır)
 - Masaüstü bildirimleri (sessize alınanlar hariç), başlıkta okunmamış sohbet sayısı
 - Sohbetler arasında geçerken taslak korunur, yukarıyı okurken sayfa kaymaz
+- Birden fazla mesaj seçme (menüde "Seç"): toplu kopyala, ilet, benden sil, herkesten sil; Esc çıkar
 
 Mesajlarda ve sohbetlerde sağ tık ya da üzerine gelince çıkan **⌄** butonu bütün işlemleri açar.
 Mesaja çift tıklamak yanıtlar.
@@ -46,7 +47,7 @@ telefondan bağlı cihazı kaldırman yeterli.
 
 ## Geliştirme
 
-`HAFIF_DEMO` değişkenine `main`, `group`, `community`, `long`, `extras`, `empty` ya da `login` vererek uygulama örnek verilerle, internete bağlanmadan açılır.
+`HAFIF_DEMO` değişkenine `main`, `group`, `community`, `long`, `extras`, `select`, `empty` ya da `login` vererek uygulama örnek verilerle, internete bağlanmadan açılır.
 Tasarım üzerinde çalışırken işe yarar.
 
 Arayüzü canlı önizlemek için VS Code'a **Slint** eklentisini kur ve `ui/app.slint` dosyasında

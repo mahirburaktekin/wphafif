@@ -17,6 +17,7 @@ mod platform;
 mod providers;
 mod receipts;
 mod schedule;
+mod select;
 mod settings;
 mod stealth;
 mod status;

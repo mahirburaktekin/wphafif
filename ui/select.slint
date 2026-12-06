@@ -1,0 +1,111 @@
+// Picking several messages for one action (issue #10). Rust keeps the
+// picked ids and fills SelectState (see src/select.rs); each bubble shows
+// whether it is picked through MsgItem.selected.
+
+import { Theme } from "theme.slint";
+import { ToolButton, MenuPanel, MenuRow } from "controls.slint";
+
+export global SelectState {
+    // Selection mode is on in the open chat.
+    in property <bool> active;
+    in property <int> count;
+    // Every picked message is the user's own and still young enough to be
+    // deleted for everyone.
+    in property <bool> can-revoke;
+    // "start" (with a message id), "toggle" (id), "copy", "forward",
+    // "delete-me", "revoke", "cancel"
+    callback action(string, string);
+}
+
+// Round check box on the left of a message in selection mode.
+export component SelectBox inherits Rectangle {
+    in property <bool> checked;
+    width: 20px;
+    height: 20px;
+    border-radius: 10px;
+    border-width: checked ? 0px : 1.5px;
+    border-color: Theme.muted;
+    background: checked ? Theme.accent : #00000033;
+    if root.checked: Path {
+        width: 12px;
+        height: 12px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: "M3 8.5 L6.5 12 L13 4.5";
+        stroke: Theme.on-accent;
+        stroke-width: 2px;
+        stroke-line-cap: round;
+        fill: transparent;
+    }
+    accessible-role: checkbox;
+    accessible-checked: checked;
+}
+
+// Takes the place of the chat's title bar while messages are picked.
+export component SelectBar inherits Rectangle {
+    // Nothing under the bar reacts (the chat menu on a right click).
+    TouchArea { }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 12px;
+        spacing: 6px;
+        VerticalLayout {
+            alignment: center;
+            ToolButton {
+                label: "Vazgeç";
+                icon: "M 4 4 L 12 12 M 12 4 L 4 12";
+                clicked => { SelectState.action("cancel", ""); }
+            }
+        }
+        Text {
+            text: SelectState.count + " seçildi";
+            color: Theme.text;
+            font-size: 16px;
+            font-weight: 600;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            ToolButton {
+                label: "Kopyala";
+                icon: "M5.5 5.5 L13.5 5.5 L13.5 14 L5.5 14 Z M3 11 L2.5 11 L2.5 2.5 L10.5 2.5 L10.5 3";
+                clicked => { SelectState.action("copy", ""); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            ToolButton {
+                label: "İlet";
+                icon: "M10 3 L14 7 L10 11 M14 7 L6 7 Q2 7 2 11 L2 13";
+                clicked => { SelectState.action("forward", ""); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            ToolButton {
+                label: "Sil";
+                icon: "M2.5 4 L13.5 4 M6 4 L6 2.5 L10 2.5 L10 4 M4 4 L4.8 14 L11.2 14 L12 4 M6.8 7 L6.8 11.5 M9.2 7 L9.2 11.5";
+                clicked => { delete-menu.show(); }
+            }
+        }
+    }
+    delete-menu := PopupWindow {
+        x: root.width - 232px;
+        y: root.height + 6px;
+        width: 220px;
+        MenuPanel {
+            MenuRow {
+                label: "Benden sil (" + SelectState.count + ")";
+                danger: true;
+                clicked => { SelectState.action("delete-me", ""); }
+            }
+            if SelectState.can-revoke: MenuRow {
+                label: "Herkesten sil (" + SelectState.count + ")";
+                danger: true;
+                clicked => { SelectState.action("revoke", ""); }
+            }
+        }
+    }
+}

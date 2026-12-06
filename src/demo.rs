@@ -389,6 +389,12 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
         ui::msg_action(app, shared, "forward", "a3", "");
         app.global::<crate::ForwardState>().invoke_toggle(GROUP.into());
     }
+    if mode == "select" {
+        let g = app.global::<crate::SelectState>();
+        for (what, id) in [("start", "a5"), ("toggle", "a6"), ("toggle", "a7")] {
+            g.invoke_action(what.into(), id.into());
+        }
+    }
     if mode == "extras" {
         ui::msg_action(app, shared, "reply", "a6", "");
         app.set_draft("Yarın görüşürüz".into());

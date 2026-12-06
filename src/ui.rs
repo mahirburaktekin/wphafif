@@ -438,7 +438,7 @@ pub fn draft_preview(data: &Data, chat: &str) -> Option<String> {
     Some(format!("Taslak: {line}"))
 }
 
-fn clear_compose(app: &AppWindow) {
+pub(crate) fn clear_compose(app: &AppWindow) {
     if !app.get_editing_id().is_empty() {
         app.set_draft("".into());
     }
@@ -864,6 +864,7 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     crate::mentions::install(app, shared);
     crate::status::install(app, shared);
     crate::viewer::install(app, shared);
+    crate::select::install(app, shared);
 
     // "typing…" fades out by itself after a few seconds.
     let s = shared.clone();
@@ -1103,6 +1104,9 @@ fn for_each_refresh_trigger(app: &AppWindow, shared: &Arc<Shared>) {
 }
 
 pub fn open_chat(app: &AppWindow, s: &Arc<Shared>, id: &str) {
+    if MODELS.with_borrow(|m| m.shown.0 != id) {
+        crate::select::clear(app);
+    }
     *s.current.lock().unwrap() = id.to_string();
     app.set_current_chat_id(id.into());
     MODELS.with_borrow_mut(|m| {
@@ -1629,6 +1633,7 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
             |msg| crate::sticker_anim::animated(&media_dir, &msg.id),
         );
         m.thumbs = thumbs.into_inner();
+        crate::select::mark(&chat.id, &mut msgs);
         if let Some((_, id, n)) = &mark
             && let Some(item) = msgs.iter_mut().find(|x| x.id == id.as_str())
         {
@@ -2106,6 +2111,7 @@ pub fn message_items_from(
             has_card_thumb: card_pic.is_some(),
             card_thumb: card_pic.unwrap_or_default(),
             links: links_model(&m.id, links),
+            selected: false,
             animated: m.media == "sticker" && !m.deleted && shown.picture.is_some() && is_animated(m),
             sticker_sound: m.sticker_sound && !m.deleted,
             unread_label: Default::default(),
