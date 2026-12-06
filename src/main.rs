@@ -106,16 +106,19 @@ fn main() -> Result<(), slint::PlatformError> {
         app.on_request_pair_code(move |phone| s.send(backend::Cmd::PairPhone(phone.to_string())));
     }
     {
-        // Read receipts only go out while the window is in front.
+        // Read receipts only go out, and notifications for the open chat stay
+        // quiet, while the window is in front with the keyboard focus.
         let s = shared.clone();
         let weak = app.as_weak();
         let timer = slint::Timer::default();
         timer.start(slint::TimerMode::Repeated, Duration::from_millis(700), move || {
             if let Some(app) = weak.upgrade() {
-                let active = app.window().is_visible() && !app.window().is_minimized();
+                let shown = app.window().is_visible() && !app.window().is_minimized();
+                // Behind another app the window is shown but nobody reads it.
+                let active = shown && window::is_focused();
                 // Snap and Win+Up change this without our buttons.
                 app.set_is_maximized(app.window().is_maximized());
-                app.global::<StickerAnim>().set_playing(active);
+                app.global::<StickerAnim>().set_playing(shown);
                 let was = s.focused.swap(active, std::sync::atomic::Ordering::Relaxed);
                 if active && !was {
                     let chat = app.get_current_chat_id().to_string();
