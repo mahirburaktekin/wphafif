@@ -1267,8 +1267,12 @@ export component ChatView inherits VerticalLayout {
             // The messages' own height, at least the view's: short chats
             // sit at the bottom, long ones scroll.
             content-height: max(msgs.preferred-height, self.visible-height);
+            // Never scroll sideways (trackpad swipes): messages fit the width.
+            content-width: self.visible-width;
+            horizontal-scrollbar-policy: always-off;
             msgs := VerticalLayout {
                 alignment: end;
+                width: scroller.visible-width;
                 height: scroller.content-height;
                 padding-top: root.pinned-text != "" ? 58px : 16px;
                 // Room for the input capsule (and the reply strip) floating
