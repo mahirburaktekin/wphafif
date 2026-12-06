@@ -1,4 +1,4 @@
-// Gemini features: settings (API key, persona), the assistant panel next to
+// Assistant (Gemini, Claude or ChatGPT): settings (API key, persona), the assistant panel next to
 // a chat and the auto-reply indicator in the chat header.
 //
 // Kept in its own file so the main window only needs a few lines to host
@@ -16,6 +16,9 @@ export struct AiNote {
 export global AiState {
     // ---- settings dialog
     in-out property <bool> settings-open;
+    // "gemini", "claude" or "openai"
+    in property <string> provider: "gemini";
+    out property <string> provider-name: provider == "claude" ? "Claude" : provider == "openai" ? "ChatGPT" : "Gemini";
     in-out property <string> api-key;
     in-out property <string> model: "gemini-3.5-flash";
     in-out property <string> persona;
@@ -26,6 +29,8 @@ export global AiState {
     in-out property <int> min-gap: 120;
     in-out property <int> daily-cap: 30;
     callback save-settings();
+    // Picks another provider; Rust fills in its key and model.
+    callback provider-changed(string);
     callback test-key();
     callback build-persona();
 
@@ -253,7 +258,7 @@ export component AiPanel inherits Pane {
                 padding: 12px;
                 spacing: 8px;
                 Text {
-                    text: "Gemini API anahtarını ekle, sonra mesajlarından kişiliğini oluştur.";
+                    text: "Asistan için bir API anahtarı ekle (Gemini, Claude ya da ChatGPT), sonra mesajlarından kişiliğini oluştur.";
                     wrap: word-wrap;
                     color: Look.text;
                     font-size: 13px;
@@ -327,7 +332,7 @@ export component AiPanel inherits Pane {
                         spacing: 8px;
                         alignment: start;
                         Text {
-                            text: AiState.notes.length > 0 && AiState.notes[AiState.notes.length - 1].role == "ai" ? "Gemini yazıyor…" : "Gemini düşünüyor…";
+                            text: AiState.notes.length > 0 && AiState.notes[AiState.notes.length - 1].role == "ai" ? AiState.provider-name + " yazıyor…" : AiState.provider-name + " düşünüyor…";
                             color: Look.muted;
                             font-size: 12px;
                             vertical-alignment: center;
@@ -380,8 +385,23 @@ export component AiSettings inherits Rectangle {
             spacing: 14px;
 
             HorizontalLayout {
-                Text { text: "✨ Gemini asistanı"; color: Look.text; font-size: 20px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
+                Text { text: "✨ Asistan"; color: Look.text; font-size: 20px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
                 Pill { label: "Kapat"; clicked => { AiState.settings-open = false; } }
+            }
+
+            VerticalLayout {
+                spacing: 6px;
+                Heading { text: "SAĞLAYICI"; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    for p in [{ key: "gemini", name: "Gemini" }, { key: "claude", name: "Claude" }, { key: "openai", name: "ChatGPT" }]: Pill {
+                        height: 32px;
+                        label: p.name;
+                        active: AiState.provider == p.key;
+                        clicked => { AiState.provider-changed(p.key); }
+                    }
+                }
             }
 
             VerticalLayout {
@@ -396,7 +416,7 @@ export component AiSettings inherits Rectangle {
                             x: 4px;
                             width: parent.width - 8px;
                             input-type: password;
-                            placeholder-text: "Gemini API anahtarı";
+                            placeholder-text: AiState.provider-name + " API anahtarı";
                             text <=> AiState.api-key;
                         }
                     }
@@ -416,11 +436,21 @@ export component AiSettings inherits Rectangle {
                     spacing: 6px;
                     alignment: start;
                     Text { text: "Hızlı seçim:"; color: Look.faint; font-size: 11px; vertical-alignment: center; }
-                    Pill { height: 28px; label: "3.5 Flash (önerilen)"; active: AiState.model == "gemini-3.5-flash"; clicked => { AiState.model = "gemini-3.5-flash"; } }
-                    Pill { height: 28px; label: "3.5 Flash-Lite (en hızlı)"; active: AiState.model == "gemini-3.5-flash-lite"; clicked => { AiState.model = "gemini-3.5-flash-lite"; } }
+                    if AiState.provider == "gemini": Pill { height: 28px; label: "3.5 Flash (önerilen)"; active: AiState.model == "gemini-3.5-flash"; clicked => { AiState.model = "gemini-3.5-flash"; } }
+                    if AiState.provider == "gemini": Pill { height: 28px; label: "3.5 Flash-Lite (en hızlı)"; active: AiState.model == "gemini-3.5-flash-lite"; clicked => { AiState.model = "gemini-3.5-flash-lite"; } }
+                    if AiState.provider == "claude": Pill { height: 28px; label: "Opus 5.5 (en güçlü)"; active: AiState.model == "claude-opus-5-5"; clicked => { AiState.model = "claude-opus-5-5"; } }
+                    if AiState.provider == "claude": Pill { height: 28px; label: "Sonnet 5.5"; active: AiState.model == "claude-sonnet-5-5"; clicked => { AiState.model = "claude-sonnet-5-5"; } }
+                    if AiState.provider == "claude": Pill { height: 28px; label: "Haiku 5.5 (en hızlı)"; active: AiState.model == "claude-haiku-5-5"; clicked => { AiState.model = "claude-haiku-5-5"; } }
+                    if AiState.provider == "openai": Pill { height: 28px; label: "GPT-6.2 Sol (önerilen)"; active: AiState.model == "gpt-6.2-sol"; clicked => { AiState.model = "gpt-6.2-sol"; } }
+                    if AiState.provider == "openai": Pill { height: 28px; label: "GPT-6.2 Astra (en güçlü)"; active: AiState.model == "gpt-6.2-astra"; clicked => { AiState.model = "gpt-6.2-astra"; } }
+                    if AiState.provider == "openai": Pill { height: 28px; label: "GPT-6 Luna (ucuz)"; active: AiState.model == "gpt-6-luna"; clicked => { AiState.model = "gpt-6-luna"; } }
                 }
                 Text {
-                    text: AiState.key-status != "" ? AiState.key-status : "aistudio.google.com/apikey adresinden ücretsiz alınır. Yalnızca bu bilgisayarda saklanır.";
+                    text: AiState.key-status != "" ? AiState.key-status
+                        : (AiState.provider == "claude" ? "platform.claude.com adresinden alınır."
+                        : AiState.provider == "openai" ? "platform.openai.com/api-keys adresinden alınır."
+                        : "aistudio.google.com/apikey adresinden ücretsiz alınır.")
+                        + " Anahtar işletim sisteminin anahtar deposunda saklanır, dosyaya yazılmaz.";
                     color: AiState.key-status != "" ? Look.text : Look.faint;
                     font-size: 11px;
                     wrap: word-wrap;

@@ -11,6 +11,7 @@ mod media;
 mod mentions;
 mod notify;
 mod platform;
+mod providers;
 mod receipts;
 mod schedule;
 mod settings;

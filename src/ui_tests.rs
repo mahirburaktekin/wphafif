@@ -724,7 +724,10 @@ fn ai_settings_save_key_and_build_persona() {
     t.click("Kaydet");
     assert!(!t.ai().get_settings_open());
     let cfg = crate::ai::Config::load(&t._dir.join("ai.json"));
-    assert_eq!(cfg.api_key, "AIza-test");
+    // The key is in the credential store, not in the file.
+    assert_eq!(cfg.api_key, "");
+    assert!(!std::fs::read_to_string(t._dir.join("ai.json")).unwrap().contains("AIza-test"));
+    assert_eq!(t.s.ai.keys.get(crate::providers::Provider::Gemini).unwrap().as_deref(), Some("AIza-test"));
     assert_eq!(cfg.persona, "Genel ton: samimi");
     assert_eq!(cfg.daily_cap, 10);
     assert_eq!(cfg.min_gap_secs, 120);
@@ -751,8 +754,52 @@ fn ai_working_key_is_saved_by_test_button() {
     let path = t._dir.join("ai.json");
     t.wait(|| path.exists());
     let cfg = crate::ai::Config::load(&path);
-    assert_eq!(cfg.api_key, "AIza-yeni");
+    assert_eq!(t.s.ai.keys.get(crate::providers::Provider::Gemini).unwrap().as_deref(), Some("AIza-yeni"));
     assert_eq!(cfg.model, "gemini-3.5-flash-lite");
+}
+
+#[test]
+fn ai_provider_switch_keeps_keys_models_and_persona() {
+    use crate::providers::Provider;
+    let t = setup("main");
+    t.click("Asistan ayarları aç");
+    t.refresh();
+    t.ai().set_api_key("AIza-g".into());
+    t.ai().set_persona("Samimi".into());
+    t.click("Kaydet");
+    t.click("Asistan ayarları aç");
+    t.refresh();
+    t.ai().invoke_provider_changed("claude".into());
+    assert_eq!(t.ai().get_provider(), "claude");
+    assert_eq!(t.ai().get_api_key(), "");
+    assert_eq!(t.ai().get_model(), crate::providers::CLAUDE_DEFAULT_MODEL);
+    t.ai().set_api_key("sk-ant-x".into());
+    t.ai().set_model("claude-haiku-5-5".into());
+    t.click("Kaydet");
+    t.ai().invoke_provider_changed("gemini".into());
+    assert_eq!(t.ai().get_api_key(), "AIza-g");
+    assert_eq!(t.ai().get_model(), "gemini-3.5-flash");
+    t.ai().invoke_provider_changed("claude".into());
+    assert_eq!(t.ai().get_api_key(), "sk-ant-x");
+    assert_eq!(t.ai().get_model(), "claude-haiku-5-5");
+    assert_eq!(t.s.ai.cfg.lock().unwrap().persona, "Samimi");
+    assert_eq!(t.s.ai.keys.get(Provider::Claude).unwrap().as_deref(), Some("sk-ant-x"));
+    let file = std::fs::read_to_string(t._dir.join("ai.json")).unwrap();
+    assert!(!file.contains("sk-ant-x") && !file.contains("AIza-g"));
+    assert!(file.contains("\"provider\": \"claude\""));
+}
+
+#[test]
+fn old_key_in_file_moves_to_the_credential_store() {
+    use crate::providers::{KeyStore, MemKeys, Provider};
+    let dir = std::env::temp_dir().join(format!("hafif-keymove-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ai.json"), r#"{"api_key":"AIza-eski","model":"gemini-3.5-flash"}"#).unwrap();
+    let ai = crate::ai::Ai::with_keys(&dir, Box::new(MemKeys::default()));
+    assert_eq!(ai.cfg.lock().unwrap().api_key, "AIza-eski");
+    assert_eq!(ai.keys.get(Provider::Gemini).unwrap().as_deref(), Some("AIza-eski"));
+    assert!(!std::fs::read_to_string(dir.join("ai.json")).unwrap().contains("AIza-eski"));
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

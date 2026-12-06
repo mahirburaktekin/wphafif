@@ -2,8 +2,10 @@
 //! sent messages, auto-replies in that style (opt-in per chat, rate
 //! limited) and an assistant that answers questions about the open chat.
 //!
-//! The API key lives only in `%LOCALAPPDATA%\Hafif\ai.json` and is sent
-//! in a header, never in a URL, so it does not end up in logs or errors.
+//! The model is Gemini, Claude or ChatGPT (see `providers`). API keys live
+//! in the operating system's credential store, not in `ai.json`, and are
+//! sent in a header, never in a URL, so they do not end up in logs or
+//! errors.
 //! Everything except the HTTP call is plain data and pure functions; the
 //! model sits behind the `Llm` trait so tests run against a fake.
 
@@ -18,6 +20,7 @@ use serde_json::{Value, json};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::backend::Cmd;
+use crate::providers::{KeyStore, Provider};
 use crate::store::{Chat, Data, Msg};
 use crate::ui::Shared;
 use crate::{AiNote, AiState, AppWindow};
@@ -84,7 +87,15 @@ fn default_cap() -> u32 {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
+    pub provider: Provider,
+    /// The key of `provider`, while the app runs. On disk only in files of
+    /// older versions (moved to the credential store on start), or when
+    /// the credential store cannot be used.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub api_key: String,
+    /// The model last chosen for each other provider.
+    #[serde(default)]
+    pub models: HashMap<String, String>,
     #[serde(default = "default_model")]
     pub model: String,
     #[serde(default)]
@@ -106,7 +117,9 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            provider: Provider::Gemini,
             api_key: String::new(),
+            models: HashMap::new(),
             model: default_model(),
             persona: String::new(),
             modes: HashMap::new(),
@@ -678,12 +691,29 @@ pub struct Ai {
     pub debounce_secs: AtomicU64,
     /// Pause as if typing before an auto-reply goes out.
     pub simulate_typing: std::sync::atomic::AtomicBool,
+    /// Where the API keys are kept.
+    pub keys: Box<dyn KeyStore>,
+    /// What the key store holds by provider, so it is only written on change.
+    stored: Mutex<HashMap<Provider, String>>,
+    /// The key store failed: the key stays in `ai.json`.
+    key_in_file: std::sync::atomic::AtomicBool,
 }
 
 impl Ai {
     pub fn load(dir: &Path) -> Self {
+        #[cfg(test)]
+        let keys: Box<dyn KeyStore> = Box::new(crate::providers::MemKeys::default());
+        #[cfg(not(test))]
+        let keys: Box<dyn KeyStore> = Box::new(crate::providers::OsKeys);
+        Self::with_keys(dir, keys)
+    }
+
+    pub fn with_keys(dir: &Path, keys: Box<dyn KeyStore>) -> Self {
         let path = dir.join("ai.json");
-        Self {
+        let ai = Self {
+            keys,
+            stored: Mutex::default(),
+            key_in_file: Default::default(),
             cfg: Mutex::new(Config::load(&path)),
             path,
             suggestions: Mutex::default(),
@@ -697,13 +727,77 @@ impl Ai {
             llm_override: Mutex::new(None),
             debounce_secs: AtomicU64::new(DEBOUNCE_SECS),
             simulate_typing: std::sync::atomic::AtomicBool::new(true),
+        };
+        let (provider, old_key) = {
+            let cfg = ai.cfg.lock().unwrap();
+            (cfg.provider, cfg.api_key.clone())
+        };
+        if old_key.is_empty() {
+            let key = ai.stored_key(provider);
+            ai.cfg.lock().unwrap().api_key = key;
+        } else if ai.path.exists() {
+            // A key from an older version (or a failed store): move it.
+            ai.save();
+        }
+        ai
+    }
+
+    /// The key kept for `p`, read from the store once.
+    pub fn stored_key(&self, p: Provider) -> String {
+        if let Some(k) = self.stored.lock().unwrap().get(&p) {
+            return k.clone();
+        }
+        let key = match self.keys.get(p) {
+            Ok(k) => k.unwrap_or_default(),
+            Err(e) => {
+                log::warn!("credential store: {e}");
+                String::new()
+            }
+        };
+        self.stored.lock().unwrap().insert(p, key.clone());
+        key
+    }
+
+    /// Writes the settings; the key goes to the credential store when it
+    /// changed, and into the file only if that store fails.
+    pub fn save(&self) {
+        let mut cfg = self.cfg.lock().unwrap().clone();
+        let p = cfg.provider;
+        let known = self.stored.lock().unwrap().get(&p).cloned();
+        if known.as_deref() != Some(cfg.api_key.as_str()) {
+            match self.keys.set(p, &cfg.api_key) {
+                Ok(()) => {
+                    self.stored.lock().unwrap().insert(p, cfg.api_key.clone());
+                    self.key_in_file.store(false, Ordering::Relaxed);
+                }
+                Err(e) => {
+                    log::warn!("credential store: {e}; keeping the key in ai.json");
+                    self.key_in_file.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+        if !self.key_in_file.load(Ordering::Relaxed) {
+            cfg.api_key.clear();
+        }
+        if let Err(e) = cfg.save(&self.path) {
+            log::warn!("ai settings save failed: {e}");
         }
     }
 
-    pub fn save(&self) {
-        if let Err(e) = self.cfg.lock().unwrap().save(&self.path) {
-            log::warn!("ai settings save failed: {e}");
+    /// Switches to another provider: its key and last model come back, the
+    /// persona and per-chat settings stay.
+    pub fn switch(&self, p: Provider) {
+        let key = self.stored_key(p);
+        let mut cfg = self.cfg.lock().unwrap();
+        if cfg.provider == p {
+            return;
         }
+        let old = cfg.provider.as_str().to_string();
+        let model = std::mem::take(&mut cfg.model);
+        cfg.models.insert(old, model);
+        cfg.model = cfg.models.remove(p.as_str()).filter(|m| !m.trim().is_empty()).unwrap_or_else(|| p.default_model().into());
+        cfg.provider = p;
+        cfg.api_key = key;
     }
 
     pub fn llm(&self) -> Option<Arc<dyn Llm>> {
@@ -714,7 +808,7 @@ impl Ai {
         if cfg.api_key.trim().is_empty() {
             return None;
         }
-        Some(Arc::new(Gemini::new(&cfg.api_key, &cfg.model)))
+        Some(crate::providers::make(cfg.provider, &cfg.api_key, &cfg.model))
     }
 
     fn note(&self, chat: &str, role: &str, text: &str) {
@@ -826,7 +920,7 @@ pub fn build_persona(s: &Arc<Shared>) {
         return;
     };
     s.ai.persona_busy.store(true, Ordering::Relaxed);
-    set_status(s, &format!("{} mesajın Gemini'ye gönderildi, profil hazırlanıyor (1-2 dakika sürebilir)…", samples.len()));
+    set_status(s, &format!("{} mesajın {}'e gönderildi, profil hazırlanıyor (1-2 dakika sürebilir)…", samples.len(), s.ai.cfg.lock().unwrap().provider.label()));
     let n = samples.len();
     let prompt = persona_prompt(&samples);
     background(s, move || llm.generate(&prompt), move |s, r| {
@@ -966,6 +1060,7 @@ pub fn sync_ui(app: &AppWindow, s: &Shared) {
 fn load_settings_into_ui(app: &AppWindow, s: &Shared) {
     let g = app.global::<AiState>();
     let cfg = s.ai.cfg.lock().unwrap();
+    g.set_provider(cfg.provider.as_str().into());
     g.set_api_key(cfg.api_key.clone().into());
     g.set_model(cfg.model.clone().into());
     g.set_persona(cfg.persona.clone().into());
@@ -991,7 +1086,7 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
             let mut cfg = s.ai.cfg.lock().unwrap();
             cfg.api_key = g.get_api_key().trim().to_string();
             let model = g.get_model().trim().to_string();
-            cfg.model = if model.is_empty() { DEFAULT_MODEL.into() } else { model };
+            cfg.model = if model.is_empty() { cfg.provider.default_model().into() } else { model };
             cfg.persona = g.get_persona().to_string();
             cfg.min_gap_secs = g.get_min_gap().max(30) as i64;
             cfg.daily_cap = g.get_daily_cap().max(1) as u32;
@@ -999,6 +1094,18 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
         s.ai.save();
         g.set_settings_open(false);
         crate::ui::show_toast(&app, "Asistan ayarları kaydedildi");
+        sync_ui(&app, &s);
+    });
+
+    let weak = app.as_weak();
+    let s = shared.clone();
+    g.on_provider_changed(move |p| {
+        let Some(app) = weak.upgrade() else { return };
+        let p = Provider::parse(&p);
+        s.ai.switch(p);
+        s.ai.save();
+        load_settings_into_ui(&app, &s);
+        app.global::<AiState>().set_key_status("".into());
         sync_ui(&app, &s);
     });
 
@@ -1015,7 +1122,7 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
         g.set_key_status("Deneniyor…".into());
         let llm: Arc<dyn Llm> = match s.ai.llm_override.lock().unwrap().clone() {
             Some(l) => l,
-            None => Arc::new(Gemini::new(&key, &g.get_model())),
+            None => crate::providers::make(Provider::parse(&g.get_provider()), &key, &g.get_model()),
         };
         let prompt = Prompt::new("", "Sadece 'tamam' yaz.", 0.0);
         let model = g.get_model().trim().to_string();
@@ -1026,7 +1133,7 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
                     {
                         let mut cfg = s.ai.cfg.lock().unwrap();
                         cfg.api_key = key.trim().to_string();
-                        cfg.model = if model.is_empty() { DEFAULT_MODEL.into() } else { model };
+                        cfg.model = if model.is_empty() { cfg.provider.default_model().into() } else { model };
                     }
                     s.ai.save();
                     "✓ Anahtar çalışıyor ve kaydedildi.".to_string()
@@ -1048,7 +1155,7 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
             cfg.api_key = key;
             cfg.model = app.global::<AiState>().get_model().trim().to_string();
             if cfg.model.is_empty() {
-                cfg.model = DEFAULT_MODEL.into();
+                cfg.model = cfg.provider.default_model().into();
             }
         }
         build_persona(&s);
