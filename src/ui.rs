@@ -716,6 +716,19 @@ fn load_newest(app: &AppWindow, s: &Arc<Shared>) {
 pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     install_settings(app, shared);
     {
+        // Memory by category in the log every 30 seconds (see memreport).
+        let s = shared.clone();
+        let weak = app.as_weak();
+        let timer = slint::Timer::default();
+        let tick = move || {
+            if let Some(app) = weak.upgrade() {
+                log::warn!("{}", memory_report(&app, &s));
+            }
+        };
+        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(30), tick);
+        std::mem::forget(timer);
+    }
+    {
         let weak = app.as_weak();
         app.on_msg_step(move |id, step| {
             let Some(app) = weak.upgrade() else { return "".into() };
@@ -2441,4 +2454,45 @@ mod tests {
     fn tint_is_stable() {
         assert_eq!(tint("a@s.whatsapp.net"), tint("a@s.whatsapp.net"));
     }
+}
+
+/// One line: what the app holds in memory, by category.
+pub fn memory_report(app: &AppWindow, s: &Arc<Shared>) -> String {
+    use crate::memreport::mb;
+    let px = |i: &Image| i.size().width as u64 * i.size().height as u64 * 4;
+    let (chats, msgs, open_msgs) = {
+        let data = s.data.lock().unwrap();
+        let open = app.get_current_chat_id().to_string();
+        (
+            data.chats.len(),
+            data.chats.values().map(|c| c.msgs.len()).sum::<usize>(),
+            data.chats.get(&open).map_or(0, |c| c.msgs.len()),
+        )
+    };
+    let (rows, windowed, thumbs, thumb_bytes, views) = MODELS.with_borrow(|m| {
+        (
+            m.messages.row_count(),
+            m.to_id.is_some(),
+            m.thumbs.len(),
+            m.thumbs.values().map(px).sum::<u64>(),
+            m.views.len(),
+        )
+    });
+    let pictures: u64 = (0..rows)
+        .filter_map(|i| MODELS.with_borrow(|m| m.messages.row_data(i)))
+        .map(|r| px(&r.thumb) + px(&r.card_thumb))
+        .sum();
+    let (stickers, frames, frame_bytes) = crate::sticker_anim::stats();
+    let (rss, peak) = crate::memreport::process_memory().unwrap_or_default();
+    format!(
+        "Bellek raporu: süreç {} (tepe {}) | sohbet {chats}, bellekte mesaj {msgs} (açık sohbet {open_msgs}) | \
+         ekranda satır {rows}{} | satır resimleri {} | küçük resim önbelleği {thumbs} adet {} | medya görünümü {views} | \
+         hareketli çıkartma {stickers} adet {frames} kare {}",
+        mb(rss),
+        mb(peak),
+        if windowed { " (pencereli)" } else { "" },
+        mb(pictures),
+        mb(thumb_bytes),
+        mb(frame_bytes as u64),
+    )
 }

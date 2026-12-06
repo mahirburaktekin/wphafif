@@ -196,3 +196,18 @@ mod tests {
         assert!(decode(&webp).is_err());
     }
 }
+
+/// Animated stickers held decoded: (stickers, frames, bytes of pixels).
+pub fn stats() -> (usize, usize, usize) {
+    CACHE.with_borrow(|c| {
+        let mut out = (0, 0, 0);
+        for e in c.values() {
+            if let Entry::Ready { frames, .. } = e {
+                out.0 += 1;
+                out.1 += frames.len();
+                out.2 += frames.iter().map(|f| f.size().width as usize * f.size().height as usize * 4).sum::<usize>();
+            }
+        }
+        out
+    })
+}
