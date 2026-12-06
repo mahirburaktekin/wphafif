@@ -163,211 +163,294 @@ export component AppWindow inherits Window {
         chat-view.keep-bottom-offset(offset);
     }
 
+    // "next-chat", "prev-chat", "pinned-3", "edit-last" or "reply-last".
+    callback shortcut(string);
+
+    // Shortcuts with the platform modifier (Slint maps ⌘ on macOS to
+    // `control`).
+    function shortcut-key(ev: KeyEvent) -> EventResult {
+        if root.view != "main" {
+            return reject;
+        }
+        let cmd = ev.modifiers.control && !ev.modifiers.alt;
+        if cmd && (ev.text == "k" || ev.text == "K" || ev.text == "f" || ev.text == "F") {
+            root.open-page("chats");
+            chats-panel.focus-search();
+            return accept;
+        }
+        if cmd && ev.text == "," {
+            root.open-page("settings");
+            return accept;
+        }
+        // Next and previous chat: Alt+↓/↑ (⌘/Ctrl+↑/↓ pick messages) or
+        // Ctrl+Tab / Ctrl+Shift+Tab.
+        if (ev.modifiers.alt && !ev.modifiers.control && (ev.text == Key.DownArrow || ev.text == Key.UpArrow))
+            || (ev.modifiers.control && (ev.text == Key.Tab || ev.text == Key.Backtab)) {
+            let back = ev.text == Key.UpArrow || ev.text == Key.Backtab || ev.modifiers.shift;
+            root.open-page("chats");
+            root.shortcut(back ? "prev-chat" : "next-chat");
+            return accept;
+        }
+        if cmd && !ev.modifiers.shift && (ev.text == "1" || ev.text == "2" || ev.text == "3" || ev.text == "4" || ev.text == "5" || ev.text == "6" || ev.text == "7" || ev.text == "8" || ev.text == "9") {
+            root.open-page("chats");
+            root.shortcut("pinned-" + ev.text);
+            return accept;
+        }
+        if cmd && (ev.text == "e" || ev.text == "E") && root.current-chat-id != "" {
+            root.shortcut("edit-last");
+            return accept;
+        }
+        if cmd && (ev.text == "r" || ev.text == "R") && root.current-chat-id != "" {
+            root.shortcut("reply-last");
+            return accept;
+        }
+        reject
+    }
+
+    // Esc that nothing else took: closes a page, the assistant panel, or
+    // drops the reply or edit being written.
+    function escape() -> EventResult {
+        if root.page != "chats" {
+            root.open-page("chats");
+            return accept;
+        }
+        if AiState.panel-open {
+            AiState.panel-open = false;
+            return accept;
+        }
+        if root.reply-id != "" || root.editing-id != "" {
+            root.cancel-compose();
+            return accept;
+        }
+        reject
+    }
+
     function open-page(p: string) {
         AiState.settings-open = p == "assistant";
         root.show-settings = p == "settings";
         StatusState.open = p == "status";
+        // The hidden chat's input must not keep the keyboard (Esc closes
+        // the page).
+        if p != "chats" {
+            keys.focus();
+        }
     }
 
-    // The photo behind everything, darkened towards the bottom so text on
-    // the glass stays readable.
-    if !Settings.show-background: Rectangle {
-        background: @radial-gradient(circle, #1c2d63 0%, #0a1230 60%, #050914 100%);
-    }
-    if Settings.show-background: Image {
+    // Keyboard shortcuts for the whole window. Keys with ⌘ (Ctrl on
+    // Windows and Linux) are taken before the focused field sees them;
+    // Esc only when nothing inside used it.
+    keys := FocusScope {
         width: root.width;
         height: root.height;
-        source: Settings.custom-background ? Settings.background-image : @image-url("assets/background.jpg");
-        image-fit: cover;
-    }
-    Rectangle {
-        background: @linear-gradient(180deg, Colors.black.with-alpha(0.6 * Settings.dim) 0%, Colors.black.with-alpha(0.15 + 0.6 * Settings.dim) 100%);
-    }
-
-    if root.view == "connecting": Splash {
-        logo: true;
-        title: "Hafif";
-        subtitle: root.connection-status;
-    }
-
-    if root.view == "login": LoginView {
-        qr: root.qr;
-        has-qr: root.has-qr;
-        pair-code: root.pair-code;
-        status: root.login-status;
-        phone <=> root.phone;
-        request-pair-code(p) => { root.request-pair-code(p); }
-    }
-
-    HorizontalLayout {
-        visible: root.view == "main";
-        padding: 24px;
-        padding-top: 52px;
-        spacing: 20px;
-
-        // Above the pages, so the rail's hover labels are not hidden
-        // behind them.
-        VerticalLayout {
-            alignment: center;
-            z: 10;
-            NavRail {
-                filter <=> root.filter;
-                page: root.page;
-                unread-chats: root.unread-chats;
-                archived-chats: root.archived-chats;
-                status-unseen: StatusState.unseen;
-                filter-changed(f) => { root.filter-changed(f); }
-                open-page(p) => { root.open-page(p); }
+        init => { self.focus(); }
+        capture-key-pressed(ev) => { return root.shortcut-key(ev); }
+        key-pressed(ev) => {
+            if ev.text == Key.Escape {
+                return root.escape();
             }
+            reject
         }
 
-        // Chats, or one of the pages in their place. Hidden chats stay in
-        // the tree (the window calls into the chat view), so the pages are
-        // laid over them rather than next to them.
+        // The photo behind everything, darkened towards the bottom so text on
+        // the glass stays readable.
+        if !Settings.show-background: Rectangle {
+            background: @radial-gradient(circle, #1c2d63 0%, #0a1230 60%, #050914 100%);
+        }
+        if Settings.show-background: Image {
+            width: root.width;
+            height: root.height;
+            source: Settings.custom-background ? Settings.background-image : @image-url("assets/background.jpg");
+            image-fit: cover;
+        }
         Rectangle {
-            horizontal-stretch: 1;
-            HorizontalLayout {
-                visible: root.page == "chats";
-                spacing: 20px;
-                Rectangle {
-                    horizontal-stretch: 1;
-                    chat-view := ChatView {
-                        visible: root.current-chat-id != "";
-                        chat: root.current-chat;
-                        subtitle: root.current-subtitle;
-                        subtitle-live: root.current-subtitle-live;
-                        messages: root.messages;
-                        pinned-text: root.pinned-text;
-                        pinned-count: root.pinned-count;
-                        reply-sender: root.reply-sender;
-                        reply-text: root.reply-text;
-                        editing: root.editing-id != "";
-                        draft <=> root.draft;
-                        typing-glow: root.typing-glow;
-                        show-jump <=> root.show-jump;
-                        toast: root.toast;
-                        stickers: root.stickers;
-                        show-mic: root.show-mic;
-                        drop-hover: root.drop-hover;
-                        send(t) => { root.send-text(root.current-chat-id, t); }
-                        typed => { root.typed(root.current-chat-id); }
-                        msg-action(a, id, extra) => { root.msg-action(a, id, extra); }
-                        chat-action(a) => { root.chat-action(a, root.current-chat-id); }
-                        cancel-compose => { root.cancel-compose(); }
-                        attach(k) => { root.attach(k); }
-                        send-sticker(id) => { root.send-sticker(id); }
-                        send-poll(q, a, b, c, d) => { root.send-poll(q, a, b, c, d); }
-                        send-location(p, n) => { return root.send-location(p, n); }
-                        open-map => { root.open-map(); }
-                        mic-pressed => { root.mic-pressed(); }
-                        load-older => { root.load-older(); }
-                        msg-step(id, step) => { return root.msg-step(id, step); }
+            background: @linear-gradient(180deg, Colors.black.with-alpha(0.6 * Settings.dim) 0%, Colors.black.with-alpha(0.15 + 0.6 * Settings.dim) 100%);
+        }
+
+        if root.view == "connecting": Splash {
+            logo: true;
+            title: "Hafif";
+            subtitle: root.connection-status;
+        }
+
+        if root.view == "login": LoginView {
+            qr: root.qr;
+            has-qr: root.has-qr;
+            pair-code: root.pair-code;
+            status: root.login-status;
+            phone <=> root.phone;
+            request-pair-code(p) => { root.request-pair-code(p); }
+        }
+
+        HorizontalLayout {
+            visible: root.view == "main";
+            padding: 24px;
+            padding-top: 52px;
+            spacing: 20px;
+
+            // Above the pages, so the rail's hover labels are not hidden
+            // behind them.
+            VerticalLayout {
+                alignment: center;
+                z: 10;
+                NavRail {
+                    filter <=> root.filter;
+                    page: root.page;
+                    unread-chats: root.unread-chats;
+                    archived-chats: root.archived-chats;
+                    status-unseen: StatusState.unseen;
+                    filter-changed(f) => { root.filter-changed(f); }
+                    open-page(p) => { root.open-page(p); }
+                }
+            }
+
+            // Chats, or one of the pages in their place. Hidden chats stay in
+            // the tree (the window calls into the chat view), so the pages are
+            // laid over them rather than next to them.
+            Rectangle {
+                horizontal-stretch: 1;
+                HorizontalLayout {
+                    visible: root.page == "chats";
+                    spacing: 20px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        chat-view := ChatView {
+                            visible: root.current-chat-id != "";
+                            chat: root.current-chat;
+                            subtitle: root.current-subtitle;
+                            subtitle-live: root.current-subtitle-live;
+                            messages: root.messages;
+                            pinned-text: root.pinned-text;
+                            pinned-count: root.pinned-count;
+                            reply-sender: root.reply-sender;
+                            reply-text: root.reply-text;
+                            editing: root.editing-id != "";
+                            draft <=> root.draft;
+                            typing-glow: root.typing-glow;
+                            show-jump <=> root.show-jump;
+                            toast: root.toast;
+                            stickers: root.stickers;
+                            show-mic: root.show-mic;
+                            drop-hover: root.drop-hover;
+                            send(t) => { root.send-text(root.current-chat-id, t); }
+                            typed => { root.typed(root.current-chat-id); }
+                            msg-action(a, id, extra) => { root.msg-action(a, id, extra); }
+                            chat-action(a) => { root.chat-action(a, root.current-chat-id); }
+                            cancel-compose => { root.cancel-compose(); }
+                            attach(k) => { root.attach(k); }
+                            send-sticker(id) => { root.send-sticker(id); }
+                            send-poll(q, a, b, c, d) => { root.send-poll(q, a, b, c, d); }
+                            send-location(p, n) => { return root.send-location(p, n); }
+                            open-map => { root.open-map(); }
+                            mic-pressed => { root.mic-pressed(); }
+                            load-older => { root.load-older(); }
+                            msg-step(id, step) => { return root.msg-step(id, step); }
+                        }
+                        if root.current-chat-id == "": Splash {
+                            logo: true;
+                            title: "Bir sohbet seç";
+                            title-size: 22px;
+                            title-weight: 600;
+                            subtitle: "Mesajların uçtan uca şifreli.";
+                        }
+                        // The assistant slides over the right side of the chat, below
+                        // its title bar, so the list stays in reach.
+                        if AiState.panel-open && root.current-chat-id != "": Glass {
+                            x: parent.width - self.width - 12px;
+                            y: Theme.bar-height + Theme.gap + 12px;
+                            width: min(360px, parent.width - 24px);
+                            height: parent.height - self.y - 12px;
+                            film: Theme.glass-strong;
+                            opaque: true;
+                            AiPanel {
+                                width: parent.width;
+                                height: parent.height;
+                                border-width: 0px;
+                            }
+                        }
                     }
-                    if root.current-chat-id == "": Splash {
-                        logo: true;
-                        title: "Bir sohbet seç";
-                        title-size: 22px;
-                        title-weight: 600;
-                        subtitle: "Mesajların uçtan uca şifreli.";
-                    }
-                    // The assistant slides over the right side of the chat, below
-                    // its title bar, so the list stays in reach.
-                    if AiState.panel-open && root.current-chat-id != "": Glass {
-                        x: parent.width - self.width - 12px;
-                        y: Theme.bar-height + Theme.gap + 12px;
-                        width: min(360px, parent.width - 24px);
-                        height: parent.height - self.y - 12px;
-                        film: Theme.glass-strong;
-                        opaque: true;
-                        AiPanel {
-                            width: parent.width;
-                            height: parent.height;
-                            border-width: 0px;
+
+                    chats-panel := ChatsPanel {
+                        width: 360px;
+                        chats: root.chats;
+                        pinned: root.pinned;
+                        current-chat-id: root.current-chat-id;
+                        filter: root.filter;
+                        online: root.online;
+                        connection-status: root.connection-status;
+                        search <=> root.search;
+                        search-changed(t) => { root.search-changed(t); }
+                        chat-action(a, id) => { root.chat-action(a, id); }
+                        open-chat(id) => {
+                            root.current-chat-id = id;
+                            root.open-chat(id);
                         }
                     }
                 }
 
-                ChatsPanel {
-                    width: 360px;
-                    chats: root.chats;
-                    pinned: root.pinned;
-                    current-chat-id: root.current-chat-id;
-                    filter: root.filter;
-                    online: root.online;
-                    connection-status: root.connection-status;
-                    search <=> root.search;
-                    search-changed(t) => { root.search-changed(t); }
-                    chat-action(a, id) => { root.chat-action(a, id); }
-                    open-chat(id) => {
-                        root.current-chat-id = id;
-                        root.open-chat(id);
+                if root.page == "assistant": Glass {
+                    AiSettings {
+                        width: parent.width;
+                        height: parent.height;
                     }
                 }
-            }
 
-            if root.page == "assistant": Glass {
-                AiSettings {
-                    width: parent.width;
-                    height: parent.height;
+                if root.page == "status": StatusPage { }
+
+                if root.page == "settings": SettingsPage {
+                    close => { root.show-settings = false; }
                 }
             }
-
-            if root.page == "status": StatusPage { }
-
-            if root.page == "settings": SettingsPage {
-                close => { root.show-settings = false; }
-            }
         }
-    }
 
-    if ScheduleState.open: ScheduleDialog {
-        y: 0;
-        width: root.width;
-        height: root.height;
-    }
+        if ScheduleState.open: ScheduleDialog {
+            y: 0;
+            width: root.width;
+            height: root.height;
+        }
 
-    if ScheduleState.missed-open && root.view == "main": MissedDialog {
-        y: 0;
-        width: root.width;
-        height: root.height;
-    }
+        if ScheduleState.missed-open && root.view == "main": MissedDialog {
+            y: 0;
+            width: root.width;
+            height: root.height;
+        }
 
-    if InfoState.open: InfoDialog {
-        y: 0;
-        width: root.width;
-        height: root.height;
-    }
+        if InfoState.open: InfoDialog {
+            y: 0;
+            width: root.width;
+            height: root.height;
+        }
 
-    if StatusState.viewing: StatusViewer {
-        y: 0;
-        width: root.width;
-        height: root.height;
-    }
+        if StatusState.viewing: StatusViewer {
+            y: 0;
+            width: root.width;
+            height: root.height;
+        }
 
-    if MaintState.crash-open && root.view == "main": CrashDialog {
-        y: 0;
-        width: root.width;
-        height: root.height;
-    }
+        if MaintState.crash-open && root.view == "main": CrashDialog {
+            y: 0;
+            width: root.width;
+            height: root.height;
+        }
 
-    if ForwardState.open: ForwardDialog {
-        y: 0;
-        width: root.width;
-        height: root.height;
-    }
+        if ForwardState.open: ForwardDialog {
+            y: 0;
+            width: root.width;
+            height: root.height;
+        }
 
-    TitleBar {
-        y: 0;
-        width: root.width;
-        unread: root.total-unread;
-        maximized: root.is-maximized;
-        start-drag => { root.drag-window(); }
-        minimize => { root.minimize(); }
-        toggle-maximize => { root.toggle-maximize(); }
-        close => { root.close-window(); }
-    }
+        TitleBar {
+            y: 0;
+            width: root.width;
+            unread: root.total-unread;
+            maximized: root.is-maximized;
+            start-drag => { root.drag-window(); }
+            minimize => { root.minimize(); }
+            toggle-maximize => { root.toggle-maximize(); }
+            close => { root.close-window(); }
+        }
 
-    if !root.is-maximized: ResizeEdges {
-        resize(side) => { root.resize-window(side); }
+        if !root.is-maximized: ResizeEdges {
+            resize(side) => { root.resize-window(side); }
+        }
     }
 }

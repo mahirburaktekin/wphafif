@@ -68,6 +68,31 @@ component BgTile inherits Rectangle {
     }
 }
 
+// A key combination and what it does.
+component ShortcutRow inherits HorizontalLayout {
+    in property <string> keys;
+    in property <string> label;
+    spacing: 12px;
+    accessible-role: text;
+    accessible-label: root.keys + ": " + root.label;
+    Text {
+        text: root.label;
+        color: Theme.text;
+        font-size: 13px;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+    }
+    Rectangle {
+        width: k.preferred-width + 16px;
+        height: 24px;
+        border-radius: 7px;
+        background: #ffffff17;
+        border-width: 1px;
+        border-color: #ffffff26;
+        k := Text { text: root.keys; color: Theme.muted; font-size: 12px; font-weight: 600; }
+    }
+}
+
 component Swatch inherits Rectangle {
     in property <color> swatch;
     callback clicked;
@@ -354,6 +379,22 @@ export component SettingsPage inherits Glass {
                                 }
                             }
                         }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.line; }
+                    Text { text: "Klavye kısayolları"; color: Theme.text; font-size: 18px; font-weight: 700; }
+                    VerticalLayout {
+                        spacing: 8px;
+                        ShortcutRow { keys: Settings.mod-key + " K"; label: "Sohbet ara"; }
+                        ShortcutRow { keys: "Alt ↑ / ↓"; label: "Önceki / sonraki sohbet"; }
+                        ShortcutRow { keys: "Ctrl Tab"; label: "Sonraki sohbet (Shift ile önceki)"; }
+                        ShortcutRow { keys: Settings.mod-key + " 1–9"; label: "Sabitlenmiş sohbete git"; }
+                        ShortcutRow { keys: Settings.mod-key + " R"; label: "Son mesaja yanıt ver"; }
+                        ShortcutRow { keys: Settings.mod-key + " E"; label: "Son mesajını düzenle"; }
+                        ShortcutRow { keys: "↑ / ↓"; label: "Boş kutuda mesaj seçip yanıtla (E düzenle)"; }
+                        ShortcutRow { keys: "Shift Enter"; label: "Yeni satır"; }
+                        ShortcutRow { keys: "Esc"; label: "Yanıtı / düzenlemeyi iptal et, sayfayı kapat"; }
+                        ShortcutRow { keys: Settings.mod-key + " ,"; label: "Ayarlar"; }
                     }
 
                     Rectangle { height: 1px; background: Theme.line; }

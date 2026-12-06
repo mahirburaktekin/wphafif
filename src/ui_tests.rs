@@ -60,6 +60,20 @@ impl Ui {
             .find(|e| e.accessible_placeholder_text().as_deref() == Some(placeholder))
             .unwrap_or_else(|| panic!("no input {placeholder:?}"))
     }
+    /// Presses `key` while holding `mods`, as the keyboard would.
+    fn keys(&self, mods: &[slint::platform::Key], key: impl Into<slint::SharedString>) {
+        use slint::platform::WindowEvent;
+        let w = self.app.window();
+        for m in mods {
+            w.dispatch_event(WindowEvent::KeyPressed { text: (*m).into() });
+        }
+        let key = key.into();
+        w.dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
+        w.dispatch_event(WindowEvent::KeyReleased { text: key });
+        for m in mods.iter().rev() {
+            w.dispatch_event(WindowEvent::KeyReleased { text: (*m).into() });
+        }
+    }
     fn chat_names(&self) -> Vec<String> {
         self.app.get_chats().iter().map(|c| c.name.to_string()).collect()
     }
@@ -145,6 +159,57 @@ fn filter_chips_narrow_the_list() {
     t.click("Tümü");
     t.refresh();
     assert!(t.chat_names().len() >= 6);
+}
+
+#[test]
+fn keyboard_shortcuts_move_between_chats_and_pages() {
+    use slint::platform::Key;
+    let t = setup("main");
+    let ids: Vec<String> = t.app.get_chats().iter().map(|c| c.id.to_string()).collect();
+    let at = |id: &str| ids.iter().position(|x| x == id).unwrap();
+    let start = t.app.get_current_chat_id().to_string();
+    // Ctrl+Tab and Alt+↓ go down the list, Ctrl+Shift+Tab and Alt+↑ back up.
+    t.keys(&[Key::Control], Key::Tab);
+    assert_eq!(at(&t.app.get_current_chat_id()), at(&start) + 1);
+    t.keys(&[Key::Alt], Key::DownArrow);
+    assert_eq!(at(&t.app.get_current_chat_id()), at(&start) + 2);
+    t.keys(&[Key::Alt], Key::UpArrow);
+    t.keys(&[Key::Control, Key::Shift], Key::Tab);
+    assert_eq!(t.app.get_current_chat_id(), start.as_str());
+    // ⌘/Ctrl+1: the first pinned chat.
+    t.keys(&[Key::Alt], Key::DownArrow);
+    let first_pinned = t.app.get_pinned().row_data(0).unwrap().id;
+    t.keys(&[Key::Control], "1");
+    assert_eq!(t.app.get_current_chat_id(), first_pinned);
+    // ⌘/Ctrl+, opens the settings; Esc closes them.
+    t.keys(&[Key::Control], ",");
+    assert!(t.app.get_show_settings());
+    t.keys(&[], Key::Escape);
+    assert!(!t.app.get_show_settings());
+}
+
+#[test]
+fn keyboard_shortcuts_reply_to_and_edit_the_last_message() {
+    use slint::platform::Key;
+    let t = setup("main");
+    let msgs = t.app.get_messages();
+    let last = msgs.iter().filter(|m| !m.deleted && !m.id.is_empty()).last().unwrap();
+    t.keys(&[Key::Control], "r");
+    assert_eq!(t.app.get_reply_id(), last.id);
+    // Esc drops the reply.
+    t.keys(&[], Key::Escape);
+    assert_eq!(t.app.get_reply_id(), "");
+    match msgs.iter().filter(|m| !m.deleted && m.can_edit).last() {
+        Some(own) => {
+            t.keys(&[Key::Control], "e");
+            assert_eq!(t.app.get_editing_id(), own.id);
+            assert_eq!(t.app.get_draft(), own.text);
+        }
+        None => {
+            t.keys(&[Key::Control], "e");
+            assert_eq!(t.app.get_editing_id(), "");
+        }
+    }
 }
 
 #[test]
@@ -1163,7 +1228,7 @@ fn logout_with_wipe_returns_to_login_without_chats() {
     let t = setup("main");
     t.app.set_show_settings(true);
     // Tall enough that the account part of the page is not scrolled away.
-    t.app.window().set_size(slint::LogicalSize::new(1200., 1800.));
+    t.app.window().set_size(slint::LogicalSize::new(1200., 2600.));
     t.click("Çıkış yap");
     // Asks first; the switch chooses whether local data goes too.
     assert_eq!(t.app.get_view(), "main");

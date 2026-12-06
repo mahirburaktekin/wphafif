@@ -429,6 +429,7 @@ fn install_settings(app: &AppWindow, shared: &Arc<Shared>) {
     g.set_blur(st.blur);
     g.set_dim(st.dim);
     g.set_accent(st.accent_color());
+    g.set_mod_key(if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" }.into());
     g.set_accent_hex(crate::settings::hex(st.accent_color()).into());
     g.set_accent_light(st.accent_light());
     g.set_show_background(st.show_background);
@@ -652,6 +653,15 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
             app.set_reply_sender("".into());
             app.set_reply_text("".into());
             app.set_editing_id("".into());
+        });
+    }
+    {
+        let s = shared.clone();
+        let weak = app.as_weak();
+        app.on_shortcut(move |what| {
+            if let Some(app) = weak.upgrade() {
+                shortcut(&app, &s, &what);
+            }
         });
     }
     {
@@ -1084,6 +1094,51 @@ pub fn msg_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str, extr
             show_toast(app, if ok { "Kopyalandı" } else { "Kopyalanamadı" });
         }
         _ => log::warn!("unknown message action {action}"),
+    }
+}
+
+/// Keyboard shortcuts the window passes on (see `shortcut-key` in
+/// app.slint).
+pub fn shortcut(app: &AppWindow, s: &Arc<Shared>, what: &str) {
+    match what {
+        "next-chat" | "prev-chat" => {
+            let ids: Vec<SharedString> = app.get_chats().iter().filter(|c| !c.header).map(|c| c.id).collect();
+            if ids.is_empty() {
+                return;
+            }
+            let current = app.get_current_chat_id();
+            let next = match ids.iter().position(|id| *id == current) {
+                None => 0,
+                Some(i) if what == "next-chat" => (i + 1).min(ids.len() - 1),
+                Some(i) => i.saturating_sub(1),
+            };
+            if ids[next] != current {
+                open_chat(app, s, &ids[next]);
+            }
+        }
+        "edit-last" | "reply-last" => {
+            let edit = what == "edit-last";
+            let last = app
+                .get_messages()
+                .iter()
+                .filter(|m| !m.id.is_empty() && !m.deleted && (!edit || m.can_edit))
+                .last()
+                .map(|m| m.id);
+            match last {
+                Some(id) => {
+                    msg_action(app, s, if edit { "edit" } else { "reply" }, &id, "");
+                    app.invoke_focus_input();
+                }
+                None if edit => show_toast(app, "Düzenlenebilir mesajın yok"),
+                None => {}
+            }
+        }
+        _ => {
+            let Some(n) = what.strip_prefix("pinned-").and_then(|n| n.parse::<usize>().ok()) else { return };
+            if let Some(c) = n.checked_sub(1).and_then(|i| app.get_pinned().row_data(i)) {
+                open_chat(app, s, &c.id);
+            }
+        }
     }
 }
 

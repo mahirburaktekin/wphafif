@@ -41,6 +41,8 @@ export global Settings {
     in-out property <bool> stealth-read;
     in-out property <bool> stealth-typing;
     in-out property <bool> stealth-online;
+    // The shortcut modifier as shown to the user: "⌘" on macOS, "Ctrl" elsewhere.
+    in-out property <string> mod-key: "Ctrl";
     callback changed();
     // A colour typed into the hex field.
     callback hex-entered(string);
