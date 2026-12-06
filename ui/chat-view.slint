@@ -1420,6 +1420,7 @@ export component ChatView inherits VerticalLayout {
                     AttachRow { label: "Fotoğraflar ve videolar"; icon: Icons.photo; tint: #8fc8ff; clicked => { root.attach("media"); } }
                     AttachRow { label: "Tek seferlik fotoğraf / video"; icon: Icons.photo; tint: #ffb3c7; clicked => { root.attach("view-once"); } }
                     AttachRow { label: "Ses"; icon: Icons.audio; tint: #f0b48c; clicked => { root.attach("audio"); } }
+                    AttachRow { label: "Kişi"; icon: Icons.person; tint: #9fd4ff; clicked => { root.attach("contact"); } }
                     AttachRow { label: "Anket"; icon: Icons.poll; tint: #e8d38c; clicked => { root.poll-open = true; } }
                     AttachRow { label: "Yeni çıkartma"; icon: Icons.sticker; tint: #8fd6b4; clicked => { root.attach("sticker-file"); } }
                 }

@@ -461,6 +461,20 @@ fn moving_sticker_is_marked_and_plays() {
 }
 
 #[test]
+fn contact_picker_lists_people() {
+    let t = setup("main");
+    t.app.invoke_attach("contact".into());
+    let g = t.app.global::<crate::ForwardState>();
+    assert!(g.get_open() && g.get_contacts());
+    let names: Vec<String> = g.get_chats().iter().map(|c| c.name.to_string()).collect();
+    assert!(names.contains(&"Annem".to_string()) && !names.contains(&"Halı saha".to_string()), "{names:?}");
+    g.invoke_search_changed("ann".into());
+    g.set_search("ann".into());
+    g.invoke_search_changed("ann".into());
+    assert_eq!(g.get_chats().row_count(), 1);
+}
+
+#[test]
 fn compose_bar_has_tools_and_title_bar_controls() {
     let t = setup("main");
     for label in ["Ekle", "Çıkartmalar", "Gönder", "Küçült", "Büyüt", "Kapat"] {

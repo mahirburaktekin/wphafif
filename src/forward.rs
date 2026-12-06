@@ -173,6 +173,8 @@ pub fn offline(s: &Arc<Shared>, from: &str, ids: &[String], to: &[String]) {
 /// The open picker.
 #[derive(Default)]
 struct Picker {
+    /// Picking people to send as contact cards instead of chats to forward to.
+    contacts: bool,
     from: String,
     ids: Vec<String>,
     selected: Vec<String>,
@@ -191,15 +193,54 @@ pub fn start(app: &AppWindow, s: &Arc<Shared>, from: &str, ids: Vec<String>) {
         return;
     }
     PICKER.with_borrow_mut(|p| {
+        p.contacts = false;
         p.from = from.to_string();
         p.ids = ids;
         p.selected.clear();
     });
     let g = app.global::<ForwardState>();
+    g.set_contacts(false);
     g.set_search("".into());
     g.set_what(format!("{n} mesaj").into());
     fill(app, s);
     g.set_open(true);
+}
+
+/// Opens the picker to send people as contact cards into the open chat.
+pub fn start_contacts(app: &AppWindow, s: &Arc<Shared>) {
+    PICKER.with_borrow_mut(|p| {
+        p.contacts = true;
+        p.from = app.get_current_chat_id().to_string();
+        p.ids.clear();
+        p.selected.clear();
+    });
+    let g = app.global::<ForwardState>();
+    g.set_contacts(true);
+    g.set_search("".into());
+    g.set_what("".into());
+    fill(app, s);
+    g.set_open(true);
+}
+
+/// People that can be sent as a card: saved contacts and 1:1 chats with a
+/// phone number, by name, matching `search`.
+pub fn people(data: &crate::store::Data, search: &str) -> Vec<(String, String)> {
+    let search = search.to_lowercase();
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut add = |jid: &str, name: String| {
+        if jid.ends_with("@s.whatsapp.net") && !name.is_empty() && !out.iter().any(|(j, _)| j == jid) {
+            out.push((jid.to_string(), name));
+        }
+    };
+    for (jid, name) in &data.contacts {
+        add(jid, name.clone());
+    }
+    for c in data.chats.values().filter(|c| !c.is_group()) {
+        add(&c.id, c.display_name());
+    }
+    out.retain(|(j, n)| search.is_empty() || n.to_lowercase().contains(&search) || j.contains(&search));
+    out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+    out
 }
 
 fn fill(app: &AppWindow, s: &Shared) {
@@ -209,6 +250,30 @@ fn fill(app: &AppWindow, s: &Shared) {
     let data = s.data.lock().unwrap();
     let media_dir = s.media_dir();
     PICKER.with_borrow(|p| {
+        if p.contacts {
+            let items: Vec<PickItem> = people(&data, &search)
+                .into_iter()
+                .take(300)
+                .map(|(jid, name)| {
+                    let mut item = crate::ChatItem { id: jid.clone().into(), ..Default::default() };
+                    crate::ui::set_photo(&mut item, &data, &media_dir);
+                    PickItem {
+                        selected: p.selected.contains(&jid),
+                        initial: name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default().into(),
+                        tint: crate::ui::tint(&jid),
+                        id: jid.into(),
+                        name: name.into(),
+                        photo: item.photo,
+                        has_photo: item.has_photo,
+                        group: false,
+                    }
+                })
+                .collect();
+            p.model.set_vec(items);
+            g.set_chats(ModelRc::from(p.model.clone()));
+            g.set_picked(p.selected.len() as i32);
+            return;
+        }
         let items: Vec<PickItem> = data
             .visible_chats(Filter::All, &search)
             .into_iter()
@@ -294,8 +359,22 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     let (s, weak) = (shared.clone(), app.as_weak());
     g.on_send(move || {
         let Some(app) = weak.upgrade() else { return };
-        let (from, ids, to) = PICKER.with_borrow(|p| (p.from.clone(), p.ids.clone(), p.selected.clone()));
+        let (contacts, from, ids, to) =
+            PICKER.with_borrow(|p| (p.contacts, p.from.clone(), p.ids.clone(), p.selected.clone()));
         if to.is_empty() {
+            return;
+        }
+        if contacts {
+            let people = {
+                let data = s.data.lock().unwrap();
+                let all = people(&data, "");
+                to.iter()
+                    .filter_map(|j| all.iter().find(|(x, _)| x == j).cloned())
+                    .collect::<Vec<_>>()
+            };
+            s.send(crate::backend::Cmd::SendContacts { chat: from, people });
+            close(&app);
+            app.invoke_scroll_to_bottom();
             return;
         }
         let n = to.len();
