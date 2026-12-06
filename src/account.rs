@@ -74,6 +74,60 @@ pub fn show_logged_out(s: &Shared, wiped: bool, confirmed: bool) {
     });
 }
 
+thread_local! {
+    static PRIVACY: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Turkish names for privacy settings, in the phone's order.
+pub fn privacy_rows(r: &whatsapp_rust::privacy_settings::PrivacySettingsResponse) -> Vec<(String, String)> {
+    use whatsapp_rust::privacy_settings::{PrivacyCategory as C, PrivacyValue as V};
+    let order = [
+        (C::Last, "Son görülme"),
+        (C::Online, "Çevrimiçi"),
+        (C::Profile, "Profil fotoğrafı"),
+        (C::Status, "Durum"),
+        (C::ReadReceipts, "Okundu bilgisi"),
+        (C::GroupAdd, "Gruplar"),
+        (C::CallAdd, "Aramalar"),
+    ];
+    order
+        .iter()
+        .filter_map(|(c, name)| {
+            let who = match r.get_value(c)? {
+                V::All => "Herkes",
+                V::Contacts => "Kişilerim",
+                V::None => "Hiç kimse",
+                V::ContactBlacklist => "Kişilerim, şunlar hariç…",
+                V::MatchLastSeen => "Son görülme ile aynı",
+                V::Known => "Bilinen numaralar",
+                V::Off => "Kapalı",
+                V::OnStandard => "Açık",
+                V::Other(o) => o.as_str(),
+            };
+            Some((name.to_string(), who.to_string()))
+        })
+        .collect()
+}
+
+/// Reads the privacy settings from WhatsApp for the settings page.
+pub async fn load_privacy(s: &Arc<Shared>, client: &Client) {
+    let r = match client.fetch_privacy_settings().await {
+        Ok(r) => r,
+        Err(e) => {
+            log::warn!("Gizlilik ayarları okunamadı: {e}");
+            return;
+        }
+    };
+    let rows = privacy_rows(&r);
+    log::info!("Gizlilik ayarları: {} ayar", rows.len());
+    let mut data = s.data.lock().unwrap();
+    if data.privacy != rows {
+        data.privacy = rows;
+        drop(data);
+        s.changed();
+    }
+}
+
 /// Asks WhatsApp for the blocked contacts and keeps them by chat id.
 pub async fn load_blocklist(s: &Arc<Shared>, client: &Client) {
     let entries = match client.blocking().get_blocklist().await {
@@ -113,6 +167,15 @@ thread_local! {
 
 /// Fills the blocked list on the settings page when it changed.
 pub fn sync_ui(app: &AppWindow, data: &Data) {
+    PRIVACY.with_borrow_mut(|shown| {
+        if *shown == data.privacy {
+            return;
+        }
+        shown.clone_from(&data.privacy);
+        let items: Vec<BlockedItem> =
+            data.privacy.iter().map(|(k, v)| BlockedItem { id: k.into(), name: v.into() }).collect();
+        app.global::<AccountState>().set_privacy(ModelRc::from(std::rc::Rc::new(slint::VecModel::from(items))));
+    });
     BLOCKED.with_borrow_mut(|(shown, model)| {
         if *shown == data.blocked {
             return;
@@ -154,6 +217,19 @@ pub fn offline_logout(s: &Arc<Shared>, wipe: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn privacy_in_turkish_in_the_phones_order() {
+        use whatsapp_rust::privacy_settings::{PrivacyCategory as C, PrivacySetting, PrivacySettingsResponse, PrivacyValue as V};
+        let r = PrivacySettingsResponse {
+            settings: vec![
+                PrivacySetting { category: C::Profile, value: V::Contacts },
+                PrivacySetting { category: C::Last, value: V::None },
+            ],
+        };
+        let rows = privacy_rows(&r);
+        assert_eq!(rows, vec![("Son görülme".into(), "Hiç kimse".into()), ("Profil fotoğrafı".into(), "Kişilerim".into())]);
+    }
 
     #[test]
     fn session_files_include_sqlite_side_files() {
