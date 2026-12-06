@@ -4,6 +4,7 @@ import { ScrollView, Slider, Switch } from "std-widgets.slint";
 import { Theme, Settings } from "theme.slint";
 import { Glass } from "widgets.slint";
 import { AccountSection } from "account.slint";
+import { MaintSection } from "maintenance.slint";
 
 component SliderRow inherits VerticalLayout {
     in property <string> label;
@@ -251,6 +252,9 @@ export component SettingsPage inherits Glass {
                             }
                         }
                     }
+
+                    Rectangle { height: 1px; background: Theme.line; }
+                    MaintSection { }
 
                     Rectangle { height: 1px; background: Theme.line; }
                     AccountSection { }

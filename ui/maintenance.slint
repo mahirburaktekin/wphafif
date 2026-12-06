@@ -1,0 +1,110 @@
+// Log, updates and crash reports (see src/maintenance.rs).
+
+import { Theme } from "theme.slint";
+import { Glass } from "widgets.slint";
+
+export global MaintState {
+    in property <string> version;
+    // "error", "warn", "info" or "debug"
+    in-out property <string> log-level: "warn";
+    in property <string> update-status;
+    in property <bool> update-ready;
+    in property <bool> restart-ready;
+    in property <bool> crash-open;
+    in property <string> crash-text;
+    callback set-log-level(string);
+    callback open-log();
+    callback check-update();
+    callback install-update();
+    callback restart();
+    callback crash-view();
+    callback crash-issue();
+    callback crash-dismiss();
+}
+
+component Pill inherits Rectangle {
+    in property <string> label;
+    in property <bool> on;
+    callback clicked;
+    width: t.preferred-width + 28px;
+    height: 34px;
+    border-radius: 17px;
+    background: on ? Theme.accent.with-alpha(0.4) : ta.has-hover ? #ffffff2e : #ffffff17;
+    border-width: 1px;
+    border-color: on ? Theme.accent : #ffffff26;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    t := Text { text: root.label; color: Theme.text; font-size: 13px; }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component MaintSection inherits VerticalLayout {
+    spacing: 12px;
+    Text { text: "Güncelleme ve günlük"; color: Theme.text; font-size: 18px; font-weight: 700; }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Text { text: "Sürüm " + MaintState.version; color: Theme.muted; font-size: 13px; vertical-alignment: center; }
+        Pill { label: "Güncellemeleri denetle"; clicked => { MaintState.check-update(); } }
+        if MaintState.update-ready: Pill { label: "İndir ve kur"; on: true; clicked => { MaintState.install-update(); } }
+        if MaintState.restart-ready: Pill { label: "Yeniden başlat"; on: true; clicked => { MaintState.restart(); } }
+    }
+    if MaintState.update-status != "": Text { text: MaintState.update-status; color: Theme.faint; font-size: 12px; wrap: word-wrap; }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        Text { text: "Günlük ayrıntısı"; color: Theme.muted; font-size: 13px; vertical-alignment: center; }
+        for l in [{ key: "error", name: "Hata" }, { key: "warn", name: "Uyarı" }, { key: "info", name: "Bilgi" }, { key: "debug", name: "Ayrıntılı" }]: Pill {
+            label: l.name;
+            on: MaintState.log-level == l.key;
+            clicked => {
+                MaintState.log-level = l.key;
+                MaintState.set-log-level(l.key);
+            }
+        }
+        Pill { label: "Günlüğü aç"; clicked => { MaintState.open-log(); } }
+    }
+}
+
+export component CrashDialog inherits Rectangle {
+    background: #00000080;
+    TouchArea { }
+    Glass {
+        width: min(480px, parent.width - 40px);
+        height: col.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        radius: 26px;
+        film: Theme.glass-strong;
+        opaque: true;
+        col := VerticalLayout {
+            padding: 22px;
+            spacing: 12px;
+            Text { text: "Hafif geçen sefer çöktü"; color: Theme.text; font-size: 17px; font-weight: 600; }
+            Text {
+                text: "Bir çökme raporu oluştu. Mesaj içeriği ve numaralar içermez. Bakabilir ya da GitHub'da bir issue açıp gönderebilirsin.";
+                color: Theme.muted;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                Pill { label: "Kapat"; clicked => { MaintState.crash-dismiss(); } }
+                Pill { label: "Raporu aç"; clicked => { MaintState.crash-view(); } }
+                Pill {
+                    label: "Issue aç";
+                    on: true;
+                    clicked => {
+                        MaintState.crash-issue();
+                        MaintState.crash-dismiss();
+                    }
+                }
+            }
+        }
+    }
+}

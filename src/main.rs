@@ -7,6 +7,7 @@ mod backend;
 mod db;
 mod demo;
 mod forward;
+mod maintenance;
 mod media;
 mod mentions;
 mod notify;
@@ -36,12 +37,13 @@ use slint::ComponentHandle;
 slint::include_modules!();
 
 fn main() -> Result<(), slint::PlatformError> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
-
     let dir = dirs::data_local_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join("Hafif");
     std::fs::create_dir_all(&dir).expect("Veri klasörü oluşturulamadı");
+    maintenance::init_logging(&dir);
+    maintenance::install_crash_hook(&dir);
+    maintenance::cleanup();
     platform::register(&dir);
     notify::init();
     settings::init(dir.join("settings.json"));
@@ -51,6 +53,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let shared = ui::Shared::new(app.as_weak(), dir.join("chats.json"));
     ui::install(&app, &shared);
+    maintenance::install_ui(&app, &shared, &dir, std::env::var("HAFIF_DEMO").is_err());
     notify::install(&app, &shared);
     {
         // Files dropped on the window are sent to the open chat.
