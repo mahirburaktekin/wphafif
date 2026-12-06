@@ -86,16 +86,6 @@ fn main() -> Result<(), slint::PlatformError> {
         );
     }
     ui::refresh(&app, &shared);
-    {
-        // Runs once the event loop has put the window on screen.
-        let weak = app.as_weak();
-        slint::Timer::single_shot(Duration::ZERO, move || {
-            if let Some(app) = weak.upgrade() {
-                window::corners::install(&app);
-            }
-        });
-    }
-
     // HAFIF_DEMO=login|main shows the UI with sample data and no network,
     // for working on the design.
     if let Ok(mode) = std::env::var("HAFIF_DEMO") {
