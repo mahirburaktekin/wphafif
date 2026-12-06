@@ -73,6 +73,19 @@ impl Plan {
     }
 }
 
+/// One line of the call list: calls made or taken here, and the phone's
+/// call history.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CallRow {
+    pub id: String,
+    pub chat: String,
+    /// Unix seconds.
+    pub ts: i64,
+    pub video: bool,
+    pub incoming: bool,
+    pub missed: bool,
+}
+
 /// A message planned to go out later (see [`crate::schedule`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scheduled {
@@ -165,7 +178,16 @@ impl Db {
                  ts INTEGER NOT NULL,
                  PRIMARY KEY (chat, id)
              );
-             CREATE INDEX IF NOT EXISTS stars_by_time ON stars (ts);",
+             CREATE INDEX IF NOT EXISTS stars_by_time ON stars (ts);
+             CREATE TABLE IF NOT EXISTS calls (
+                 id TEXT PRIMARY KEY,
+                 chat TEXT NOT NULL,
+                 ts INTEGER NOT NULL,
+                 video INTEGER NOT NULL,
+                 incoming INTEGER NOT NULL,
+                 missed INTEGER NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS calls_by_time ON calls (ts);",
         )?;
         Ok(Self { conn, written: Written::default() })
     }
@@ -173,7 +195,7 @@ impl Db {
     /// Forgets every chat, message and name (logging out).
     pub fn wipe(&mut self) -> rusqlite::Result<()> {
         self.conn.execute_batch(
-            "DELETE FROM messages; DELETE FROM chats; DELETE FROM meta; DELETE FROM scheduled; DELETE FROM receipts; DELETE FROM stars;",
+            "DELETE FROM messages; DELETE FROM chats; DELETE FROM meta; DELETE FROM scheduled; DELETE FROM receipts; DELETE FROM stars; DELETE FROM calls;",
         )?;
         self.written = Written::default();
         Ok(())
@@ -220,6 +242,39 @@ impl Db {
         )?;
         let rows = stmt.query_map([chat], |r| {
             Ok(Scheduled { id: r.get(0)?, chat: r.get(1)?, text: r.get(2)?, at: r.get(3)? })
+        })?;
+        rows.collect()
+    }
+
+    /// Saves one call of the call list. The call id is the key, so the
+    /// phone's copy of a call made here replaces ours instead of doubling it.
+    pub fn call_put(&self, c: &CallRow) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO calls (id, chat, ts, video, incoming, missed) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![c.id, c.chat, c.ts, c.video, c.incoming, c.missed],
+        )?;
+        // Keep the list small.
+        self.conn.execute(
+            "DELETE FROM calls WHERE id NOT IN (SELECT id FROM calls ORDER BY ts DESC LIMIT 500)",
+            [],
+        )?;
+        Ok(())
+    }
+
+    /// Newest calls first.
+    pub fn calls_recent(&self, limit: i64) -> rusqlite::Result<Vec<CallRow>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, chat, ts, video, incoming, missed FROM calls ORDER BY ts DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit], |r| {
+            Ok(CallRow {
+                id: r.get(0)?,
+                chat: r.get(1)?,
+                ts: r.get(2)?,
+                video: r.get(3)?,
+                incoming: r.get(4)?,
+                missed: r.get(5)?,
+            })
         })?;
         rows.collect()
     }
@@ -795,6 +850,19 @@ mod tests {
 
     fn reopen(db: &mut Db) -> Data {
         db.load().unwrap()
+    }
+
+    #[test]
+    fn calls_keep_one_line_per_call_id() {
+        let db = Db::memory().unwrap();
+        let mut c = CallRow { id: "A".into(), chat: "x".into(), ts: 10, video: false, incoming: true, missed: true };
+        db.call_put(&c).unwrap();
+        c.missed = false;
+        db.call_put(&c).unwrap();
+        db.call_put(&CallRow { id: "B".into(), ts: 20, ..c.clone() }).unwrap();
+        let rows = db.calls_recent(10).unwrap();
+        assert_eq!(rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["B", "A"]);
+        assert!(!rows[1].missed);
     }
 
     #[test]

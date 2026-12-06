@@ -18,7 +18,9 @@ use whatsapp_rust::wacore::types::call::{CallAction, IncomingCall};
 use crate::backend::Cmd;
 use crate::call_audio::CallAudio;
 use crate::call_video::{self, CallVideo};
+use crate::db::CallRow;
 use crate::ui::Shared;
+use whatsapp_rust::prelude::wa;
 use crate::{AppWindow, CallLogItem, CallState};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -265,10 +267,11 @@ pub fn install(app: &AppWindow, s: &Arc<Shared>) {
         }
     });
     let w = app.as_weak();
+    let s3 = s.clone();
     g.on_open_history(move || {
         if let Some(app) = w.upgrade() {
             let g = app.global::<CallState>();
-            let items: Vec<CallLogItem> = HISTORY.lock().unwrap().iter().rev().cloned().collect();
+            let items = history_items(&s3);
             g.set_history(slint::ModelRc::new(slint::VecModel::from(items)));
             g.set_missed(0);
             g.set_history_open(true);
@@ -491,33 +494,29 @@ fn watch(s: Arc<Shared>, client: Arc<Client>, h: Arc<CallHandle>) {
     });
 }
 
-/// Calls of this session, oldest first, for the call list.
-static HISTORY: Mutex<Vec<CallLogItem>> = Mutex::new(Vec::new());
-
 /// Whether an ended call is a missed one: an incoming call nobody answered
 /// here or elsewhere.
 pub fn missed(c: &Call) -> bool {
     !c.outgoing && c.started.is_none() && c.note == "Cevapsız arama"
 }
 
+/// How many lines the call list shows.
+const HISTORY_SHOWN: i64 = 200;
+
 fn log_call(s: &Arc<Shared>, c: &Call) {
-    let name = chat_name(s, &c.chat);
-    let item = CallLogItem {
-        chat: c.chat.as_str().into(),
-        initials: initials(&name).into(),
-        name: name.into(),
-        time: chrono::Local::now().format("%d.%m %H:%M").to_string().into(),
-        video: c.video,
-        incoming: !c.outgoing,
-        missed: missed(c),
-    };
-    let miss = item.missed;
-    {
-        let mut h = HISTORY.lock().unwrap();
-        h.push(item);
-        let over = h.len().saturating_sub(200);
-        h.drain(..over);
-    }
+    let miss = missed(c);
+    let id = if c.call_id.is_empty() { format!("hafif-{}", chrono::Utc::now().timestamp_millis()) } else { c.call_id.clone() };
+    save_call(
+        s,
+        &CallRow {
+            id,
+            chat: c.chat.clone(),
+            ts: chrono::Utc::now().timestamp(),
+            video: c.video,
+            incoming: !c.outgoing,
+            missed: miss,
+        },
+    );
     s.ui_do(move |app| {
         let g = app.global::<CallState>();
         g.set_minimized(false);
@@ -527,6 +526,84 @@ fn log_call(s: &Arc<Shared>, c: &Call) {
             g.set_missed(g.get_missed() + 1);
         }
     });
+}
+
+fn save_call(s: &Shared, row: &CallRow) {
+    if let Some(db) = s.db.lock().unwrap().as_ref() {
+        if let Err(e) = db.call_put(row) {
+            log::warn!("Arama kaydı yazılamadı: {e}");
+        }
+    }
+}
+
+/// The call list from the database, newest first.
+fn history_items(s: &Shared) -> Vec<CallLogItem> {
+    let rows = s.db.lock().unwrap().as_ref().and_then(|db| db.calls_recent(HISTORY_SHOWN).ok()).unwrap_or_default();
+    rows.into_iter()
+        .map(|r| {
+            let name = chat_name(s, &r.chat);
+            CallLogItem {
+                chat: r.chat.into(),
+                initials: initials(&name).into(),
+                name: name.into(),
+                time: chrono::DateTime::from_timestamp(r.ts, 0)
+                    .map(|t| t.with_timezone(&chrono::Local).format("%d.%m %H:%M").to_string())
+                    .unwrap_or_default()
+                    .into(),
+                video: r.video,
+                incoming: r.incoming,
+                missed: r.missed,
+            }
+        })
+        .collect()
+}
+
+/// A call from the phone's call history: `Event::CallLogSync` (app state)
+/// or `Event::CallLogHistory` (history sync at linking). Who the call was
+/// with comes from the creator, or for our own calls from the participants;
+/// `record.is_incoming` is not trusted (see the library's call_log docs).
+pub fn from_phone(
+    s: &Shared,
+    record: &wa::CallLogRecord,
+    call_id: Option<&str>,
+    creator: Option<&Jid>,
+    from_me: Option<bool>,
+    ts: Option<i64>,
+    own: &[String],
+) {
+    let Some(mut row) = synced_row(record, call_id, creator, from_me, ts, own) else { return };
+    row.chat = s.data.lock().unwrap().chat_id(&row.chat);
+    save_call(s, &row);
+}
+
+/// The call list line for a synced record; `chat` is still the raw JID.
+fn synced_row(
+    record: &wa::CallLogRecord,
+    call_id: Option<&str>,
+    creator: Option<&Jid>,
+    from_me: Option<bool>,
+    ts: Option<i64>,
+    own: &[String],
+) -> Option<CallRow> {
+    use wa::call_log_record::CallResult;
+    let id = record.call_id.as_deref().or(call_id).filter(|i| !i.is_empty())?.to_string();
+    let from_me = from_me?;
+    let chat = if let Some(g) = record.group_jid.as_deref().filter(|g| !g.is_empty()) {
+        g.to_string()
+    } else if from_me {
+        record
+            .participants
+            .iter()
+            .filter_map(|p| p.user_jid.as_deref()?.parse::<Jid>().ok())
+            .find(|j| !own.iter().any(|o| *o == j.user))?
+            .to_non_ad_string()
+    } else {
+        creator?.to_non_ad_string()
+    };
+    let ts = record.start_time.filter(|t| *t > 0).or(ts)?;
+    let incoming = !from_me;
+    let missed = incoming && record.call_result == Some(CallResult::MISSED);
+    Some(CallRow { id, chat, ts, video: record.is_video.unwrap_or(false), incoming, missed })
 }
 
 fn chat_name(s: &Shared, chat: &str) -> String {
@@ -591,6 +668,43 @@ mod tests {
             now(),
         );
         c
+    }
+
+    fn rec(result: wa::call_log_record::CallResult, peers: &[&str]) -> wa::CallLogRecord {
+        let mut r = wa::CallLogRecord::default();
+        r.call_id = Some("C1".into());
+        r.start_time = Some(1_700_000_000);
+        r.call_result = Some(result);
+        for p in peers {
+            let mut pi = wa::call_log_record::ParticipantInfo::default();
+            pi.user_jid = Some((*p).into());
+            r.participants.push(pi);
+        }
+        r
+    }
+
+    #[test]
+    fn synced_missed_call_from_someone() {
+        use wa::call_log_record::CallResult;
+        let r = rec(CallResult::MISSED, &[]);
+        let them: Jid = "905551112233@s.whatsapp.net".parse().unwrap();
+        let row = synced_row(&r, None, Some(&them), Some(false), None, &["905550000000".into()]).unwrap();
+        assert_eq!(row.chat, "905551112233@s.whatsapp.net");
+        assert!(row.incoming && row.missed);
+        assert_eq!((row.id.as_str(), row.ts), ("C1", 1_700_000_000));
+    }
+
+    #[test]
+    fn synced_own_call_is_with_the_other_participant() {
+        use wa::call_log_record::CallResult;
+        let r = rec(CallResult::MISSED, &["905550000000@s.whatsapp.net", "905551112233@s.whatsapp.net"]);
+        let me: Jid = "905550000000@s.whatsapp.net".parse().unwrap();
+        let row = synced_row(&r, None, Some(&me), Some(true), None, &["905550000000".into()]).unwrap();
+        assert_eq!(row.chat, "905551112233@s.whatsapp.net");
+        // Our own unanswered call is not a missed one.
+        assert!(!row.incoming && !row.missed);
+        // Without a known direction there is no line.
+        assert!(synced_row(&r, None, Some(&me), None, None, &[]).is_none());
     }
 
     #[test]

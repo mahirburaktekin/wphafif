@@ -935,6 +935,28 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
         Event::IncomingCall(c) => crate::call::on_incoming(s, client, c),
         Event::MissedCall(m) => crate::call::on_missed(s, client, &m.call_id),
         Event::CallEndedElsewhere(e) => crate::call::on_elsewhere(s, client, &e.call_id),
+        Event::CallLogSync(c) => {
+            crate::call::from_phone(
+                s,
+                &c.record,
+                Some(&c.call_id),
+                Some(&c.call_creator_jid),
+                Some(c.from_me),
+                Some(c.timestamp.as_secs()),
+                &own_users(client),
+            );
+        }
+        Event::CallLogHistory(c) => {
+            crate::call::from_phone(
+                s,
+                &c.record,
+                None,
+                c.call_creator_jid.as_ref(),
+                c.from_me,
+                c.timestamp.map(|t| t.as_secs()),
+                &own_users(client),
+            );
+        }
         Event::FavoriteStickerUpdate(u) => {
             let (s, client) = (s.clone(), client.clone());
             let (hash, action) = (u.filehash.clone(), (*u.action).clone());
@@ -1341,6 +1363,12 @@ pub fn learn_source(data: &mut store::Data, src: &MessageSource) -> bool {
 
 /// Name for someone known only by JID: their number, or for a LID whose
 /// number is unknown a short tag that does not look like a phone number.
+/// This account's phone number and LID users, to tell us apart from the
+/// other people of a call.
+fn own_users(client: &Client) -> Vec<String> {
+    [client.pn(), client.lid()].into_iter().flatten().map(|j| j.user.to_string()).collect()
+}
+
 pub fn fallback_name(data: &store::Data, jid: &str) -> String {
     let resolved = data.resolve(jid);
     let user = resolved.split(['@', ':']).next().unwrap_or("");
