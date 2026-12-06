@@ -964,6 +964,8 @@ export component ChatView inherits VerticalLayout {
     pure callback msg-step(string, int) -> string;
     spacing: Theme.gap;
     property <bool> poll-open;
+    property <float> aurora: VoiceState.recording ? 1 : 0;
+    animate aurora { duration: 320ms; easing: ease-out; }
     property <bool> location-open;
     property <bool> composing: root.reply-text != "" || root.editing;
     // Message picked with the keyboard (Up / Shift+Up / Ctrl+Up), to reply
@@ -1627,10 +1629,12 @@ export component ChatView inherits VerticalLayout {
             }
         }
 
-        // Recording a voice note: the aurora takes over the whole window.
-        if VoiceState.recording: VoiceAurora {
+        // Recording a voice note: the aurora takes over the whole window,
+        // opening and closing with a short rise and fall.
+        if root.aurora > 0 || VoiceState.recording: VoiceAurora {
             width: parent.width;
             height: parent.height;
+            open: root.aurora;
         }
 
         // Shown when new messages arrive while scrolled up.

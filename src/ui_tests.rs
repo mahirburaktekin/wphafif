@@ -1722,3 +1722,20 @@ fn export_chat_from_the_menu_with_full_history() {
     t.keys(&[], slint::platform::Key::Escape);
     assert!(!ex.get_open());
 }
+
+#[test]
+fn aurora_opens_and_closes_with_an_animation() {
+    let t = setup("voice");
+    let v = t.app.global::<crate::VoiceState>();
+    v.set_recording(true);
+    assert!(!t.by_label("Kayıt süresi").is_empty(), "shown at once");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+    v.set_recording(false);
+    // Still on screen while it sinks away, without working buttons…
+    assert!(!t.by_label("Kayıt süresi").is_empty());
+    t.click("Kaydı sil");
+    assert!(!v.get_recording());
+    // …and gone once the closing animation is over.
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+    assert!(t.by_label("Kayıt süresi").is_empty());
+}

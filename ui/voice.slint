@@ -16,8 +16,12 @@ export global VoiceState {
     in-out property <bool> recording;
     in-out property <string> rec-time: "0:00";
     in-out property <[float]> rec-bars;
-    // Loudness of the microphone right now, 0..1; drives the aurora.
+    // Loudness of the microphone right now, 0..1, already smoothed (see
+    // audio_io::Meter); drives the aurora.
     in-out property <float> level;
+    // Seconds since the recording started, set about 30 times a second:
+    // the aurora's clock, so it is not redrawn at the screen's full rate.
+    in-out property <float> phase;
     callback toggle-play(string);
     callback seek(string, float);
     callback start-record();
@@ -277,15 +281,21 @@ component Glow inherits Rectangle {
 // an aurora spreads from its bottom edge, rising towards the time as you
 // speak; the two buttons sit where the input capsule was.
 export component VoiceAurora inherits Rectangle {
-    // Smoothed loudness, so the light breathes rather than flickers.
+    // 0 → 1 while it opens, back to 0 while it closes: the lights rise
+    // from the bottom edge and sink back, the text slides in and fades.
+    in property <float> open: 1;
+    // Smoothed in Rust (fast rise, slow fall), so the light breathes
+    // rather than flickers; no animation here, which would redraw every
+    // frame.
     property <float> loud: VoiceState.level;
-    animate loud { duration: 160ms; easing: ease-out; }
-    property <float> t: animation-tick() / 1ms;
+    // Milliseconds, from the Rust clock (see VoiceState.phase).
+    property <float> t: VoiceState.phase * 1000;
     // From a calm glow when silent to reaching the time when loud.
-    property <float> rise: 0.55 + 0.45 * min(1, loud * 1.6) + 0.05 * sin(t * 0.09deg);
+    property <float> rise: (0.5 + 0.5 * loud + 0.04 * sin(t * 0.09deg)) * (0.25 + 0.75 * open);
     in property <length> radius: Theme.panel-radius;
     border-radius: radius;
     clip: true;
+    opacity: min(1, open * 1.4);
 
     // Blurred background, like every other glass pane.
     Glass {
@@ -309,7 +319,7 @@ export component VoiceAurora inherits Rectangle {
         y: root.height - 3px;
         width: root.width * 0.6;
         height: 3px;
-        opacity: 0.45 + 0.55 * root.loud;
+        opacity: (0.35 + 0.65 * root.loud) * root.open;
         background: @linear-gradient(90deg, #ffffff00 0%, #ffd6f5 35%, #ffffff 50%, #c6f1ff 65%, #ffffff00 100%);
     }
     // Rim of the glass.
@@ -320,6 +330,7 @@ export component VoiceAurora inherits Rectangle {
     }
 
     VerticalLayout {
+        y: (1 - root.open) * 28px;
         padding: 18px;
         spacing: 8px;
         Rectangle { vertical-stretch: 2; }
@@ -333,7 +344,7 @@ export component VoiceAurora inherits Rectangle {
                     height: 8px;
                     border-radius: 4px;
                     background: VoiceTheme.rec;
-                    opacity: Math.mod(animation-tick(), 1.2s) < 0.7s ? 1 : 0.35;
+                    opacity: Math.mod(VoiceState.phase, 1.2) < 0.7 ? 1 : 0.35;
                 }
             }
             Text {
@@ -360,14 +371,14 @@ export component VoiceAurora inherits Rectangle {
                 icon: "M 4 4 L 12 12 M 12 4 L 4 12";
                 fill: #ffffff26;
                 label: "Kaydı sil";
-                clicked => { VoiceState.stop-record(false); }
+                clicked => { if VoiceState.recording { VoiceState.stop-record(false); } }
             }
             RoundIcon {
                 size: 48px;
                 icon: "M 8 14 L 8 2 M 3 7 L 8 2 L 13 7";
                 fill: #ffffff40;
                 label: "Sesli mesajı gönder";
-                clicked => { VoiceState.stop-record(true); }
+                clicked => { if VoiceState.recording { VoiceState.stop-record(true); } }
             }
         }
     }
