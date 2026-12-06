@@ -1653,6 +1653,7 @@ pub fn history_ack(status: Option<i32>) -> u8 {
 }
 
 fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync, own: Option<String>) {
+    crate::status::from_history(s, hs);
     {
         let mut data = s.data.lock().unwrap();
         for m in &hs.phone_number_to_lid_mappings {
