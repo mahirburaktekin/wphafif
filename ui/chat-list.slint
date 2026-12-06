@@ -276,6 +276,7 @@ export component ChatsPanel inherits Glass {
     in property <string> current-chat-id;
     // "all", "unread", "groups", "communities" or "archived"
     in property <string> filter;
+    in property <string> list-name;
     in property <bool> online;
     in property <string> connection-status;
     in-out property <string> search;
@@ -303,7 +304,8 @@ export component ChatsPanel inherits Glass {
                 alignment: center;
                 spacing: 2px;
                 Text {
-                    text: root.filter == "archived" ? "Arşiv"
+                    text: root.list-name != "" ? root.list-name
+                        : root.filter == "archived" ? "Arşiv"
                         : root.filter == "unread" ? "Okunmamış"
                         : root.filter == "groups" ? "Gruplar"
                         : root.filter == "communities" ? "Topluluklar" : "Sohbetler";
