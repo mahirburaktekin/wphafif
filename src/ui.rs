@@ -595,7 +595,7 @@ pub const PAGE: usize = 60;
 /// The most bubbles on screen at once. Scrolling further up drops the
 /// newest ones from the bottom, and scrolling back down brings them back,
 /// so a long scroll never holds more than this many live rows.
-pub const MAX_SHOWN: usize = 150;
+pub const MAX_SHOWN: usize = 2 * PAGE;
 
 /// Keys of `Models::thumbs` that are photo files (the others are profile
 /// pictures and stickers).
@@ -1787,7 +1787,7 @@ const PICTURE_SIDE: u32 = 480;
 /// full picture.
 const SHARP_NEWEST: usize = 12;
 /// Media scrolled near the view that keep their full picture.
-const HOT: usize = 24;
+const HOT: usize = 12;
 /// Bubbles the unread separator may add to the first page.
 const UNREAD_PAGE_MAX: usize = 150;
 
