@@ -35,6 +35,7 @@ import { InfoState, ReceiptRow, InfoDialog } from "info.slint";
 import { MaintState, CrashDialog } from "maintenance.slint";
 import { StatusState, StatusPerson, StoryItem, StatusPage, StatusViewer } from "status.slint";
 import { ViewerState, ViewerThumb, MediaViewer } from "viewer.slint";
+import { StarState, StarItem, StarDialog } from "starred.slint";
 
 export { Settings, BackgroundItem } from "theme.slint";
 export { ChatItem, MsgItem, StickerItem } from "types.slint";
@@ -49,6 +50,7 @@ export { InfoState, ReceiptRow }
 export { MaintState }
 export { StatusState, StatusPerson, StoryItem }
 export { ViewerState, ViewerThumb }
+export { StarState, StarItem }
 
 export component AppWindow inherits Window {
     in property <int> total-unread;
@@ -139,6 +141,8 @@ export component AppWindow inherits Window {
     in-out property <string> draft;
     // Keys were pressed in the message box a moment ago.
     in-out property <bool> show-jump;
+    // Highlighted message of the open chat (keys, a starred message opened).
+    in-out property <string> picked-id;
     in property <string> toast;
     in-out property <bool> show-settings;
 
@@ -216,6 +220,10 @@ export component AppWindow inherits Window {
     // Esc that nothing else took: closes a page, the assistant panel, or
     // drops the reply or edit being written.
     function escape() -> EventResult {
+        if StarState.open {
+            StarState.close();
+            return accept;
+        }
         if root.page != "chats" {
             root.open-page("chats");
             return accept;
@@ -231,7 +239,7 @@ export component AppWindow inherits Window {
         reject
     }
 
-    function open-page(p: string) {
+    public function open-page(p: string) {
         AiState.settings-open = p == "assistant";
         root.show-settings = p == "settings";
         StatusState.open = p == "status";
@@ -353,6 +361,7 @@ export component AppWindow inherits Window {
                             load-newest => { root.load-newest(); }
                             windowed: root.windowed;
                             msg-step(id, step) => { return root.msg-step(id, step); }
+                            picked-id <=> root.picked-id;
                         }
                         if root.current-chat-id == "": Splash {
                             logo: true;
@@ -445,6 +454,12 @@ export component AppWindow inherits Window {
             y: 30px;
             width: root.width;
             height: root.height - 30px;
+        }
+
+        if StarState.open: StarDialog {
+            y: 0;
+            width: root.width;
+            height: root.height;
         }
 
         if ForwardState.open: ForwardDialog {

@@ -4,6 +4,7 @@
 import { Theme } from "theme.slint";
 import { Glass } from "widgets.slint";
 import { Icons } from "controls.slint";
+import { StarState, StarIcon } from "starred.slint";
 
 component RailButton inherits Rectangle {
     in property <string> icon;
@@ -110,6 +111,15 @@ export component NavRail inherits Glass {
             count: root.status-unseen;
             active: root.page == "status";
             clicked => { root.open-page("status"); }
+        }
+        RailButton {
+            label: "Yıldızlı mesajlar";
+            icon: StarIcon.path;
+            active: StarState.open;
+            clicked => {
+                StarState.open = true;
+                StarState.opened();
+            }
         }
         RailButton {
             label: "Asistan";

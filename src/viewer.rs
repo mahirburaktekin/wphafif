@@ -159,6 +159,7 @@ fn show(app: &AppWindow, s: &Arc<Shared>) {
     g.set_video(m.media == "video");
     g.set_loading(m.loading);
     g.set_pinned(m.pinned);
+    g.set_starred(m.starred);
     g.set_current((idx - from) as i32);
     g.set_thumbs(ModelRc::from(Rc::new(VecModel::from(thumbs))));
     g.set_can_prev(idx > 0);
@@ -255,6 +256,10 @@ fn action(app: &AppWindow, s: &Arc<Shared>, what: &str) {
         "pin" => {
             crate::ui::msg_action(app, s, if m.pinned { "unpin" } else { "pin" }, &id, "");
             app.global::<ViewerState>().set_pinned(!m.pinned);
+        }
+        "star" => {
+            crate::star::set(s, &chat, &m, !m.starred);
+            app.global::<ViewerState>().set_starred(!m.starred);
         }
         "play" => {
             crate::ui::show_toast(app, "Açılıyor…");

@@ -18,6 +18,7 @@ mod providers;
 mod receipts;
 mod schedule;
 mod settings;
+mod star;
 mod stealth;
 mod status;
 mod sticker_anim;

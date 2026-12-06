@@ -24,6 +24,8 @@ pub enum Cmd {
     DeleteForMe { chat: String, id: String },
     React { chat: String, id: String, emoji: String },
     PinMsg { chat: String, id: String, pin: bool },
+    /// Star sync; `sender` is the author's JID in groups ("" for own).
+    Star { chat: String, id: String, from_me: bool, sender: String, on: bool },
     PinChat { chat: String, pin: bool },
     /// Mute until a unix time in seconds; 0 unmutes, `i64::MAX` is "always".
     Mute { chat: String, until: i64 },
@@ -206,6 +208,7 @@ pub fn apply_local(s: &Arc<Shared>, cmd: &Cmd) {
         Cmd::DeleteForMe { chat, id } => data.delete_for_me(chat, id),
         Cmd::React { chat, id, emoji } => data.react(chat, id, "", emoji),
         Cmd::PinMsg { chat, id, pin } => data.pin_msg(chat, id, *pin),
+        Cmd::Star { chat, id, on, .. } => data.star_msg(chat, id, *on),
         Cmd::PinChat { chat, pin } => {
             data.chat_mut(chat).pinned = *pin;
             true
@@ -369,6 +372,15 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
                     client.unpin_message(&target).await
                 };
                 r.map(|_| ()).map_err(|e| e.to_string())
+            }
+            Cmd::Star { chat, id, from_me, sender, on } => {
+                let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
+                let sender: Option<Jid> = if from_me || sender.is_empty() { None } else { sender.parse().ok() };
+                let mid = msg_id(&id).ok_or("id")?;
+                let target = MessageRef::new(&jid, mid, sender.as_ref(), from_me).map_err(|e| e.to_string())?;
+                let actions = client.chat_actions();
+                let r = if on { actions.star_message(&target).await } else { actions.unstar_message(&target).await };
+                r.map_err(|e| e.to_string())
             }
             Cmd::PinChat { chat, pin } => {
                 let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
@@ -790,6 +802,11 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
             data.delete_chat(&id);
             drop(data);
             s.changed();
+        }
+        Event::StarUpdate(u) => {
+            let chat = s.data.lock().unwrap().chat_id(&u.chat_jid.to_non_ad_string());
+            let on = u.action.starred.unwrap_or(false);
+            crate::star::from_phone(s, &chat, &u.message_id, on, u.timestamp.as_secs());
         }
         Event::DeleteMessageForMeUpdate(d) => {
             let mut data = s.data.lock().unwrap();

@@ -10,6 +10,7 @@ import { VoiceState, VoicePlayer, VoiceAurora, NoteText, TextChip } from "voice.
 import { AiHeaderBadge } from "ai.slint";
 import { ScheduleState, ScheduledBubble, ClockIcon } from "schedule.slint";
 import { MentionState, MentionRow } from "mentions.slint";
+import { StarIcon } from "starred.slint";
 
 // Small "gizli" pill in the chat's title bar while stealth mode hides
 // receipts or typing there.
@@ -571,6 +572,10 @@ component Bubble inherits VerticalLayout {
                         label: msg.pinned ? "Sabitlemeyi kaldır" : "Sabitle";
                         clicked => { root.action(msg.pinned ? "unpin" : "pin", ""); }
                     }
+                    if !msg.deleted && msg.status != "pending" && msg.status != "failed": MenuRow {
+                        label: msg.starred ? "Yıldızı kaldır" : "Yıldızla";
+                        clicked => { root.action(msg.starred ? "unstar" : "star", ""); }
+                    }
                     if msg.reactions != "" && !msg.deleted: MenuRow {
                         label: "Tepkimi kaldır";
                         clicked => { root.action("react", ""); }
@@ -864,6 +869,19 @@ component Bubble inherits VerticalLayout {
                     if msg.pinned: VerticalLayout {
                         alignment: center;
                         PinIcon { tint: Theme.faint; height: 10px; width: 9px; }
+                    }
+                    if msg.starred: VerticalLayout {
+                        alignment: center;
+                        Path {
+                            accessible-role: text;
+                            accessible-label: "Yıldızlı";
+                            width: 10px;
+                            height: 10px;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            commands: StarIcon.path;
+                            fill: msg.mine ? Theme.bubble-out-meta : Theme.faint;
+                        }
                     }
                     if msg.edited && !msg.deleted: Text {
                         text: "düzenlendi";

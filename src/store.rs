@@ -192,6 +192,9 @@ pub struct Msg {
     pub edited: bool,
     #[serde(default)]
     pub pinned: bool,
+    /// Starred (synced with the phone); also kept in the `stars` table.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub starred: bool,
     #[serde(default)]
     pub reactions: Vec<Reaction>,
     #[serde(default)]
@@ -851,6 +854,17 @@ impl Data {
         match self.msg_mut(chat_id, id) {
             Some(m) if !m.deleted || !pinned => {
                 m.pinned = pinned;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Stars or unstars a message in memory; false when it is not here.
+    pub fn star_msg(&mut self, chat_id: &str, id: &str, starred: bool) -> bool {
+        match self.msg_mut(chat_id, id) {
+            Some(m) if m.starred != starred => {
+                m.starred = starred;
                 true
             }
             _ => false,
