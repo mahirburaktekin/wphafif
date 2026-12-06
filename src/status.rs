@@ -604,6 +604,8 @@ fn futures_lite_block_on<F: std::future::Future>(fut: F) -> F::Output {
 struct View {
     /// Whose statuses the viewer shows ("" for ours).
     key: String,
+    /// People shown before `key` in this run of the viewer, for going back.
+    trail: Vec<String>,
     stories: Vec<Story>,
     people: Rc<VecModel<StatusPerson>>,
     items: Rc<VecModel<StoryItem>>,
@@ -663,7 +665,13 @@ fn story_item(dir: &Path, st: &Story, now: i64) -> StoryItem {
     }
 }
 
+thread_local! {
+    /// Status people whose profile picture was asked for this run.
+    static AVATARS_ASKED: RefCell<std::collections::HashSet<String>> = RefCell::default();
+}
+
 /// Fills the list of people and the counts on the rail.
+
 pub fn refresh(app: &AppWindow, s: &Arc<Shared>) {
     let now = chrono::Utc::now().timestamp();
     let dropped = book(s).prune(now);
@@ -709,6 +717,17 @@ pub fn refresh(app: &AppWindow, s: &Arc<Shared>) {
             })
             .collect()
     };
+    // People without a picture yet: ask once per run (the backend skips
+    // ones checked in the last day).
+    let missing: Vec<String> = AVATARS_ASKED.with_borrow_mut(|asked| {
+        rows.iter()
+            .filter(|r| !r.has_photo && asked.insert(r.key.to_string()))
+            .map(|r| r.key.to_string())
+            .collect()
+    });
+    if !missing.is_empty() && s.is_linked() {
+        s.send(Cmd::StatusAvatars { keys: missing });
+    }
     let unseen = rows.iter().filter(|r| r.unseen > 0).count();
     VIEW.with_borrow(|v| {
         if !crate::ui::same_items(&v.people, &rows) {
@@ -760,11 +779,21 @@ fn set_stories(app: &AppWindow, dir: &Path, stories: Vec<Story>) {
 
 /// Opens the viewer on someone's statuses, at the first one not seen yet.
 pub fn open_person(app: &AppWindow, s: &Arc<Shared>, key: &str) {
+    VIEW.with_borrow_mut(|v| v.trail.clear());
+    open_person_at(app, s, key, false);
+}
+
+/// `at_end`: start at their last status (coming back from the next person).
+fn open_person_at(app: &AppWindow, s: &Arc<Shared>, key: &str, at_end: bool) {
     let stories = book(s).of(key);
     if stories.is_empty() {
         return;
     }
-    let start = stories.iter().position(|x| !x.seen).unwrap_or(0);
+    let start = if at_end {
+        stories.len() - 1
+    } else {
+        stories.iter().position(|x| !x.seen).unwrap_or(0)
+    };
     let name = if key.is_empty() {
         "Durumum".to_string()
     } else {
@@ -774,6 +803,14 @@ pub fn open_person(app: &AppWindow, s: &Arc<Shared>, key: &str) {
     VIEW.with_borrow_mut(|v| v.key = key.to_string());
     set_stories(app, &s.media_dir(), stories);
     let g = app.global::<StatusState>();
+    let mut item = crate::ChatItem { id: key.into(), ..Default::default() };
+    if !key.is_empty() {
+        crate::ui::set_photo(&mut item, &s.data.lock().unwrap(), &s.media_dir());
+    }
+    g.set_viewer_initial(name.trim_start_matches('+').chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default().into());
+    g.set_viewer_tint(crate::ui::tint(key));
+    g.set_viewer_photo(item.photo);
+    g.set_viewer_has_photo(item.has_photo);
     g.set_viewer_name(name.into());
     g.set_viewer_mine(key.is_empty());
     g.set_reply("".into());
@@ -817,14 +854,35 @@ pub fn show_current(app: &AppWindow, s: &Arc<Shared>) {
     }
 }
 
-/// After someone's last status: the next person with something new, or
-/// the viewer closes.
+/// After someone's last status: the next person with something new, else
+/// the next one in the list; the viewer closes after the last.
 fn next_person(app: &AppWindow, s: &Arc<Shared>) {
     let key = VIEW.with_borrow(|v| v.key.clone());
-    let next = book(s).people().into_iter().find(|p| p.unseen > 0 && p.key != key);
+    let people = book(s).people();
+    let next = people
+        .iter()
+        .find(|p| p.unseen > 0 && p.key != key)
+        .or_else(|| people.iter().position(|p| p.key == key).and_then(|i| people.get(i + 1)));
     match next {
-        Some(p) if !key.is_empty() => open_person(app, s, &p.key),
+        Some(p) if !key.is_empty() => {
+            let next = p.key.clone();
+            VIEW.with_borrow_mut(|v| v.trail.push(key));
+            open_person_at(app, s, &next, false);
+        }
         _ => app.global::<StatusState>().set_viewing(false),
+    }
+}
+
+/// Before someone's first status: back to the person shown before them,
+/// at their last status. Stays put on the first person.
+fn prev_person(app: &AppWindow, s: &Arc<Shared>) {
+    match VIEW.with_borrow_mut(|v| v.trail.pop()) {
+        Some(prev) => open_person_at(app, s, &prev, true),
+        None => {
+            let g = app.global::<StatusState>();
+            g.set_index(0);
+            show_current(app, s);
+        }
     }
 }
 
@@ -897,6 +955,12 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     g.on_next_person(move || {
         if let Some(app) = weak.upgrade() {
             next_person(&app, &s);
+        }
+    });
+    let (s, weak) = (shared.clone(), app.as_weak());
+    g.on_prev_person(move || {
+        if let Some(app) = weak.upgrade() {
+            prev_person(&app, &s);
         }
     });
     let s = shared.clone();

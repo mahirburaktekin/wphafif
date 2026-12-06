@@ -264,3 +264,49 @@ export component AttachRow inherits Rectangle {
     accessible-label: label;
     accessible-action-default => { root.clicked(); }
 }
+
+// Drawn glyphs: font glyphs like ❚❚ and ✕ show as boxes on some Windows
+// fonts. 16 × 16 box, scaled to width/height.
+export component PlayIcon inherits Path {
+    in property <color> tint: white;
+    width: 14px;
+    height: 14px;
+    viewbox-width: 16;
+    viewbox-height: 16;
+    commands: "M 4 2 L 14 8 L 4 14 Z";
+    fill: tint;
+}
+
+export component PauseIcon inherits Path {
+    in property <color> tint: white;
+    width: 14px;
+    height: 14px;
+    viewbox-width: 16;
+    viewbox-height: 16;
+    commands: "M 3 2 L 6.5 2 L 6.5 14 L 3 14 Z M 9.5 2 L 13 2 L 13 14 L 9.5 14 Z";
+    fill: tint;
+}
+
+export component CloseIcon inherits Path {
+    in property <color> tint: white;
+    width: 12px;
+    height: 12px;
+    viewbox-width: 16;
+    viewbox-height: 16;
+    commands: "M 2 2 L 14 14 M 14 2 L 2 14";
+    stroke: tint;
+    stroke-width: 2px;
+}
+
+// "‹" / "›" for previous / next.
+export component ChevronIcon inherits Path {
+    in property <color> tint: white;
+    in property <bool> left;
+    width: 14px;
+    height: 14px;
+    viewbox-width: 16;
+    viewbox-height: 16;
+    commands: left ? "M 11 1.5 L 4.5 8 L 11 14.5" : "M 5 1.5 L 11.5 8 L 5 14.5";
+    stroke: tint;
+    stroke-width: 2px;
+}

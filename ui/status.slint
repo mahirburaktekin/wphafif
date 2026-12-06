@@ -5,7 +5,7 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { VideoState, VideoPane } from "video.slint";
 import { Avatar, Glass, GlassField, PrimaryButton } from "widgets.slint";
-import { MenuRow } from "controls.slint";
+import { MenuRow, PlayIcon, CloseIcon, ChevronIcon } from "controls.slint";
 import { PickItem } from "forward.slint";
 
 export struct StatusPerson {
@@ -50,6 +50,10 @@ export global StatusState {
     in-out property <bool> viewing;
     in property <string> viewer-name;
     in property <bool> viewer-mine;
+    in property <image> viewer-photo;
+    in property <bool> viewer-has-photo;
+    in property <string> viewer-initial;
+    in property <color> viewer-tint;
     in property <[StoryItem]> stories;
     in-out property <int> index;
     in-out property <string> reply;
@@ -59,6 +63,8 @@ export global StatusState {
     callback show();
     // Past the last status of this person.
     callback next-person();
+    // Before the first one: the previous person's last status.
+    callback prev-person();
     callback send-reply(string, string);
     callback delete-story(string);
     callback open-video(string);
@@ -211,7 +217,7 @@ component ContactRow inherits Rectangle {
                 border-width: item.selected ? 0px : 1.5px;
                 border-color: #ffffff66;
                 background: item.selected ? Theme.danger : transparent;
-                if item.selected: Text { text: "✕"; color: white; font-size: 10px; }
+                if item.selected: CloseIcon { width: 8px; height: 8px; }
             }
         }
     }
@@ -453,8 +459,7 @@ export component StatusViewer inherits Rectangle {
         if StatusState.index + step >= StatusState.stories.length {
             StatusState.next-person();
         } else if StatusState.index + step < 0 {
-            StatusState.index = 0;
-            StatusState.show();
+            StatusState.prev-person();
         } else {
             StatusState.index += step;
             StatusState.show();
@@ -518,11 +523,16 @@ export component StatusViewer inherits Rectangle {
         }
         // Tap the left third to go back, the rest to go on; hold to pause.
         hold := TouchArea {
-            clicked => { root.go(self.mouse-x < self.width / 3 ? -1 : 1); }
+            clicked => {
+                fs.focus();
+                root.go(self.mouse-x < self.width / 3 ? -1 : 1);
+            }
         }
+        // Above the reply box, so its controls don't run under it.
         if root.cur.kind == "video" && VideoState.active: VideoPane {
+            y: 0;
             width: parent.width;
-            height: parent.height;
+            height: parent.height - (StatusState.viewer-mine ? 0px : 68px);
         }
         if root.cur.kind == "video" && !VideoState.active: Rectangle {
             width: 72px;
@@ -532,7 +542,7 @@ export component StatusViewer inherits Rectangle {
             accessible-role: button;
             accessible-label: "Videoyu oynat";
             accessible-action-default => { StatusState.open-video(root.cur.id); }
-            Text { text: "▶"; color: white; font-size: 28px; }
+            PlayIcon { width: 26px; height: 26px; x: (parent.width - self.width) / 2 + 2px; }
             play-ta := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { StatusState.open-video(root.cur.id); }
@@ -586,6 +596,16 @@ export component StatusViewer inherits Rectangle {
             spacing: 10px;
             VerticalLayout {
                 alignment: center;
+                Avatar {
+                    size: 36px;
+                    initial: StatusState.viewer-initial;
+                    tint: StatusState.viewer-tint;
+                    picture: StatusState.viewer-photo;
+                    has-picture: StatusState.viewer-has-photo;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
                 horizontal-stretch: 1;
                 Text { text: StatusState.viewer-name; color: white; font-size: 14px; font-weight: 600; overflow: elide; }
                 Text { text: root.cur.when; color: #ffffffb3; font-size: 11px; }
@@ -614,7 +634,7 @@ export component StatusViewer inherits Rectangle {
                 accessible-role: button;
                 accessible-label: "Durumu kapat";
                 accessible-action-default => { StatusState.viewing = false; }
-                Text { text: "✕"; color: white; font-size: 13px; }
+                CloseIcon { }
                 x-ta := TouchArea {
                     mouse-cursor: pointer;
                     clicked => { StatusState.viewing = false; }
@@ -640,6 +660,29 @@ export component StatusViewer inherits Rectangle {
                     StatusState.reply = "";
                     fs.focus();
                 }
+            }
+        }
+    }
+
+    // Previous / next, beside the card (away from the window buttons).
+    for side in [-1, 1]: Rectangle {
+        width: 44px;
+        height: 44px;
+        border-radius: 22px;
+        x: side < 0 ? card.x - self.width - 16px : card.x + card.width + 16px;
+        y: card.y + (card.height - self.height) / 2;
+        background: nav-ta.has-hover ? #ffffff40 : #ffffff1f;
+        border-width: 1px;
+        border-color: #ffffff26;
+        accessible-role: button;
+        accessible-label: side < 0 ? "Önceki durum" : "Sonraki durum";
+        accessible-action-default => { root.go(side); }
+        ChevronIcon { left: side < 0; x: (parent.width - self.width) / 2 + (side < 0 ? -1px : 1px); }
+        nav-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                fs.focus();
+                root.go(side);
             }
         }
     }
