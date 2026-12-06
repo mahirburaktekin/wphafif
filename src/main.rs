@@ -5,6 +5,8 @@ mod account;
 mod ai;
 mod background;
 mod backend;
+#[allow(dead_code)] // wired into calls once the call backend lands
+mod call_video;
 mod db;
 mod demo;
 mod forward;

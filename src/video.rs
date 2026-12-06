@@ -24,7 +24,7 @@ use slint::{ComponentHandle, Image, Rgb8Pixel, SharedPixelBuffer};
 use crate::{AppWindow, VideoState};
 
 /// Longest side of a shown frame, in pixels.
-const MAX_SIDE: usize = 960;
+pub(crate) const MAX_SIDE: usize = 960;
 /// A frame later than this is skipped rather than shown.
 const LATE: f64 = 0.08;
 
@@ -116,10 +116,19 @@ impl VideoTrack {
 
 /// YUV 4:2:0 to RGB, scaled down to `MAX_SIDE` and turned upright.
 fn to_rgb(yuv: &impl openh264::formats::YUVSource, turn: u32) -> SharedPixelBuffer<Rgb8Pixel> {
+    to_rgb_max(yuv, turn, MAX_SIDE)
+}
+
+/// As `to_rgb`, with the longest side at most `max_side`.
+pub(crate) fn to_rgb_max(
+    yuv: &impl openh264::formats::YUVSource,
+    turn: u32,
+    max_side: usize,
+) -> SharedPixelBuffer<Rgb8Pixel> {
     let (w, h) = yuv.dimensions();
     let (sy, su, sv) = yuv.strides();
     let (yp, up, vp) = (yuv.y(), yuv.u(), yuv.v());
-    let scale = (w.max(h) as f64 / MAX_SIDE as f64).max(1.0);
+    let scale = (w.max(h) as f64 / max_side as f64).max(1.0);
     let (sw, sh) = (((w as f64 / scale) as usize).max(1), ((h as f64 / scale) as usize).max(1));
     let (ow, oh) = if turn % 180 == 90 { (sh, sw) } else { (sw, sh) };
     let mut buf = SharedPixelBuffer::<Rgb8Pixel>::new(ow as u32, oh as u32);
