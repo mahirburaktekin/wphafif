@@ -31,6 +31,11 @@ if [[ ! -x $BIN ]]; then
   echo "Hafif bulunamadı: $BIN (önce: cargo build --release)" >&2
   exit 1
 fi
+# A locked screen draws nothing: the numbers would be far too low.
+if ioreg -n Root -d1 -a | grep -A1 CGSSessionScreenIsLocked | grep -q '<true/>'; then
+  echo "Ekran kilitli: pencere çizilmez, ölçüm yanlış çıkar. Kilidi açıp tekrar dene." >&2
+  exit 1
+fi
 PROBE=${TMPDIR:-/tmp}/hafif-procstat
 if [[ ! -x $PROBE || $HERE/procstat.c -nt $PROBE ]]; then
   clang -O2 -o $PROBE $HERE/procstat.c
