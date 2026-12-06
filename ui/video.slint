@@ -1,7 +1,8 @@
 // In-app video player (src/video.rs fills VideoState). One frame image,
-// a play/pause button, a seek bar and the time. Opaque colours, no blur.
+// a play/pause button, a seek bar and the time. Controls float on a small glass bar.
 
 import { Theme } from "theme.slint";
+import { Glass } from "widgets.slint";
 
 export global VideoState {
     in property <bool> active;
@@ -21,52 +22,71 @@ export global VideoState {
 }
 
 export component VideoPane inherits Rectangle {
-    background: #000000;
+    in property <brush> floor: #000000;
+    background: floor;
     property <length> bar-h: 44px;
+    property <bool> seeking: seek-ta.has-hover || seek-ta.pressed;
 
     Image {
         width: parent.width;
-        height: parent.height - root.bar-h;
-        y: 0;
+        height: parent.height;
         source: VideoState.frame;
         image-fit: contain;
         accessible-role: image;
         accessible-label: "Video";
     }
     TouchArea {
-        height: parent.height - root.bar-h;
-        y: 0;
         clicked => { VideoState.toggle(); }
     }
-    if !VideoState.playing: Rectangle {
-        y: (parent.height - root.bar-h - self.height) / 2;
+    if !VideoState.playing: Glass {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
         width: 64px;
         height: 64px;
-        border-radius: 32px;
-        background: #000000a0;
-        Text { text: "▶"; color: white; font-size: 26px; }
+        radius: 32px;
+        lifted: false;
+        Path {
+            width: 22px;
+            height: 22px;
+            x: 23px;
+            viewbox-width: 16;
+            viewbox-height: 16;
+            commands: "M3 1.5 L14 8 L3 14.5 Z";
+            fill: Theme.text;
+        }
     }
 
-    // Controls.
-    Rectangle {
-        y: parent.height - root.bar-h;
+    // Controls: a thin seek line on a glass bar, floating over the video.
+    // As wide as the picture shows, but never too short to aim at.
+    property <length> fit-w: min(root.width, root.height * VideoState.ratio);
+    Glass {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height - 12px;
+        width: max(min(root.width - 24px, 360px), root.fit-w - 24px);
         height: root.bar-h;
-        background: #14161a;
+        radius: root.bar-h / 2;
+        lifted: false;
         HorizontalLayout {
             padding-left: 8px;
-            padding-right: 12px;
-            spacing: 10px;
+            padding-right: 16px;
+            spacing: 12px;
+            padding-top: 7px;
+            padding-bottom: 7px;
             Rectangle {
-                width: 32px;
+                width: 30px;
+                height: 30px;
+                border-radius: 15px;
+                background: pp.has-hover ? Theme.hover : transparent;
                 accessible-role: button;
                 accessible-label: VideoState.playing ? "Duraklat" : "Oynat";
                 accessible-action-default => { VideoState.toggle(); }
-                background: pp.has-hover ? #2c3036 : transparent;
-                border-radius: 6px;
-                Text {
-                    text: VideoState.playing ? "❚❚" : "▶";
-                    color: Theme.text;
-                    font-size: 14px;
+                Path {
+                    width: 14px;
+                    height: 14px;
+                    viewbox-width: 16;
+                    viewbox-height: 16;
+                    commands: VideoState.playing ? "M4 2 L6.5 2 L6.5 14 L4 14 Z M9.5 2 L12 2 L12 14 L9.5 14 Z" : "M4 2 L14 8 L4 14 Z";
+                    fill: pp.has-hover ? Theme.text : Theme.muted;
                 }
                 pp := TouchArea {
                     mouse-cursor: pointer;
@@ -78,24 +98,27 @@ export component VideoPane inherits Rectangle {
                 accessible-role: slider;
                 accessible-label: "Video konumu";
                 accessible-value: round(VideoState.progress * 100) + "%";
+                property <length> line: root.seeking ? 5px : 3px;
                 Rectangle {
-                    height: 4px;
-                    border-radius: 2px;
-                    background: #3a3e45;
+                    height: track.line;
+                    border-radius: self.height / 2;
+                    background: #ffffff2e;
+                    animate height { duration: 120ms; }
                 }
                 Rectangle {
                     x: 0;
-                    height: 4px;
+                    height: track.line;
                     width: parent.width * VideoState.progress;
-                    border-radius: 2px;
-                    background: Theme.accent;
+                    border-radius: self.height / 2;
+                    background: Theme.text;
+                    animate height { duration: 120ms; }
                 }
-                Rectangle {
-                    x: parent.width * VideoState.progress - 6px;
-                    width: 12px;
-                    height: 12px;
-                    border-radius: 6px;
-                    background: seek-ta.has-hover || seek-ta.pressed ? white : #d0d3d8;
+                if root.seeking: Rectangle {
+                    x: parent.width * VideoState.progress - 5px;
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 5px;
+                    background: Theme.text;
                 }
                 seek-ta := TouchArea {
                     mouse-cursor: pointer;
@@ -111,7 +134,7 @@ export component VideoPane inherits Rectangle {
             Text {
                 text: VideoState.time;
                 color: Theme.muted;
-                font-size: 12px;
+                font-size: 11px;
                 vertical-alignment: center;
             }
         }

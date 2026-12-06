@@ -124,6 +124,10 @@ fn main() -> Result<(), slint::PlatformError> {
                     if !chat.is_empty() {
                         ui::open_chat(&app, &s, &chat);
                     }
+                    let viewer = app.global::<ViewerState>();
+                    if viewer.get_open() {
+                        viewer.set_refocus(viewer.get_refocus() + 1);
+                    }
                 }
             }
         });
