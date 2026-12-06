@@ -451,9 +451,9 @@ export component AppWindow inherits Window {
         }
 
         if ViewerState.open: MediaViewer {
-            y: 30px;
+            y: 0;
             width: root.width;
-            height: root.height - 30px;
+            height: root.height;
         }
 
         if StarState.open: StarDialog {
