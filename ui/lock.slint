@@ -1,0 +1,137 @@
+// Local encryption (#40): the screen that asks for the password at start,
+// and the part of the settings that sets or changes it. Rust: src/vault.rs.
+
+import { Theme } from "theme.slint";
+import { Glass, GlassField, PrimaryButton } from "widgets.slint";
+
+export global LockState {
+    // Start screen.
+    in property <bool> busy;
+    in property <string> error;
+    callback unlock(string);
+
+    // Settings.
+    in property <bool> enabled;
+    // Set this session: the data is encrypted at the next start.
+    in property <bool> pending;
+    in property <string> status;
+    callback set-password(string, string);
+    callback change-password(string, string, string);
+    callback restart();
+}
+
+export component LockView inherits Rectangle {
+    HorizontalLayout {
+        alignment: center;
+        VerticalLayout {
+            alignment: center;
+            Glass {
+                width: 380px;
+                height: col.preferred-height + 56px;
+                col := VerticalLayout {
+                    padding: 28px;
+                    spacing: 14px;
+                    HorizontalLayout {
+                        alignment: center;
+                        Image { width: 56px; height: 56px; source: @image-url("assets/logo-mark.svg"); }
+                    }
+                    Text { text: "Hafif kilitli"; font-size: 24px; font-weight: 700; color: Theme.text; horizontal-alignment: center; }
+                    Text {
+                        text: "Mesajların bu bilgisayarda şifreli. Açmak için parolanı gir.";
+                        color: Theme.muted;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                    }
+                    field := GlassField {
+                        placeholder: "Parola";
+                        secret: true;
+                        accepted(t) => { LockState.unlock(t); }
+                        init => { self.focus-text(); }
+                    }
+                    PrimaryButton {
+                        label: LockState.busy ? "Açılıyor…" : "Aç";
+                        enabled: !LockState.busy && field.text != "";
+                        clicked => { LockState.unlock(field.text); }
+                    }
+                    if LockState.error != "": Text {
+                        text: LockState.error;
+                        color: Theme.warn;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: "Parolayı unuttuysan veriler kurtarılamaz.";
+                        color: Theme.faint;
+                        font-size: 11px;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// "Şifreleme" in the settings.
+export component LockSettings inherits VerticalLayout {
+    spacing: 10px;
+    Text { text: "Şifreleme"; color: Theme.text; font-size: 18px; font-weight: 700; }
+    if !LockState.enabled: VerticalLayout {
+        spacing: 8px;
+        Text {
+            text: "Bir parola belirlersen mesaj veritabanı ve WhatsApp oturumu bu bilgisayarda şifrelenir; Hafif her açılışta parolayı sorar. Parolayı unutursan veriler kurtarılamaz.";
+            color: Theme.muted;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        new-pw := GlassField { placeholder: "Yeni parola"; secret: true; }
+        again := GlassField { placeholder: "Yeni parola (tekrar)"; secret: true; }
+        HorizontalLayout {
+            alignment: start;
+            PrimaryButton {
+                width: 200px;
+                label: "Parolayı belirle";
+                enabled: new-pw.text != "";
+                clicked => { LockState.set-password(new-pw.text, again.text); }
+            }
+        }
+    }
+    if LockState.enabled: VerticalLayout {
+        spacing: 8px;
+        Text {
+            text: LockState.pending
+                ? "Parola belirlendi. Veriler Hafif yeniden başlatılınca şifrelenecek."
+                : "Veriler şifreli. Parolayı değiştirmek verileri yeniden şifrelemez, yalnızca anahtarın kilidini değiştirir.";
+            color: Theme.muted;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        if LockState.pending: HorizontalLayout {
+            alignment: start;
+            PrimaryButton {
+                width: 200px;
+                label: "Şimdi yeniden başlat";
+                clicked => { LockState.restart(); }
+            }
+        }
+        old-pw := GlassField { placeholder: "Şu anki parola"; secret: true; }
+        new-pw2 := GlassField { placeholder: "Yeni parola"; secret: true; }
+        again2 := GlassField { placeholder: "Yeni parola (tekrar)"; secret: true; }
+        HorizontalLayout {
+            alignment: start;
+            PrimaryButton {
+                width: 200px;
+                label: "Parolayı değiştir";
+                enabled: old-pw.text != "" && new-pw2.text != "";
+                clicked => { LockState.change-password(old-pw.text, new-pw2.text, again2.text); }
+            }
+        }
+    }
+    if LockState.status != "": Text {
+        text: LockState.status;
+        color: Theme.text;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+}

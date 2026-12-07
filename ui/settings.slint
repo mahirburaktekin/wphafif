@@ -6,6 +6,7 @@ import { Glass, GlassField } from "widgets.slint";
 import { GlassSlider, GlassSwitch, ColorPicker } from "inputs.slint";
 import { AccountSection } from "account.slint";
 import { MaintSection } from "maintenance.slint";
+import { LockSettings } from "lock.slint";
 
 component SliderRow inherits VerticalLayout {
     in property <string> label;
@@ -382,6 +383,8 @@ export component SettingsPage inherits Glass {
                     }
 
                     Rectangle { height: 1px; background: Theme.line; }
+                    LockSettings { }
+
                     Text { text: "Klavye kısayolları"; color: Theme.text; font-size: 18px; font-weight: 700; }
                     VerticalLayout {
                         spacing: 8px;

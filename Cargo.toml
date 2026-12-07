@@ -20,6 +20,14 @@ openh264 = { version = "0.9.10", default-features = false, features = ["source"]
 opus-rs = "0.1.42"
 qrcode = "0.15.0"
 rusqlite = "0.43.0"
+# SQLCipher in place of plain SQLite, for hafif.db and session.db (#40).
+# OpenSSL is built from source: Windows needs Perl (Strawberry Perl).
+libsqlite3-sys = { version = "0.40", features = ["bundled-sqlcipher-vendored-openssl"] }
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+zeroize = "1"
+getrandom = "0.3"
+diesel = { version = "2.4", default-features = false, features = ["sqlite"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11"

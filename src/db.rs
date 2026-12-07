@@ -122,7 +122,10 @@ pub fn open(dir: &Path) -> (Option<Db>, Data) {
 
 impl Db {
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
-        Self::init(Connection::open(path)?)
+        let conn = Connection::open(path)?;
+        // With a password, the key comes before anything reads the file.
+        crate::vault::key_connection(&conn)?;
+        Self::init(conn)
     }
 
     #[cfg(test)]
@@ -598,7 +601,12 @@ impl Db {
         match self.save(&mut data) {
             Ok(()) => {
                 log::info!("moved {n} messages from {} into the database", json_path.display());
-                let _ = std::fs::rename(json_path, json_path.with_extension("json.migrated"));
+                // Encrypted (#40): no plain copy is kept.
+                if crate::vault::key().is_some() {
+                    let _ = std::fs::remove_file(json_path);
+                } else {
+                    let _ = std::fs::rename(json_path, json_path.with_extension("json.migrated"));
+                }
             }
             Err(e) => log::warn!("moving the old cache failed, keeping it: {e}"),
         }

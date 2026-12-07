@@ -31,6 +31,7 @@ mod status;
 mod sticker_anim;
 mod store;
 mod ui;
+mod vault;
 mod voice;
 mod audio_io;
 mod transcribe;
@@ -63,16 +64,47 @@ fn main() -> Result<(), slint::PlatformError> {
     let app = AppWindow::new()?;
     app.set_connection_status("Bağlanıyor…".into());
 
+    let running = std::rc::Rc::new(std::cell::RefCell::new(None));
+    vault::install_ui(&app, &dir);
+    if vault::exists(&dir) && std::env::var("HAFIF_DEMO").is_err() {
+        unlock_then_start(&app, &dir, running.clone());
+    } else {
+        *running.borrow_mut() = Some(start(&app, &dir));
+    }
+
+    app.run()?;
+    let Some(Running { shared, backend }) = running.borrow_mut().take() else { return Ok(()) };
+    ui::flush_draft(&app, &shared);
+
+    // Close the WhatsApp session cleanly so the next start is fast.
+    if let Some((tx, done)) = backend {
+        let _ = tx.send(backend::Cmd::Quit);
+        let _ = done.recv_timeout(Duration::from_secs(5));
+    }
+    drop(shared);
+    vault::restart_if_asked();
+    Ok(())
+}
+
+/// What runs once the data can be opened.
+struct Running {
+    shared: std::sync::Arc<ui::Shared>,
+    backend: Option<(tokio::sync::mpsc::UnboundedSender<backend::Cmd>, std::sync::mpsc::Receiver<()>)>,
+}
+
+/// Opens the data in `dir` and starts everything: the chat list, the
+/// WhatsApp connection, the timers.
+fn start(app: &AppWindow, dir: &std::path::Path) -> Running {
     let shared = ui::Shared::new(app.as_weak(), dir.join("chats.json"));
-    ui::install(&app, &shared);
-    maintenance::install_ui(&app, &shared, &dir, std::env::var("HAFIF_DEMO").is_err());
-    notify::install(&app, &shared);
+    ui::install(app, &shared);
+    maintenance::install_ui(app, &shared, &dir, std::env::var("HAFIF_DEMO").is_err());
+    notify::install(app, &shared);
     {
         // Files dropped on the window are sent to the open chat.
         let s = shared.clone();
         let weak = app.as_weak();
         window::watch(
-            &app,
+            app,
             {
                 let weak = app.as_weak();
                 move |hovering| {
@@ -93,12 +125,12 @@ fn main() -> Result<(), slint::PlatformError> {
             },
         );
     }
-    ui::refresh(&app, &shared);
+    ui::refresh(app, &shared);
     // HAFIF_DEMO=login|main shows the UI with sample data and no network,
     // for working on the design.
     if let Ok(mode) = std::env::var("HAFIF_DEMO") {
-        demo::fill(&app, &shared, &mode);
-        return app.run();
+        demo::fill(app, &shared, &mode);
+        return Running { shared, backend: None };
     }
 
     let (tx, done) = backend::spawn(shared.clone(), dir.join("session.db"));
@@ -137,11 +169,47 @@ fn main() -> Result<(), slint::PlatformError> {
         std::mem::forget(timer);
     }
 
-    app.run()?;
-    ui::flush_draft(&app, &shared);
+    Running { shared, backend: Some((tx, done)) }
+}
 
-    // Close the WhatsApp session cleanly so the next start is fast.
-    let _ = tx.send(backend::Cmd::Quit);
-    let _ = done.recv_timeout(Duration::from_secs(5));
-    Ok(())
+/// With a password set (#40), asks for it before any data is opened, then
+/// encrypts what is still plain and starts.
+fn unlock_then_start(app: &AppWindow, dir: &std::path::Path, running: std::rc::Rc<std::cell::RefCell<Option<Running>>>) {
+    app.set_view("locked".into());
+    let weak = app.as_weak();
+    let dir = dir.to_path_buf();
+    app.global::<LockState>().on_unlock(move |password| {
+        let Some(app) = weak.upgrade() else { return };
+        let lock = app.global::<LockState>();
+        if lock.get_busy() {
+            return;
+        }
+        lock.set_busy(true);
+        lock.set_error("".into());
+        // A frame with "Açılıyor…" first: deriving the key takes a moment.
+        let (weak, dir, running) = (app.as_weak(), dir.clone(), running.clone());
+        slint::Timer::single_shot(Duration::from_millis(30), move || {
+            let Some(app) = weak.upgrade() else { return };
+            let lock = app.global::<LockState>();
+            match vault::unlock(&dir, &password) {
+                Ok(key) => {
+                    let encrypted = vault::encrypt_databases(&dir, &key);
+                    vault::install(key);
+                    if let Err(e) = encrypted {
+                        log::warn!("encrypting the data failed: {e}");
+                        lock.set_busy(false);
+                        lock.set_error(format!("Veriler şifrelenemedi: {e}").into());
+                        return;
+                    }
+                    lock.set_busy(false);
+                    app.set_view("connecting".into());
+                    *running.borrow_mut() = Some(start(&app, &dir));
+                }
+                Err(e) => {
+                    lock.set_busy(false);
+                    lock.set_error(e.to_string().into());
+                }
+            }
+        });
+    });
 }
