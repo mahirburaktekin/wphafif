@@ -2128,3 +2128,28 @@ fn message_text_can_be_selected_with_the_mouse() {
     // not a click on the bubble: no reply, no menu.
     assert_eq!(t.app.get_reply_id(), "");
 }
+
+#[test]
+fn opening_another_chat_while_the_composer_is_open() {
+    use slint::platform::Key;
+    let t = setup("main");
+    let pic = t._dir.join("p.png");
+    image::RgbaImage::from_pixel(40, 30, image::Rgba([200, 10, 10, 255])).save(&pic).unwrap();
+    crate::composer::add(&t.app, DM, vec![(pic, "media".into())]);
+    let g = t.app.global::<crate::ComposerState>();
+    assert!(g.get_open());
+    // A notification click opens another chat under the screen.
+    ui::open_chat(&t.app, &t.s, GROUP);
+    t.refresh();
+    assert_eq!(t.app.get_current_chat_id(), GROUP);
+    // The screen was for the chat left: it closes, as in WhatsApp.
+    assert!(!g.get_open(), "composer still open for the chat left");
+    // Reopening the same chat keeps it.
+    let pic = t._dir.join("q.png");
+    image::RgbaImage::from_pixel(40, 30, image::Rgba([10, 200, 10, 255])).save(&pic).unwrap();
+    crate::composer::add(&t.app, GROUP, vec![(pic, "media".into())]);
+    ui::open_chat(&t.app, &t.s, GROUP);
+    assert!(g.get_open());
+    t.keys(&[], Key::Escape);
+    assert!(!g.get_open(), "Esc closes it");
+}

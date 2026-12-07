@@ -1188,6 +1188,9 @@ pub fn open_chat(app: &AppWindow, s: &Arc<Shared>, id: &str) {
         crate::select::clear(app);
         crate::search::chat_left(app);
     }
+    // Another chat (a notification click): the send screen was for the
+    // one left, so it goes, as in WhatsApp.
+    crate::composer::chat_opened(app, id);
     *s.current.lock().unwrap() = id.to_string();
     crate::notify::seen(id);
     app.set_current_chat_id(id.into());

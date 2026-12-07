@@ -260,14 +260,22 @@ export component MediaComposer inherits Rectangle {
             accessible-label: "Gönderilecek fotoğraf";
         }
         // Pen: the line follows the pointer, Rust paints it in on release.
+        // `fit: fill` maps the 0..1000 box onto the whole picture (the
+        // default keeps it square, which drew off the pointer), and Slint
+        // insets a path by half its stroke: grow it by that much each side
+        // so the line lands under the pointer.
         if ComposerState.tool == "draw": Path {
-            width: parent.width;
-            height: parent.height;
+            property <length> sw: max(2px, min(root.fit-w, root.fit-h) * 0.012);
+            x: -self.sw / 2;
+            y: -self.sw / 2;
+            width: parent.width + self.sw;
+            height: parent.height + self.sw;
             viewbox-width: 1000;
             viewbox-height: 1000;
+            fit: fill;
             commands: ComposerState.live-stroke;
             stroke: ComposerState.color;
-            stroke-width: max(2px, min(root.fit-w, root.fit-h) * 0.012);
+            stroke-width: self.sw;
             stroke-line-cap: round;
             stroke-line-join: round;
             fill: transparent;
