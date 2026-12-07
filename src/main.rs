@@ -16,6 +16,7 @@ mod export;
 mod forward;
 mod maintenance;
 mod memreport;
+mod perf;
 mod media;
 mod mentions;
 mod notify;
