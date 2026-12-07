@@ -2035,3 +2035,35 @@ fn privacy_mode_veils_the_chats_and_is_saved() {
     assert!(t.by_label("Mahremiyet modu açık").is_empty());
     assert!(!crate::settings::get().privacy);
 }
+
+#[test]
+fn clicking_a_quote_goes_to_the_replied_message() {
+    let t = setup("main");
+    ui::msg_action(&t.app, &t.s, "reply", "a1", "");
+    t.input("Mesaj yaz").set_accessible_value("Geliyorum");
+    t.click("Gönder");
+    t.refresh();
+    let last = t.app.get_messages().iter().last().unwrap();
+    assert!(last.has_quote);
+    assert!(!t.by_label("Yanıtlanan mesaja git").is_empty());
+    // Sending dropped the reply bar; let that settle first.
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
+    ui::msg_action(&t.app, &t.s, "goto-quote", &last.id, "");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
+    assert_eq!(t.app.get_picked_id(), "a1");
+    assert_eq!(t.app.get_toast(), "");
+    // Only for a moment.
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(2000));
+    assert_eq!(t.app.get_picked_id(), "");
+
+    // The original is gone: a short note instead.
+    {
+        let mut data = t.s.data.lock().unwrap();
+        let chat = t.app.get_current_chat_id().to_string();
+        let m = data.chats.get_mut(&chat).unwrap().msgs.iter_mut().find(|m| m.id == last.id.as_str()).unwrap();
+        m.quote.as_mut().unwrap().id = "yok".into();
+    }
+    ui::msg_action(&t.app, &t.s, "goto-quote", &last.id, "");
+    assert_eq!(t.app.get_toast(), "Mesaj bulunamadı");
+}
+

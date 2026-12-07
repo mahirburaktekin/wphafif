@@ -1275,6 +1275,28 @@ pub fn show_message(app: &AppWindow, s: &Arc<Shared>, chat: &str, id: &str, ts: 
     true
 }
 
+/// Scrolls to the message that `id` replies to and highlights it for a
+/// moment, loading older messages from disk when needed.
+fn goto_quote(app: &AppWindow, s: &Arc<Shared>, chat: &str, id: &str) {
+    let quoted = {
+        let data = s.data.lock().unwrap();
+        data.chats.get(chat).and_then(|c| c.msgs.iter().find(|m| m.id == id)).and_then(|m| m.quote.as_ref()).map(|q| q.id.clone())
+    };
+    let Some(quoted) = quoted.filter(|q| !q.is_empty()) else { return };
+    if !show_message(app, s, chat, &quoted, 0) {
+        show_toast(app, "Mesaj bulunamadı");
+        return;
+    }
+    let weak = app.as_weak();
+    slint::Timer::single_shot(std::time::Duration::from_millis(1800), move || {
+        if let Some(app) = weak.upgrade() {
+            if app.get_picked_id() == quoted.as_str() {
+                app.set_picked_id("".into());
+            }
+        }
+    });
+}
+
 /// The message `step` places after `id` (-1: the one before), skipping
 /// deleted ones. "" past the newest; going up from "" picks the newest.
 pub fn msg_step(msgs: &ModelRc<MsgItem>, id: &str, step: i32) -> String {
@@ -1351,6 +1373,7 @@ pub fn msg_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str, extr
         "unpin" => s.send(Cmd::PinMsg { chat, id, pin: false }),
         "react" => s.send(Cmd::React { chat, id, emoji: extra.to_string() }),
         "near" => picture_near(&id),
+        "goto-quote" => goto_quote(app, s, &chat, &id),
         "open" if crate::viewer::handles(s, &chat, &id) => crate::viewer::open(app, s, &chat, &id),
         "open" => {
             show_toast(app, "Açılıyor…");
