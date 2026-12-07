@@ -1873,6 +1873,31 @@ fn emoji_picker_types_into_the_box_and_reacts() {
 }
 
 #[test]
+fn password_is_set_and_changed_from_the_settings() {
+    use crate::LockState;
+    let t = setup("main");
+    crate::vault::install_ui(&t.app, &t._dir);
+    let g = t.app.global::<LockState>();
+    assert!(!g.get_enabled());
+    g.invoke_set_password("kısa".into(), "kısa".into());
+    assert_eq!(g.get_status(), "Parola en az 6 karakter olmalı.");
+    g.invoke_set_password("uzun parola".into(), "uzun parolo".into());
+    assert_eq!(g.get_status(), "Parolalar aynı değil.");
+    assert!(!crate::vault::exists(&t._dir));
+    g.invoke_set_password("uzun parola".into(), "uzun parola".into());
+    assert!(g.get_enabled() && g.get_pending());
+    assert!(crate::vault::exists(&t._dir));
+    // Still plain until the next start, which asks for the password.
+    assert!(crate::vault::unlock(&t._dir, "uzun parola").is_ok());
+
+    g.invoke_change_password("yanlış".into(), "yeni parola".into(), "yeni parola".into());
+    assert_eq!(g.get_status(), "Şu anki parola yanlış.");
+    g.invoke_change_password("uzun parola".into(), "yeni parola".into(), "yeni parola".into());
+    assert_eq!(g.get_status(), "Parola değiştirildi.");
+    assert!(crate::vault::unlock(&t._dir, "yeni parola").is_ok());
+}
+
+#[test]
 fn search_box_finds_messages_and_opens_them() {
     use crate::SearchState;
     let t = setup("main");

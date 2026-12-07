@@ -84,6 +84,8 @@ export component GlassField inherits Rectangle {
     in-out property <string> text;
     in property <bool> search-icon;
     in property <bool> bare;
+    // Dots instead of the letters (passwords).
+    in property <bool> secret;
     callback accepted(string);
     callback edited(string);
     out property <bool> has-focus: input.has-focus;
@@ -135,6 +137,7 @@ export component GlassField inherits Rectangle {
                 font-size: 14px;
                 vertical-alignment: center;
                 single-line: true;
+                input-type: root.secret ? InputType.password : InputType.text;
                 selection-background-color: Theme.accent.with-alpha(0.5);
                 selection-foreground-color: white;
                 accessible-role: none;

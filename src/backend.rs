@@ -608,7 +608,19 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
 
 async fn start_bot(shared: &Arc<Shared>, db_path: &Path, phone: Option<String>) -> Option<BotHandle> {
     let db = db_path.to_string_lossy().to_string();
-    let store = match SqliteStore::open(&db).await {
+    // With a password, every connection gets the key first (#40).
+    let mut config = whatsapp_rust::store::SqliteDatabaseConfig::default();
+    if crate::vault::key().is_some() {
+        config = config.with_connection_init(|conn| {
+            use diesel::RunQueryDsl;
+            if let Some(key) = crate::vault::key() {
+                diesel::sql_query(key.pragma().as_str()).execute(conn)?;
+                diesel::sql_query("SELECT count(*) FROM sqlite_master").execute(conn)?;
+            }
+            Ok(())
+        });
+    }
+    let store = match whatsapp_rust::store::SqliteDatabase::open(&db, config).await.map(|d| d.store(1)) {
         Ok(s) => s,
         Err(e) => {
             shared.set_connection_status(&format!("Veritabanı açılamadı: {e}"));

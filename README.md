@@ -37,7 +37,8 @@ Henüz yok: kamera, kişi kartı, etkinlik, aramalar.
 En kolayı: GitHub'da **Actions > Windows build** altındaki son çalışmadan `hafif-windows`
 dosyasını indirip `hafif.exe`'yi aç.
 
-Kendin derlemek istersen [Rust](https://rustup.rs) kur, sonra:
+Kendin derlemek istersen [Rust](https://rustup.rs) ve [Strawberry Perl](https://strawberryperl.com) kur
+(veritabanı şifrelemesi için OpenSSL kaynaktan derleniyor; Perl bunun için gerekli, ilk derleme birkaç dakika uzun sürer), sonra:
 
 ```
 cargo run --release
@@ -45,6 +46,10 @@ cargo run --release
 
 Oturum ve sohbet önbelleği `%LOCALAPPDATA%\Hafif` klasöründe durur. Çıkış yapmak için bu klasörü silip
 telefondan bağlı cihazı kaldırman yeterli.
+
+**Şifreleme:** Ayarlar > Şifreleme'den bir parola belirlersen mesaj veritabanı (`hafif.db`) ve WhatsApp
+oturumu (`session.db`) SQLCipher ile şifrelenir ve Hafif her açılışta parolayı sorar. Parolayı unutursan
+veriler kurtarılamaz; o durumda klasörü silip telefonu yeniden bağlaman gerekir. Medya dosyaları henüz şifrelenmiyor.
 
 ## Geliştirme
 

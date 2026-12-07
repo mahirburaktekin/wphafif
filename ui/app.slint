@@ -37,6 +37,7 @@ import { MaintState, CrashDialog } from "maintenance.slint";
 import { StatusState, StatusPerson, StoryItem, StatusPage, StatusViewer } from "status.slint";
 import { ViewerState, ViewerThumb, MediaViewer } from "viewer.slint";
 import { SelectState } from "select.slint";
+import { LockState, LockView } from "lock.slint";
 import { ExportState, ExportDialog } from "export.slint";
 import { StarState, StarItem, StarDialog } from "starred.slint";
 import { SearchState, FoundItem } from "search.slint";
@@ -59,6 +60,7 @@ export { MaintState }
 export { StatusState, StatusPerson, StoryItem }
 export { ViewerState, ViewerThumb }
 export { SelectState }
+export { LockState }
 export { ExportState }
 export { StarState, StarItem }
 export { SearchState, FoundItem }
@@ -324,6 +326,8 @@ export component AppWindow inherits Window {
             title: "Hafif";
             subtitle: root.connection-status;
         }
+
+        if root.view == "locked": LockView { }
 
         if root.view == "login": LoginView {
             qr: root.qr;
