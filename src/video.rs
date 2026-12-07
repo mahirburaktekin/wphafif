@@ -229,6 +229,8 @@ struct Out {
     ready: AtomicBool,
     error: Mutex<Option<String>>,
     stop: AtomicBool,
+    /// A first frame reached the screen (for the log).
+    shown: AtomicBool,
 }
 
 pub struct Player {
@@ -307,10 +309,17 @@ fn run(path: &Path, want_sound: bool, out: &Out, rx: mpsc::Receiver<Ctl>) -> Res
     let mut v = open_video(path)?;
     let mut dec = new_decoder()?;
     let duration = v.duration;
+    log::warn!(
+        "video: {} kare, {:.1} sn, döndürme {}° ({})",
+        v.count,
+        duration,
+        v.turn,
+        path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()
+    );
     out.duration.store((duration * 1000.0) as u64, Ordering::Relaxed);
     let sound = if want_sound {
         decode_audio(path).and_then(|pcm| {
-            crate::audio_io::play(&pcm, 0.0).map_err(|e| log::info!("video sesi yok: {e}")).ok()
+            crate::audio_io::play(&pcm, 0.0).map_err(|e| log::warn!("video sesi yok: {e}")).ok()
         })
     } else {
         None
@@ -434,6 +443,9 @@ fn run(path: &Path, want_sound: bool, out: &Out, rx: mpsc::Receiver<Ctl>) -> Res
                 continue;
             }
         }
+        if first && !out.shown.swap(true, Ordering::Relaxed) {
+            log::warn!("video: ilk kare gösterildi ({}x{})", rgb.width(), rgb.height());
+        }
         first = false;
         *out.frame.lock().unwrap() = Some(rgb);
     }
@@ -461,6 +473,7 @@ fn fmt_time(ms: u64) -> String {
 pub fn play(app: &AppWindow, path: &Path) {
     stop(app);
     let sound = std::env::var_os("HAFIF_VIDEO_MUTE").is_none();
+    log::warn!("video: oynatılıyor {}", path.display());
     let player = Player::start(path.to_path_buf(), sound);
     let g = app.global::<VideoState>();
     g.set_active(true);
@@ -509,7 +522,7 @@ fn tick(app: &AppWindow) {
         None
     });
     if let Some((e, path)) = failed {
-        log::info!("video oynatılamadı, sistem oynatıcısı açılıyor: {e}");
+        log::warn!("video oynatılamadı, sistem oynatıcısı açılıyor: {e}");
         stop(app);
         crate::ui::show_toast(app, "Bu video burada oynatılamadı, oynatıcıda açılıyor");
         let _ = opener::open(&path);
@@ -519,6 +532,15 @@ fn tick(app: &AppWindow) {
 /// Stops playback and frees the decoder, sound and last frame.
 pub fn stop(app: &AppWindow) {
     let old = ACTIVE.with_borrow_mut(|a| a.take());
+    if let Some(a) = &old {
+        let o = &a.player.out;
+        log::warn!(
+            "video: kapatıldı, {} / {}{}",
+            fmt_time(o.pos.load(Ordering::Relaxed)),
+            fmt_time(o.duration.load(Ordering::Relaxed)),
+            if o.shown.load(Ordering::Relaxed) { "" } else { " (hiç kare gösterilmedi)" }
+        );
+    }
     drop(old);
     let g = app.global::<VideoState>();
     g.set_active(false);

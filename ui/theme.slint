@@ -41,6 +41,10 @@ export global Settings {
     in-out property <bool> stealth-read;
     in-out property <bool> stealth-typing;
     in-out property <bool> stealth-online;
+    // Privacy mode: a frosted veil hides the chats (not stealth mode).
+    in-out property <bool> privacy;
+    // Privacy mode turns on when the window loses the focus.
+    in-out property <bool> privacy-auto;
     // The shortcut modifier as shown to the user: "⌘" on macOS, "Ctrl" elsewhere.
     in-out property <string> mod-key: "Ctrl";
     callback changed();

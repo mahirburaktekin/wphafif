@@ -944,6 +944,8 @@ fn ai_groups_only_get_suggestions() {
 #[test]
 fn ai_settings_save_key_and_build_persona() {
     let t = setup("main");
+    // Tall enough that the settings page needs no scrolling.
+    t.app.window().set_size(slint::LogicalSize::new(1200., 1300.));
     t.click("Asistan ayarları aç");
     t.refresh();
     assert!(!t.by_label("Asistan ayarları").is_empty());
@@ -967,6 +969,31 @@ fn ai_settings_save_key_and_build_persona() {
     assert_eq!(cfg.persona, "Genel ton: samimi");
     assert_eq!(cfg.daily_cap, 10);
     assert_eq!(cfg.min_gap_secs, 120);
+}
+
+#[test]
+fn ai_context_counts_are_chosen_clamped_and_saved() {
+    let t = setup("main");
+    t.app.window().set_size(slint::LogicalSize::new(1200., 1300.));
+    t.click("Asistan ayarları aç");
+    t.refresh();
+    assert_eq!(t.ai().get_reply_context(), "30");
+    assert_eq!(t.ai().get_assistant_context(), "80");
+    assert!(!t.by_label("Öneri / oto-yanıt").is_empty());
+    t.click("Tam metin");
+    t.ai().set_reply_context("1000".into());
+    t.ai().set_assistant_context("abc".into());
+    t.ai().set_persona_msgs("500".into());
+    t.click("Kaydet");
+    let cfg = t.s.ai.cfg.lock().unwrap().clone();
+    assert_eq!(cfg.reply_context, 500);
+    assert_eq!(cfg.assistant_context, 80);
+    assert_eq!(cfg.persona_msgs, 500);
+    assert!(cfg.full_text);
+    // The field shows the value that was kept.
+    assert_eq!(t.ai().get_reply_context(), "500");
+    let saved = crate::ai::Config::load(&t._dir.join("ai.json"));
+    assert_eq!((saved.reply_context, saved.full_text), (500, true));
 }
 
 #[test]
@@ -1958,3 +1985,85 @@ fn search_in_the_open_chat_steps_through_hits() {
     ui::open_chat(&t.app, &t.s, GROUP);
     assert!(!g.get_chat_open());
 }
+
+/// A status video kept stopping as soon as it started: its row is rewritten
+/// when the download finishes, and the viewer closed the video on any change
+/// of the shown status. Now only moving to another status closes it.
+#[test]
+fn status_video_keeps_playing_when_its_row_is_rewritten() {
+    let t = setup("status");
+    let g = t.app.global::<crate::StatusState>();
+    let v = t.app.global::<crate::VideoState>();
+    // Mert was seen already: the status book is shared between tests, and
+    // opening an unseen one would change the counts another test checks.
+    let seen = g.get_people().iter().find(|p| p.unseen == 0).unwrap();
+    g.invoke_open_person(seen.key);
+    assert!(g.get_viewing());
+    let stories = g.get_stories();
+    let mut row = stories.row_data(0).unwrap();
+    row.kind = "video".into();
+    stories.set_row_data(0, row.clone());
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+
+    v.set_active(true);
+    // Same status, new row (as after its download).
+    row.has_image = !row.has_image;
+    stories.set_row_data(0, row.clone());
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+    assert!(t.by_label("Videoyu oynat").is_empty(), "play button back: video was closed");
+    assert!(v.get_active(), "video closed by a rewrite of the same status");
+
+    // Another status on screen still closes it.
+    row.id = "başka".into();
+    stories.set_row_data(0, row);
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+    assert!(!v.get_active(), "video kept playing on another status");
+}
+
+#[test]
+fn privacy_mode_veils_the_chats_and_is_saved() {
+    use slint::platform::Key;
+    let t = setup("main");
+    assert!(t.by_label("Mahremiyet modu açık").is_empty());
+    t.click("Mahremiyet modunu aç");
+    assert!(t.app.global::<crate::Settings>().get_privacy());
+    assert!(!t.by_label("Mahremiyet modu açık").is_empty());
+    assert!(crate::settings::get().privacy);
+    // Ctrl+Shift+P toggles it too.
+    t.keys(&[Key::Control, Key::Shift], "P");
+    assert!(!t.app.global::<crate::Settings>().get_privacy());
+    assert!(t.by_label("Mahremiyet modu açık").is_empty());
+    assert!(!crate::settings::get().privacy);
+}
+
+#[test]
+fn clicking_a_quote_goes_to_the_replied_message() {
+    let t = setup("main");
+    ui::msg_action(&t.app, &t.s, "reply", "a1", "");
+    t.input("Mesaj yaz").set_accessible_value("Geliyorum");
+    t.click("Gönder");
+    t.refresh();
+    let last = t.app.get_messages().iter().last().unwrap();
+    assert!(last.has_quote);
+    assert!(!t.by_label("Yanıtlanan mesaja git").is_empty());
+    // Sending dropped the reply bar; let that settle first.
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
+    ui::msg_action(&t.app, &t.s, "goto-quote", &last.id, "");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
+    assert_eq!(t.app.get_picked_id(), "a1");
+    assert_eq!(t.app.get_toast(), "");
+    // Only for a moment.
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(2000));
+    assert_eq!(t.app.get_picked_id(), "");
+
+    // The original is gone: a short note instead.
+    {
+        let mut data = t.s.data.lock().unwrap();
+        let chat = t.app.get_current_chat_id().to_string();
+        let m = data.chats.get_mut(&chat).unwrap().msgs.iter_mut().find(|m| m.id == last.id.as_str()).unwrap();
+        m.quote.as_mut().unwrap().id = "yok".into();
+    }
+    ui::msg_action(&t.app, &t.s, "goto-quote", &last.id, "");
+    assert_eq!(t.app.get_toast(), "Mesaj bulunamadı");
+}
+

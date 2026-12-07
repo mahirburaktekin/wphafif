@@ -16,9 +16,12 @@ mod export;
 mod forward;
 mod maintenance;
 mod memreport;
+mod perf;
 mod media;
 mod mentions;
 mod notify;
+#[cfg(windows)]
+mod toast;
 mod platform;
 mod providers;
 mod receipts;
@@ -141,16 +144,25 @@ fn start(app: &AppWindow, dir: &std::path::Path) -> Running {
         app.on_request_pair_code(move |phone| s.send(backend::Cmd::PairPhone(phone.to_string())));
     }
     {
-        // Read receipts only go out, and notifications for the open chat stay
+        // Read receipts only go out (not under the privacy veil), and notifications for the open chat stay
         // quiet, while the window is in front with the keyboard focus.
         let s = shared.clone();
         let weak = app.as_weak();
         let timer = slint::Timer::default();
+        let mut focus_was = true;
         timer.start(slint::TimerMode::Repeated, Duration::from_millis(700), move || {
             if let Some(app) = weak.upgrade() {
                 let shown = app.window().is_visible() && !app.window().is_minimized();
                 // Behind another app the window is shown but nobody reads it.
-                let active = shown && window::is_focused();
+                let focused = window::is_focused();
+                let privacy = app.global::<Settings>();
+                // Privacy mode may turn itself on as the window loses the focus.
+                if !focused && focus_was && privacy.get_privacy_auto() {
+                    app.invoke_set_privacy(true);
+                }
+                focus_was = focused;
+                // Under the privacy veil nothing is read either.
+                let active = shown && focused && !privacy.get_privacy();
                 // Snap and Win+Up change this without our buttons.
                 app.set_is_maximized(app.window().is_maximized());
                 app.global::<StickerAnim>().set_playing(shown);

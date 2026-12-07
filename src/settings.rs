@@ -28,6 +28,12 @@ pub struct Settings {
     pub stealth_read: bool,
     pub stealth_typing: bool,
     pub stealth_online: bool,
+    /// Privacy mode: a frosted veil over the chats so nobody looking at the
+    /// screen can read them. Not the same as stealth mode, which hides
+    /// what others see of us.
+    pub privacy: bool,
+    /// Turn privacy mode on by itself when the window loses the focus.
+    pub privacy_auto: bool,
     /// Play moving stickers (off saves a little CPU).
     pub animate_stickers: bool,
     /// Emoji picked last in the emoji picker, newest first.
@@ -48,6 +54,8 @@ impl Default for Settings {
             stealth_read: false,
             stealth_typing: false,
             stealth_online: false,
+            privacy: false,
+            privacy_auto: false,
             animate_stickers: true,
             recent_emoji: Vec::new(),
         }
@@ -86,7 +94,8 @@ impl Settings {
 
     /// Makes the notification settings visible to the WhatsApp thread.
     fn share(&self) {
-        crate::notify::configure(self.notifications, self.notify_preview);
+        // Under the privacy veil notifications name only the sender.
+        crate::notify::configure(self.notifications, self.notify_preview && !self.privacy);
     }
 }
 
