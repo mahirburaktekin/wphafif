@@ -904,6 +904,7 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     crate::select::install(app, shared);
     crate::export::install(app, shared);
     crate::star::install(app, shared);
+    crate::search::install(app, shared);
     crate::emoji::install(app, shared);
     crate::video::install(app);
     crate::call::install(app, shared);
@@ -1134,6 +1135,7 @@ fn for_each_refresh_trigger(app: &AppWindow, shared: &Arc<Shared>) {
     app.on_search_changed(move |_| {
         if let Some(app) = weak.upgrade() {
             refresh(&app, &s);
+            crate::search::query_changed(&app, &s);
         }
     });
     let s = shared.clone();
@@ -1148,6 +1150,7 @@ fn for_each_refresh_trigger(app: &AppWindow, shared: &Arc<Shared>) {
 pub fn open_chat(app: &AppWindow, s: &Arc<Shared>, id: &str) {
     if MODELS.with_borrow(|m| m.shown.0 != id) {
         crate::select::clear(app);
+        crate::search::chat_left(app);
     }
     *s.current.lock().unwrap() = id.to_string();
     app.set_current_chat_id(id.into());

@@ -12,6 +12,7 @@ import { CallState, CallIcons } from "call.slint";
 import { ScheduleState, ScheduledBubble, ClockIcon } from "schedule.slint";
 import { MentionState, MentionRow } from "mentions.slint";
 import { SelectState, SelectBox, SelectBar } from "select.slint";
+import { SearchState, ChatSearchBar } from "search.slint";
 import { StarIcon } from "starred.slint";
 import { EmojiState, EmojiPanel } from "emoji.slint";
 
@@ -1233,6 +1234,14 @@ export component ChatView inherits VerticalLayout {
             VerticalLayout {
                 alignment: center;
                 ToolButton {
+                    icon: "M 7 2.5 A 4.5 4.5 0 1 0 7 11.5 A 4.5 4.5 0 1 0 7 2.5 Z M 10.3 10.3 L 13.5 13.5";
+                    label: "Sohbette ara";
+                    clicked => { SearchState.chat-open = true; }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                ToolButton {
                     icon: Icons.globe;
                     active: chat.auto-translate;
                     label: chat.auto-translate ? "Otomatik çeviriyi kapat" : "Otomatik çeviriyi aç";
@@ -1248,6 +1257,12 @@ export component ChatView inherits VerticalLayout {
                     clicked => { chat-menu.show(); }
                 }
             }
+        }
+        if SearchState.chat-open && !SelectState.active: ChatSearchBar {
+            width: parent.width;
+            height: parent.height;
+            border-radius: parent.radius;
+            background: #0b1433;
         }
         if SelectState.active: SelectBar {
             width: parent.width;

@@ -1,0 +1,171 @@
+// Searching messages (#16). Rust (src/search.rs) fills SearchState from the
+// FTS5 index: a page of hits for the search box of the chat list, and the
+// hits of the open chat for the bar over the chat's header.
+
+import { Theme } from "theme.slint";
+import { GlassField } from "widgets.slint";
+import { ToolButton } from "controls.slint";
+
+export struct FoundItem {
+    chat: string,
+    id: string,
+    // "Ayşe" or "Can · Aile grubu"
+    title: string,
+    // The text around the first word found: before it, the word, after it.
+    pre: string,
+    hit: string,
+    post: string,
+    time: string,
+}
+
+export global SearchState {
+    // Search box of the chat list: messages found in every chat.
+    in property <[FoundItem]> found;
+    in property <bool> more;
+    // "", "image", "video", "document", "audio" or "link".
+    in-out property <string> kind;
+    callback set-kind(string);
+    callback go(string, string);
+    callback load-more();
+
+    // Search in the open chat.
+    in-out property <bool> chat-open;
+    in property <int> chat-count;
+    // 1 for the newest hit; 0 for none.
+    in property <int> chat-index;
+    callback chat-edited(string);
+    // +1: an older hit, -1: a newer one.
+    callback chat-step(int);
+    callback chat-close();
+    // Bumped to give the search field the keyboard back after a jump.
+    in-out property <int> refocus;
+}
+
+component Chip inherits Rectangle {
+    in property <string> label;
+    in property <bool> on;
+    callback clicked;
+    height: 28px;
+    width: t.preferred-width + 22px;
+    border-radius: 14px;
+    background: on ? Theme.accent : ta.has-hover ? #ffffff24 : #ffffff14;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-checked: on;
+    accessible-action-default => { root.clicked(); }
+    t := Text {
+        text: root.label;
+        color: root.on ? Theme.on-accent : Theme.text;
+        font-size: 12px;
+        font-weight: root.on ? 600 : 400;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Kinds of media to narrow the found messages to.
+export component KindChips inherits HorizontalLayout {
+    spacing: 6px;
+    alignment: start;
+    for k in [
+        { id: "image", label: "Fotoğraf" },
+        { id: "video", label: "Video" },
+        { id: "document", label: "Belge" },
+        { id: "link", label: "Bağlantı" },
+        { id: "audio", label: "Ses" },
+    ]: Chip {
+        label: k.label;
+        on: SearchState.kind == k.id;
+        clicked => { SearchState.set-kind(SearchState.kind == k.id ? "" : k.id); }
+    }
+}
+
+export component FoundRow inherits Rectangle {
+    in property <FoundItem> item;
+    callback clicked;
+    height: col.preferred-height + 16px;
+    border-radius: 14px;
+    background: ta.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: item.title + ": " + item.pre + item.hit + item.post;
+    accessible-action-default => { root.clicked(); }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    col := VerticalLayout {
+        padding: 8px;
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 2px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: item.title; color: Theme.text; font-size: 13px; font-weight: 600; overflow: elide; horizontal-stretch: 1; }
+            Text { text: item.time; color: Theme.faint; font-size: 11px; }
+        }
+        HorizontalLayout {
+            Text { text: item.pre; color: Theme.muted; font-size: 13px; }
+            Text { text: item.hit; color: Theme.accent; font-size: 13px; font-weight: 700; }
+            Text { text: item.post; color: Theme.muted; font-size: 13px; overflow: elide; horizontal-stretch: 1; }
+        }
+    }
+}
+
+// The bar over the chat's header while searching in the chat.
+export component ChatSearchBar inherits Rectangle {
+    // Nothing under the bar reacts.
+    TouchArea { }
+    init => { field.focus-text(); }
+    property <int> refocus-tick: SearchState.refocus;
+    changed refocus-tick => { field.focus-text(); }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 12px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            ToolButton {
+                label: "Aramayı kapat";
+                icon: "M 4 4 L 12 12 M 12 4 L 4 12";
+                clicked => { SearchState.chat-close(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            field := GlassField {
+                placeholder: "Sohbette ara";
+                search-icon: true;
+                edited(t) => { SearchState.chat-edited(t); }
+                accepted => { SearchState.chat-step(1); }
+            }
+        }
+        Text {
+            text: SearchState.chat-count == 0 ? (field.text == "" ? "" : "Sonuç yok")
+                : SearchState.chat-index + " / " + SearchState.chat-count;
+            color: Theme.muted;
+            font-size: 12px;
+            vertical-alignment: center;
+            min-width: 54px;
+            horizontal-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+            ToolButton {
+                label: "Daha eski";
+                icon: "M 4 10 L 8 6 L 12 10";
+                clicked => { SearchState.chat-step(1); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            ToolButton {
+                label: "Daha yeni";
+                icon: "M 4 6 L 8 10 L 12 6";
+                clicked => { SearchState.chat-step(-1); }
+            }
+        }
+    }
+}
