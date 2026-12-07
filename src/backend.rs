@@ -125,6 +125,13 @@ async fn run(shared: Arc<Shared>, db_path: PathBuf, mut rx: UnboundedReceiver<Cm
                     s.changed();
                 }
                 s.save_if_dirty();
+                // Chats left behind give their older messages back.
+                if ticks % 10 == 5 {
+                    let trimmed = s.trim_memory();
+                    if !trimmed.is_empty() {
+                        s.ui_do(move |_| crate::ui::forget_filled(&trimmed));
+                    }
+                }
             }
         })
     };

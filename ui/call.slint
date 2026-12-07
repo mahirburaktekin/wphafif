@@ -316,6 +316,10 @@ export component CallScreen inherits Rectangle {
                     color: Theme.warn;
                     font-size: 12px;
                     horizontal-alignment: center;
+                    // Long relay errors wrap instead of being cut off.
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: "Arama notu";
                 }
             }
             if root.show-video: VerticalLayout {

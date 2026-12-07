@@ -1187,6 +1187,16 @@ pub fn open_chat(app: &AppWindow, s: &Arc<Shared>, id: &str) {
     app.invoke_focus_input();
 }
 
+/// Chats whose older messages left memory (see `Shared::trim_memory`) get
+/// their page from disk again when opened.
+pub fn forget_filled(chats: &[String]) {
+    MODELS.with_borrow_mut(|m| {
+        for c in chats {
+            m.filled.remove(c);
+        }
+    });
+}
+
 /// Opens `chat` at message `id` (e.g. from the starred list), reading older
 /// messages from disk until it is in memory, and highlights it. False when
 /// the message is not kept on this computer.
@@ -1449,28 +1459,49 @@ pub fn shortcut(app: &AppWindow, s: &Arc<Shared>, what: &str) {
     }
 }
 
-/// A row of the list in the communities view.
+/// A row of the chat list when communities are grouped.
 pub enum CommunityRow<'a> {
+    /// A chat outside any community (or pinned), as usual.
+    Plain(&'a Chat),
+    /// A community: its name, how many groups, their unread count.
     Header(ChatItem),
+    /// One of its groups, shown under the header while it is open.
     Group(&'a Chat),
 }
 
-/// The communities view: each community as a header (newest activity
-/// first), followed by its groups unless folded, announcements first.
+/// Groups the chats of each community under one header, placed where its
+/// most recent group would be (`chats` is newest first). A header starts
+/// closed; a click opens its groups below it (`open_communities`).
+/// Pinned groups stay where pinning put them.
 pub fn community_rows<'a>(data: &Data, chats: &[&'a Chat], now: i64) -> Vec<CommunityRow<'a>> {
-    let mut order: Vec<&str> = Vec::new();
-    let mut groups: HashMap<&str, Vec<&'a Chat>> = HashMap::new();
+    enum Slot<'a> {
+        Plain(&'a Chat),
+        Community(&'a str),
+    }
+    let mut slots: Vec<Slot<'a>> = Vec::new();
+    let mut groups: HashMap<&'a str, Vec<&'a Chat>> = HashMap::new();
     for c in chats {
-        let Some(k) = c.community.as_deref() else { continue };
-        if !groups.contains_key(k) {
-            order.push(k);
+        match c.community.as_deref().filter(|_| !c.pinned) {
+            Some(k) => {
+                if !groups.contains_key(k) {
+                    slots.push(Slot::Community(k));
+                }
+                groups.entry(k).or_default().push(c);
+            }
+            None => slots.push(Slot::Plain(c)),
         }
-        groups.entry(k).or_default().push(c);
     }
     let mut out = Vec::new();
-    for k in order {
+    for slot in slots {
+        let k = match slot {
+            Slot::Plain(c) => {
+                out.push(CommunityRow::Plain(c));
+                continue;
+            }
+            Slot::Community(k) => k,
+        };
         let mut list = groups.remove(k).unwrap_or_default();
-        let folded = data.folded_communities.iter().any(|f| f == k);
+        let open = data.open_communities.iter().any(|f| f == k);
         let name = data.communities.get(k).cloned().unwrap_or_else(|| "Topluluk".into());
         let newest = list.iter().map(|c| c.last_ts).max().unwrap_or(0);
         let unread: u32 = list.iter().filter(|c| !c.is_muted(now)).map(|c| c.unread).sum();
@@ -1484,10 +1515,11 @@ pub fn community_rows<'a>(data: &Data, chats: &[&'a Chat], now: i64) -> Vec<Comm
             tint: tint(k),
             group: true,
             header: true,
-            folded,
+            folded: !open,
+            mention: list.iter().any(|c| c.mentioned),
             ..Default::default()
         }));
-        if !folded {
+        if open {
             list.sort_by(|a, b| b.announcement.cmp(&a.announcement).then(b.last_ts.cmp(&a.last_ts)).then(a.id.cmp(&b.id)));
             out.extend(list.into_iter().map(CommunityRow::Group));
         }
@@ -1518,11 +1550,11 @@ pub fn chat_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str) {
         "toggle-community" => {
             let Some(k) = chat.strip_prefix("community:") else { return };
             let mut data = s.data.lock().unwrap();
-            match data.folded_communities.iter().position(|f| f == k) {
+            match data.open_communities.iter().position(|f| f == k) {
                 Some(i) => {
-                    data.folded_communities.remove(i);
+                    data.open_communities.remove(i);
                 }
-                None => data.folded_communities.push(k.to_string()),
+                None => data.open_communities.push(k.to_string()),
             }
             drop(data);
             s.dirty.store(true, Ordering::Relaxed);
@@ -1625,7 +1657,11 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
     if app.get_chat_lists().iter().ne(list_items.iter().cloned()) {
         app.set_chat_lists(std::rc::Rc::new(slint::VecModel::from(list_items)).into());
     }
-    let items: Vec<ChatItem> = if filter == store::Filter::Communities {
+    // Communities are grouped in the full list and their own view; a
+    // search, another filter or a chat list shows every group by itself.
+    let grouped = matches!(filter, store::Filter::Communities)
+        || (filter == store::Filter::All && list.is_none() && app.get_search().trim().is_empty());
+    let items: Vec<ChatItem> = if grouped {
         community_rows(&data, &visible, now)
             .into_iter()
             .take(600)
@@ -1638,6 +1674,7 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
                     item.id = id;
                     item
                 }
+                CommunityRow::Plain(c) => row(c),
                 CommunityRow::Group(c) => {
                     let mut item = row(c);
                     item.nested = true;

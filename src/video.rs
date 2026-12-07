@@ -567,7 +567,9 @@ mod tests {
     fn sample() -> Option<PathBuf> {
         let dir = std::env::temp_dir().join(format!("hafif-video-{}", std::process::id()));
         std::fs::create_dir_all(&dir).ok()?;
-        let out = dir.join("clip.mp4");
+        // One file per call: tests run in parallel and would overwrite it.
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let out = dir.join(format!("clip-{}.mp4", N.fetch_add(1, Ordering::Relaxed)));
         let ok = std::process::Command::new("ffmpeg")
             .args([
                 "-y",
