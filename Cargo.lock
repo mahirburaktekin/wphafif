@@ -1235,15 +1235,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cmake"
-version = "0.1.58"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
-dependencies = [
- "cc",
-]
-
-[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2785,6 +2776,7 @@ dependencies = [
  "opener",
  "openh264",
  "opus-rs",
+ "opusic-sys",
  "qrcode",
  "rfd",
  "rusqlite",
@@ -5098,11 +5090,8 @@ checksum = "bafbcaf2ed381cdf68ced4ed8d16517de90ffd7424e36f0b9e45d67fbe30b1f9"
 [[package]]
 name = "opusic-sys"
 version = "0.7.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c7b752cb64088a92cecccb3de3a6f23db8c237faa3ed2191f3ba4479af91532"
 dependencies = [
- "cmake",
- "pkg-config",
+ "cc",
 ]
 
 [[package]]
