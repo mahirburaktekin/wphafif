@@ -27,8 +27,8 @@ symphonia = { version = "0.5.5", default-features = false, features = ["aac", "i
 slint = { version = "1.19.1", features = ["unstable-winit-030", "image-default-formats"] }
 ureq = "3.5.2"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "sync", "time"] }
-# "voip": calls (#19). libopus is built from source; on Windows that needs
-# CMake next to MSVC.
+# "voip": calls (#19). libopus is built from source with `cc` (see
+# [patch.crates-io] below), so only MSVC is needed on Windows, no CMake.
 whatsapp-rust = { version = "0.8.0", features = ["voip"] }
 # Hands encoded call video to the voip engine (same crate the engine uses).
 async-channel = "2.5.0"
@@ -68,6 +68,8 @@ slint = { version = "1.19.1", features = ["renderer-skia"] }
 
 [dev-dependencies]
 i-slint-backend-testing = "=1.19.1"
+# Round-trip test for the cc-built libopus (tests/opus_cc.rs).
+opusic-sys = "0.7"
 
 # Faster debug builds: no debug info for dependencies (half the target size,
 # faster clean build). Release builds are unchanged.
@@ -76,3 +78,8 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# libopus for calls, built with `cc` instead of CMake (no CMake install needed
+# on Windows). See vendor/opusic-sys/build.rs.
+[patch.crates-io]
+opusic-sys = { path = "vendor/opusic-sys" }

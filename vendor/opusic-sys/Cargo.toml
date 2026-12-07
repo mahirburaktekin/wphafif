@@ -1,0 +1,32 @@
+# Hafif: opusic-sys 0.7.9 with libopus built by `cc` instead of CMake, so a
+# Windows build needs only MSVC (no CMake install). Used through
+# [patch.crates-io] in the root Cargo.toml. Upstream: DoumanAsh/opusic-sys
+# (BSD-3-Clause); libopus sources unchanged, demos/tests/dnn/SIMD dirs removed.
+[package]
+edition = "2021"
+name = "opusic-sys"
+version = "0.7.9"
+build = "build.rs"
+description = "Bindings to libopus (built with cc, no CMake)"
+license = "BSD-3-Clause"
+publish = false
+
+[lib]
+name = "opusic_sys"
+path = "src/lib.rs"
+
+[features]
+default = ["bundled"]
+bundled = []
+build-bindgen = []
+dred = []
+fixed-point = []
+no-fortify-source = []
+no-hardening = []
+no-runtime-feature-detection = []
+no-simd = []
+no-stack-protector = []
+osce = []
+
+[build-dependencies]
+cc = "1"
