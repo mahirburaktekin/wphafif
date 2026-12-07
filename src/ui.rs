@@ -1187,6 +1187,16 @@ pub fn open_chat(app: &AppWindow, s: &Arc<Shared>, id: &str) {
     app.invoke_focus_input();
 }
 
+/// Chats whose older messages left memory (see `Shared::trim_memory`) get
+/// their page from disk again when opened.
+pub fn forget_filled(chats: &[String]) {
+    MODELS.with_borrow_mut(|m| {
+        for c in chats {
+            m.filled.remove(c);
+        }
+    });
+}
+
 /// Opens `chat` at message `id` (e.g. from the starred list), reading older
 /// messages from disk until it is in memory, and highlights it. False when
 /// the message is not kept on this computer.
