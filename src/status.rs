@@ -470,18 +470,33 @@ pub async fn fetch(s: Arc<Shared>, client: Arc<Client>, id: String, open: bool) 
     let Some(story) = book(&s).stories.iter().find(|x| x.id == id).cloned() else { return };
     let path = file_path(&dir, &id, &story.kind);
     if !path.exists() {
-        let Ok(raw) = std::fs::read(pb_path(&dir, &id)) else { return };
-        let Ok(msg) = wa::Message::decode(&mut raw.as_slice()) else { return };
+        let fail = |why: &str| {
+            log::warn!("status {id} ({}): {why}", story.kind);
+            if open {
+                s.toast("Durum açılamadı");
+            }
+        };
+        let Ok(raw) = std::fs::read(pb_path(&dir, &id)) else { return fail("no saved message (.pb)") };
+        let Ok(msg) = wa::Message::decode(&mut raw.as_slice()) else { return fail("saved message unreadable") };
+        if story.kind == "video" {
+            log::warn!("status {id}: downloading video");
+        }
         let bytes = if let Some(i) = msg.image_message.as_option() {
             client.download(i, Default::default()).await
         } else if let Some(v) = msg.video_message.as_option() {
             client.download(v, Default::default()).await
         } else {
-            return;
+            return fail("no photo or video in message");
         };
         match bytes {
             Ok(b) => {
-                let _ = std::fs::write(&path, b);
+                if story.kind == "video" {
+                    log::warn!("status {id}: downloaded video, {} KB", b.len() / 1024);
+                }
+                if let Err(e) = std::fs::write(&path, b) {
+                    let _ = std::fs::remove_file(&path);
+                    return fail(&format!("could not save: {e}"));
+                }
             }
             Err(e) => {
                 log::warn!("status download failed: {e}");
@@ -502,8 +517,12 @@ pub async fn fetch(s: Arc<Shared>, client: Arc<Client>, id: String, open: bool) 
         let i = g.get_index().max(0) as usize;
         let on_screen = g.get_viewing()
             && VIEW.with_borrow(|v| v.stories.get(i).is_some_and(|x| x.id == story.id));
-        if open && story.kind == "video" && on_screen {
-            crate::video::play(&app, &path);
+        if open && story.kind == "video" {
+            if on_screen {
+                crate::video::play(&app, &path);
+            } else {
+                log::warn!("status {}: video ready, viewer moved on; kept for later", story.id);
+            }
         }
     });
 }
