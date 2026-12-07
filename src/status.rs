@@ -494,11 +494,16 @@ pub async fn fetch(s: Arc<Shared>, client: Arc<Client>, id: String, open: bool) 
     s.ui_do(move |app| {
         refresh(&app, &s2);
         show_current(&app, &s2);
-        // Plays in the viewer if it is still open (src/video.rs).
-        if open && story.kind == "video" && app.global::<StatusState>().get_viewing() {
+        // Plays in the viewer (src/video.rs), only while that status is the
+        // one on screen. If the viewer closed or moved on during the download
+        // the file just stays cached for next time: the system player is used
+        // only when in-app playback itself fails.
+        let g = app.global::<StatusState>();
+        let i = g.get_index().max(0) as usize;
+        let on_screen = g.get_viewing()
+            && VIEW.with_borrow(|v| v.stories.get(i).is_some_and(|x| x.id == story.id));
+        if open && story.kind == "video" && on_screen {
             crate::video::play(&app, &path);
-        } else if open {
-            let _ = opener::open(&path);
         }
     });
 }
