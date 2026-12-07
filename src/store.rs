@@ -450,9 +450,10 @@ pub struct Data {
     /// Community names by community JID.
     #[serde(default)]
     pub communities: HashMap<String, String>,
-    /// Communities whose groups are hidden under their header in the list.
+    /// Communities opened in the list: their groups show under the header.
+    /// The rest start closed, like in WhatsApp.
     #[serde(default)]
-    pub folded_communities: Vec<String>,
+    pub open_communities: Vec<String>,
     /// Community JID by group JID, for groups whose chat does not exist yet.
     #[serde(default)]
     pub group_parent: HashMap<String, String>,
