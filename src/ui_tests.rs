@@ -2036,6 +2036,7 @@ fn privacy_mode_veils_the_chats_and_is_saved() {
     assert!(!crate::settings::get().privacy);
 }
 
+#[test]
 fn clicking_a_quote_goes_to_the_replied_message() {
     let t = setup("main");
     ui::msg_action(&t.app, &t.s, "reply", "a1", "");
