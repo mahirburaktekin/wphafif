@@ -271,6 +271,13 @@ struct Models {
 
 thread_local! {
     static MODELS: RefCell<Models> = RefCell::default();
+    /// Refreshes the window (set in `install`), for `refresh_soon`.
+    static REFRESH_HOOK: RefCell<Option<Rc<dyn Fn()>>> = RefCell::new(None);
+    /// Set by `refresh_messages`: `refresh` leaves the chat list alone.
+    static MESSAGES_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static REFRESH_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Full pictures being decoded on a worker thread, by cache key.
+    static DECODING: RefCell<std::collections::HashSet<String>> = RefCell::default();
     /// Waveform bars per message, reused so an unchanged message compares
     /// equal and the list is not rebuilt.
     static WAVES: RefCell<HashMap<String, (Vec<u8>, ModelRc<f32>)>> = RefCell::default();
@@ -615,6 +622,7 @@ fn is_media_key(key: &str) -> bool {
 /// Shows the page of messages before the oldest one on screen, from memory
 /// or else from the database, keeping the view where it was.
 fn load_older(app: &AppWindow, s: &Arc<Shared>) {
+    let _t = crate::perf::span("eski sayfa");
     let chat = app.get_current_chat_id().to_string();
     if chat.is_empty() {
         return;
@@ -654,15 +662,18 @@ fn load_older(app: &AppWindow, s: &Arc<Shared>) {
         return;
     }
     MODELS.with_borrow_mut(|m| m.limit += PAGE);
-    refresh(app, s);
+    refresh_messages(app, s);
     app.set_show_jump(false);
-    app.invoke_keep_bottom_offset(offset);
+    {
+        let _t = crate::perf::span("yerleşim");
+        app.invoke_keep_bottom_offset(offset);
+    }
     // Past the cap, the newest rows (far below the view) go, so the window
     // slides up instead of growing. The view keeps its place from the top.
     let over = MODELS.with_borrow(|m| m.limit.saturating_sub(MAX_SHOWN));
     if over > 0 {
         slide_window(&chat, s, -(over as isize));
-        refresh(app, s);
+        refresh_messages(app, s);
     }
 }
 
@@ -714,6 +725,7 @@ fn slide_window(chat: &str, s: &Arc<Shared>, by: isize) {
 /// Scrolled to the bottom of a window slid up: brings back a page of newer
 /// messages below and drops as many from the top, keeping the view.
 fn load_newer(app: &AppWindow, s: &Arc<Shared>) {
+    let _t = crate::perf::span("yeni sayfa");
     let chat = app.get_current_chat_id().to_string();
     let now = std::time::Instant::now();
     let busy = MODELS.with_borrow(|m| {
@@ -728,11 +740,14 @@ fn load_newer(app: &AppWindow, s: &Arc<Shared>) {
         m.chat_start = None;
     });
     slide_window(&chat, s, PAGE as isize);
-    refresh(app, s);
+    refresh_messages(app, s);
     let offset = app.invoke_bottom_offset();
     MODELS.with_borrow_mut(|m| m.limit = m.limit.min(MAX_SHOWN));
-    refresh(app, s);
-    app.invoke_keep_bottom_offset(offset);
+    refresh_messages(app, s);
+    {
+        let _t = crate::perf::span("yerleşim");
+        app.invoke_keep_bottom_offset(offset);
+    }
 }
 
 /// The jump button: back to the newest messages.
@@ -753,6 +768,18 @@ fn load_newest(app: &AppWindow, s: &Arc<Shared>) {
 
 pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     install_settings(app, shared);
+    crate::perf::watch_frames(app.window());
+    {
+        let s = shared.clone();
+        let weak = app.as_weak();
+        REFRESH_HOOK.with_borrow_mut(|h| {
+            *h = Some(Rc::new(move || {
+                if let Some(app) = weak.upgrade() {
+                    refresh_messages(&app, &s);
+                }
+            }))
+        });
+    }
     {
         // Memory by category in the log every 30 seconds (see memreport).
         let s = shared.clone();
@@ -1319,7 +1346,7 @@ pub fn msg_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str, extr
         "pin" => s.send(Cmd::PinMsg { chat, id, pin: true }),
         "unpin" => s.send(Cmd::PinMsg { chat, id, pin: false }),
         "react" => s.send(Cmd::React { chat, id, emoji: extra.to_string() }),
-        "near" => picture_near(app, s, &id),
+        "near" => picture_near(&id),
         "open" if crate::viewer::handles(s, &chat, &id) => crate::viewer::open(app, s, &chat, &id),
         "open" => {
             show_toast(app, "Açılıyor…");
@@ -1618,6 +1645,7 @@ pub fn chat_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str) {
 
 /// Rebuilds the chat list and, when the open chat changed, its messages.
 pub fn refresh(app: &AppWindow, s: &Shared) {
+    let _t = crate::perf::span("liste yenileme");
     let now = chrono::Utc::now().timestamp();
     let data = s.data.lock().unwrap();
     let presence = s.presence.lock().unwrap();
@@ -1625,99 +1653,107 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
     let filter = Filter::parse(&app.get_filter());
     let media_dir = s.media_dir();
 
-    let row = |c: &Chat| {
-        let mut item = chat_item(&data, c, now);
-        if c.id != current
-            && let Some(p) = draft_preview(&data, &c.id)
-        {
-            item.preview = p.into();
-        }
-        set_photo(&mut item, &data, &media_dir);
-        item
-    };
-    let filter_key = app.get_filter();
-    let list = filter_key.strip_prefix("label:");
-    let mut visible = data.visible_chats(filter, &app.get_search());
-    if let Some(key) = list {
-        visible.retain(|c| data.in_list(key, c));
-    }
-    let lists = data.chat_lists();
-    app.set_list_name(list.and_then(|k| lists.iter().find(|l| l.id == k)).map(|l| l.name.as_str()).unwrap_or("").into());
-    // The rail has room for a few; the rest stay reachable on the phone.
-    let list_items: Vec<ListItem> = lists
-        .iter()
-        .take(6)
-        .map(|l| ListItem {
-            id: l.id.as_str().into(),
-            name: l.name.as_str().into(),
-            letter: if l.id == "favorites" {
-                "★".into()
-            } else {
-                l.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default().into()
-            },
-        })
-        .collect();
-    if app.get_chat_lists().iter().ne(list_items.iter().cloned()) {
-        app.set_chat_lists(std::rc::Rc::new(slint::VecModel::from(list_items)).into());
-    }
-    // Communities are grouped in the full list and their own view; a
-    // search, another filter or a chat list shows every group by itself.
-    let grouped = matches!(filter, store::Filter::Communities)
-        || (filter == store::Filter::All && list.is_none() && app.get_search().trim().is_empty());
-    let items: Vec<ChatItem> = if grouped {
-        community_rows(&data, &visible, now)
-            .into_iter()
-            .take(600)
-            .map(|r| match r {
-                CommunityRow::Header(mut item) => {
-                    // The community's picture is stored under its own JID.
-                    let jid: SharedString = item.id.trim_start_matches("community:").into();
-                    let id = std::mem::replace(&mut item.id, jid);
-                    set_photo(&mut item, &data, &media_dir);
-                    item.id = id;
-                    item
-                }
-                CommunityRow::Plain(c) => row(c),
-                CommunityRow::Group(c) => {
-                    let mut item = row(c);
-                    item.nested = true;
-                    item.community = Default::default();
-                    item
-                }
-            })
-            .collect()
-    } else {
-        visible.into_iter().take(600).map(row).collect()
-    };
-    app.set_total_unread(data.total_unread(now).min(i32::MAX as u32) as i32);
-
-    // Tiles of the pinned chats, and the counts on the rail.
-    let mut pinned: Vec<&Chat> = data.chats.values().filter(|c| c.pinned && !c.archived).collect();
-    pinned.sort_by(|a, b| b.last_ts.cmp(&a.last_ts).then_with(|| a.id.cmp(&b.id)));
-    let tiles: Vec<ChatItem> = pinned
-        .into_iter()
-        .take(6)
-        .map(|c| {
+    // Paging and pictures while scrolling change only the messages: the
+    // chat list (a thousand chats) is left as it is.
+    let lists = (!MESSAGES_ONLY.get()).then(|| {
+        let _t = crate::perf::span("sohbet listesi");
+        let row = |c: &Chat| {
             let mut item = chat_item(&data, c, now);
+            if c.id != current
+                && let Some(p) = draft_preview(&data, &c.id)
+            {
+                item.preview = p.into();
+            }
             set_photo(&mut item, &data, &media_dir);
             item
-        })
-        .collect();
-    let unread_chats = data.chats.values().filter(|c| !c.archived && c.unread > 0 && !c.is_muted(now)).count();
-    let archived_chats = data.chats.values().filter(|c| c.archived).count();
-    app.set_unread_chats(unread_chats.min(i32::MAX as usize) as i32);
-    app.set_archived_chats(archived_chats.min(i32::MAX as usize) as i32);
+        };
+        let filter_key = app.get_filter();
+        let list = filter_key.strip_prefix("label:");
+        let mut visible = data.visible_chats(filter, &app.get_search());
+        if let Some(key) = list {
+            visible.retain(|c| data.in_list(key, c));
+        }
+        let lists = data.chat_lists();
+        app.set_list_name(list.and_then(|k| lists.iter().find(|l| l.id == k)).map(|l| l.name.as_str()).unwrap_or("").into());
+        // The rail has room for a few; the rest stay reachable on the phone.
+        let list_items: Vec<ListItem> = lists
+            .iter()
+            .take(6)
+            .map(|l| ListItem {
+                id: l.id.as_str().into(),
+                name: l.name.as_str().into(),
+                letter: if l.id == "favorites" {
+                    "★".into()
+                } else {
+                    l.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default().into()
+                },
+            })
+            .collect();
+        if app.get_chat_lists().iter().ne(list_items.iter().cloned()) {
+            app.set_chat_lists(std::rc::Rc::new(slint::VecModel::from(list_items)).into());
+        }
+        // Communities are grouped in the full list and their own view; a
+        // search, another filter or a chat list shows every group by itself.
+        let grouped = matches!(filter, store::Filter::Communities)
+            || (filter == store::Filter::All && list.is_none() && app.get_search().trim().is_empty());
+        let items: Vec<ChatItem> = if grouped {
+            community_rows(&data, &visible, now)
+                .into_iter()
+                .take(600)
+                .map(|r| match r {
+                    CommunityRow::Header(mut item) => {
+                        // The community's picture is stored under its own JID.
+                        let jid: SharedString = item.id.trim_start_matches("community:").into();
+                        let id = std::mem::replace(&mut item.id, jid);
+                        set_photo(&mut item, &data, &media_dir);
+                        item.id = id;
+                        item
+                    }
+                    CommunityRow::Plain(c) => row(c),
+                    CommunityRow::Group(c) => {
+                        let mut item = row(c);
+                        item.nested = true;
+                        item.community = Default::default();
+                        item
+                    }
+                })
+                .collect()
+        } else {
+            visible.into_iter().take(600).map(row).collect()
+        };
+        app.set_total_unread(data.total_unread(now).min(i32::MAX as u32) as i32);
 
+        // Tiles of the pinned chats, and the counts on the rail.
+        let mut pinned: Vec<&Chat> = data.chats.values().filter(|c| c.pinned && !c.archived).collect();
+        pinned.sort_by(|a, b| b.last_ts.cmp(&a.last_ts).then_with(|| a.id.cmp(&b.id)));
+        let tiles: Vec<ChatItem> = pinned
+            .into_iter()
+            .take(6)
+            .map(|c| {
+                let mut item = chat_item(&data, c, now);
+                set_photo(&mut item, &data, &media_dir);
+                item
+            })
+            .collect();
+        let unread_chats = data.chats.values().filter(|c| !c.archived && c.unread > 0 && !c.is_muted(now)).count();
+        let archived_chats = data.chats.values().filter(|c| c.archived).count();
+        app.set_unread_chats(unread_chats.min(i32::MAX as usize) as i32);
+        app.set_archived_chats(archived_chats.min(i32::MAX as usize) as i32);
+        (items, tiles)
+    });
     let open = data.chats.get(&current);
     // Read before the message list changes: were we following the newest?
     let was_at_bottom = app.invoke_at_bottom();
     let mut to_unread = None;
+    let msgs_t = crate::perf::span("mesaj satırları");
     let scroll = MODELS.with_borrow_mut(|m| {
-        if !same_items(&m.chats, &items) {
-            m.chats.set_vec(items);
-        }
-        if !same_items(&m.pinned, &tiles) {
-            m.pinned.set_vec(tiles);
+        if let Some((items, tiles)) = lists {
+            if !same_items(&m.chats, &items) {
+                m.chats.set_vec(items);
+            }
+            if !same_items(&m.pinned, &tiles) {
+                m.pinned.set_vec(tiles);
+            }
         }
         let Some(chat) = open else {
             if m.messages.row_count() > 0 {
@@ -1830,6 +1866,7 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
             false
         }
     });
+    drop(msgs_t);
 
     let picker = data.picker_stickers();
     if MODELS.with_borrow(|m| m.sticker_ids != picker) {
@@ -1933,11 +1970,19 @@ fn shown_media(
     let small = dir.join(format!("{}.jpg", backend::media_stem(&m.id)));
     let path = match &view.picture {
         Some(p) if !sharp && matches!(m.media.as_str(), "image" | "video") && *p != small && small.is_file() => {
-            Some(small)
+            Some(small.clone())
         }
         other => other.clone(),
     };
     let key = path.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+    // A full picture not decoded yet: its small thumbnail for now.
+    let (path, key) = match &path {
+        Some(p) if !cfg!(test) && *p != small && !cache.contains_key(&key) && small.is_file() => {
+            decode_later(p.clone(), key);
+            (Some(small.clone()), small.to_string_lossy().to_string())
+        }
+        _ => (path, key),
+    };
     let picture = path.as_ref().and_then(|p| {
         if let Some(img) = cache.get(&key) {
             return Some(img.clone());
@@ -1967,15 +2012,19 @@ const UNREAD_PAGE_MAX: usize = 150;
 /// Decodes a picture no larger than `side` pixels: a 720 px preview takes
 /// 2.6 MB decoded, 1 MB at 480.
 pub(crate) fn load_scaled(path: &std::path::Path, side: u32) -> Option<Image> {
+    decode_scaled(path, side).map(Image::from_rgba8)
+}
+
+/// The pixels of `load_scaled`; works on any thread.
+fn decode_scaled(path: &std::path::Path, side: u32) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> {
     let img = image::open(path).ok()?;
     let img = if img.width() > side || img.height() > side { img.thumbnail(side, side) } else { img };
     let rgba = img.to_rgba8();
-    let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(rgba.as_raw(), rgba.width(), rgba.height());
-    Some(Image::from_rgba8(buf))
+    Some(slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(rgba.as_raw(), rgba.width(), rgba.height()))
 }
 
 /// A picture bubble came near the view: give it its full picture.
-fn picture_near(app: &AppWindow, s: &Shared, id: &str) {
+fn picture_near(id: &str) {
     let fresh = MODELS.with_borrow_mut(|m| {
         if m.hot.front().is_some_and(|x| x == id) {
             return false;
@@ -1986,8 +2035,50 @@ fn picture_near(app: &AppWindow, s: &Shared, id: &str) {
         true
     });
     if fresh {
-        refresh(app, s);
+        // A fast scroll brings many pictures near in the same frame: one
+        // refresh for all of them, not one each.
+        refresh_soon();
     }
+}
+
+/// `refresh` for the open chat's messages only.
+fn refresh_messages(app: &AppWindow, s: &Shared) {
+    let was = MESSAGES_ONLY.replace(true);
+    refresh(app, s);
+    MESSAGES_ONLY.set(was);
+}
+
+/// Refreshes the window once, shortly, however often it is asked meanwhile.
+fn refresh_soon() {
+    if REFRESH_PENDING.replace(true) {
+        return;
+    }
+    slint::Timer::single_shot(std::time::Duration::from_millis(40), || {
+        REFRESH_PENDING.set(false);
+        if let Some(hook) = REFRESH_HOOK.with_borrow(|h| h.clone()) {
+            hook();
+        }
+    });
+}
+
+/// Decodes a full bubble picture on a worker thread; the bubble shows its
+/// small thumbnail until it is ready. Decoding a photo takes tens of
+/// milliseconds: on the UI thread that stalls scrolling.
+fn decode_later(path: PathBuf, key: String) {
+    if !DECODING.with_borrow_mut(|d| d.insert(key.clone())) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let pixels = decode_scaled(&path, PICTURE_SIDE);
+        let _ = slint::invoke_from_event_loop(move || {
+            // A picture that fails stays listed: it is not tried again.
+            if let Some(buf) = pixels {
+                DECODING.with_borrow_mut(|d| d.remove(&key));
+                MODELS.with_borrow_mut(|m| m.thumbs.insert(key, Image::from_rgba8(buf)));
+                refresh_soon();
+            }
+        });
+    });
 }
 
 /// Picture of a link preview or map, saved as `<id>.card.jpg`.
