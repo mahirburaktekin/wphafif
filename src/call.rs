@@ -17,6 +17,7 @@ use whatsapp_rust::wacore::types::call::{CallAction, IncomingCall};
 
 use crate::backend::Cmd;
 use crate::call_audio::CallAudio;
+use crate::call_video::{self, CallVideo};
 use crate::ui::Shared;
 use crate::{AppWindow, CallLogItem, CallState};
 
@@ -218,6 +219,7 @@ struct Live {
     offer: Option<Box<IncomingCall>>,
     handle: Option<Arc<CallHandle>>,
     audio: Option<CallAudio>,
+    video: Option<Arc<CallVideo>>,
 }
 
 static LIVE: Mutex<Option<Live>> = Mutex::new(None);
@@ -246,6 +248,8 @@ pub fn install(app: &AppWindow, s: &Arc<Shared>) {
     g.on_reject(send(|| Ev::Reject));
     g.on_hangup(send(|| Ev::Hangup));
     g.on_toggle_mute(send(|| Ev::ToggleMute));
+    let s2 = s.clone();
+    g.on_toggle_camera(move || toggle_camera(&s2));
     let s2 = s.clone();
     g.on_start_call(move |chat| s2.send(Cmd::Call(Ev::Start { chat: chat.into(), video: false })));
     let s2 = s.clone();
@@ -363,17 +367,22 @@ async fn handle_inner(s: Arc<Shared>, client: Arc<Client>, ev: Ev) {
 
 async fn run(s: &Arc<Shared>, client: &Arc<Client>, act: Act, call: &Call) -> Result<(), String> {
     match act {
-        Act::Dial { chat, video: _ } => {
+        Act::Dial { chat, video } => {
             let jid: Jid = chat.parse().map_err(|_| "Geçersiz numara".to_string())?;
             let (audio, mic, spk, err) = CallAudio::start(false);
             if let Some(e) = err {
                 s.toast(&e);
             }
             let voip = client.voip();
-            // Video calls attach their camera through `current_handle()`.
-            let handle =
-                voip.call(&jid).audio_opus(mic, spk).start().await.map_err(|e| format!("Aranamadı: {e}"))?;
+            let mut b = voip.call(&jid).audio_opus(mic, spk);
+            let cam = if video { Some(open_video(s).await) } else { None };
+            if let Some(v) = &cam {
+                let (src, sink) = v.ports();
+                b = b.video(src, sink);
+            }
+            let handle = b.start().await.map_err(|e| format!("Aranamadı: {e}"))?;
             let handle = Arc::new(handle);
+            with_live(|l| l.video = cam);
             let call_id = handle.call_id().to_string();
             with_live(|l| {
                 l.handle = Some(handle.clone());
@@ -389,13 +398,15 @@ async fn run(s: &Arc<Shared>, client: &Arc<Client>, act: Act, call: &Call) -> Re
                 s.toast(&e);
             }
             let voip = client.voip();
-            let handle = voip
-                .accept(&offer)
-                .audio_opus(mic, spk)
-                .start()
-                .await
-                .map_err(|e| format!("Açılamadı: {e}"))?;
+            let mut b = voip.accept(&offer).audio_opus(mic, spk);
+            let cam = if call.video { Some(open_video(s).await) } else { None };
+            if let Some(v) = &cam {
+                let (src, sink) = v.ports();
+                b = b.video(src, sink);
+            }
+            let handle = b.start().await.map_err(|e| format!("Açılamadı: {e}"))?;
             let handle = Arc::new(handle);
+            with_live(|l| l.video = cam);
             with_live(|l| {
                 l.handle = Some(handle.clone());
                 l.audio = Some(audio);
@@ -424,11 +435,16 @@ async fn run(s: &Arc<Shared>, client: &Arc<Client>, act: Act, call: &Call) -> Re
             }
         }
         Act::Release => {
-            let (h, audio) = with_live(|l| {
+            let (h, audio, video) = with_live(|l| {
                 l.offer = None;
-                (l.handle.take(), l.audio.take())
+                (l.handle.take(), l.audio.take(), l.video.take())
             });
             drop(audio);
+            // Camera, encoder and decoder go on a side thread: joining them
+            // must not hold the async runtime.
+            if let Some(v) = video {
+                std::thread::spawn(move || drop(v));
+            }
             if let Some(h) = h {
                 h.hangup_local().await;
             }
@@ -688,4 +704,79 @@ mod tests {
         assert_eq!(initials("şule"), "Ş");
         assert_eq!(initials(""), "");
     }
+}
+
+// ---------------------------------------------------------------- video
+
+/// Builds the call's video and opens the camera. A missing camera is not
+/// fatal: the call still shows the other side.
+async fn open_video(s: &Arc<Shared>) -> Arc<CallVideo> {
+    let v = Arc::new(CallVideo::new(call_video::webcam()));
+    let out = v.out.clone();
+    let opened = tokio::task::spawn_blocking(move || out.start_camera())
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+    if let Err(e) = &opened {
+        log::warn!("kamera: {e}");
+        s.toast("Kamera açılamadı");
+    }
+    let on = opened.is_ok();
+    s.ui_do(move |app| {
+        app.global::<CallState>().set_camera_on(on);
+        start_frames(&app);
+    });
+    v
+}
+
+fn toggle_camera(s: &Arc<Shared>) {
+    let Some(v) = with_live(|l| l.video.clone()) else { return };
+    let s = s.clone();
+    // Opening a camera can take a second: not on the UI thread.
+    std::thread::spawn(move || {
+        let on = match v.out.toggle_camera() {
+            Ok(on) => on,
+            Err(e) => {
+                log::warn!("kamera: {e}");
+                s.toast("Kamera açılamadı");
+                false
+            }
+        };
+        s.ui_do(move |app| app.global::<CallState>().set_camera_on(on));
+    });
+}
+
+thread_local! {
+    static FRAMES: slint::Timer = slint::Timer::default();
+}
+
+/// Copies the newest pictures into `CallState` at the call's frame rate,
+/// only while the call has video.
+fn start_frames(app: &AppWindow) {
+    let weak = app.as_weak();
+    FRAMES.with(|t| {
+        t.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(1000 / call_video::FPS as u64),
+            move || {
+                let Some(app) = weak.upgrade() else { return };
+                let g = app.global::<CallState>();
+                let Some(v) = with_live(|l| l.video.clone()) else {
+                    g.set_has_remote_frame(false);
+                    g.set_has_local_frame(false);
+                    FRAMES.with(|t| t.stop());
+                    return;
+                };
+                if let Some(px) = v.inc.take_frame() {
+                    g.set_remote_frame(slint::Image::from_rgb8(px));
+                    g.set_has_remote_frame(true);
+                }
+                if let Some(px) = v.out.preview.lock().unwrap().take() {
+                    g.set_local_frame(slint::Image::from_rgb8(px));
+                    g.set_has_local_frame(true);
+                } else if !v.out.camera_on() {
+                    g.set_has_local_frame(false);
+                }
+            },
+        )
+    });
 }

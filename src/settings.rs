@@ -30,6 +30,8 @@ pub struct Settings {
     pub stealth_online: bool,
     /// Play moving stickers (off saves a little CPU).
     pub animate_stickers: bool,
+    /// Emoji picked last in the emoji picker, newest first.
+    pub recent_emoji: Vec<String>,
 }
 
 impl Default for Settings {
@@ -47,6 +49,7 @@ impl Default for Settings {
             stealth_typing: false,
             stealth_online: false,
             animate_stickers: true,
+            recent_emoji: Vec::new(),
         }
     }
 }

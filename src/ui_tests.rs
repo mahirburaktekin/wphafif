@@ -162,6 +162,21 @@ fn filter_chips_narrow_the_list() {
 }
 
 #[test]
+fn phone_lists_in_the_rail_narrow_the_list() {
+    let t = setup("main");
+    t.click("Liste: İş");
+    t.refresh();
+    assert_eq!(t.chat_names(), vec!["Halı saha"]);
+    assert_eq!(t.app.get_list_name(), "İş");
+    t.click("Liste: Favoriler");
+    t.refresh();
+    assert_eq!(t.chat_names(), vec!["Ayşe"]);
+    t.click("Tümü");
+    t.refresh();
+    assert_eq!(t.app.get_list_name(), "");
+}
+
+#[test]
 fn keyboard_shortcuts_move_between_chats_and_pages() {
     use slint::platform::Key;
     let t = setup("main");
@@ -1791,4 +1806,34 @@ fn call_screens_follow_call_state() {
     t.click("Görüntülü ara");
     assert_eq!(g.get_phase(), "ringing");
     assert!(g.get_video());
+}
+
+#[test]
+fn emoji_picker_types_into_the_box_and_reacts() {
+    use crate::EmojiState;
+    let t = setup("main");
+    t.input("Mesaj yaz").set_accessible_value("Merhaba ");
+    t.click("Emoji");
+    let g = t.app.global::<EmojiState>();
+    assert!(g.get_open());
+    // Opens on a category with emoji in it, in rows of eight.
+    assert!(g.get_rows().row_count() > 5);
+    assert_eq!(g.get_rows().row_data(0).unwrap().cells.row_count(), crate::emoji::COLS);
+    t.input("Emoji ara").set_accessible_value("gul cicek");
+    assert_eq!(g.get_rows().row_count(), 1);
+    t.click("🌹");
+    assert_eq!(t.app.get_draft(), "Merhaba 🌹");
+    // Stays open for more; the emoji is now among the recent ones.
+    assert!(g.get_open());
+    assert!(crate::settings::get().recent_emoji.contains(&"🌹".to_string()));
+    g.invoke_close();
+    assert_eq!(g.get_rows().row_count(), 0, "rows are freed on close");
+
+    // "+" of the reaction bar: the picked emoji is the reaction.
+    g.invoke_open_for("a1".into());
+    t.input("Emoji ara").set_accessible_value("roket");
+    t.click("🚀");
+    assert!(!g.get_open());
+    t.refresh();
+    assert_eq!(t.msg("a1").reactions, "🚀");
 }

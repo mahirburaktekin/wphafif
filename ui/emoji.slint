@@ -1,0 +1,134 @@
+// Emoji picker (#26), opened from the message box and from the "+" of the
+// reaction bar. Rust (src/emoji.rs) fills one category or one search result
+// at a time, in rows; the ListView only makes the rows in view, and the rows
+// are dropped when the panel closes. Flat panel: no shadow or blur.
+
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { GlassField } from "widgets.slint";
+
+export struct EmojiRow {
+    cells: [string],
+}
+
+export global EmojiState {
+    in-out property <bool> open;
+    // Message to react to; "" puts the emoji in the message box.
+    in-out property <string> react-to;
+    in-out property <string> query;
+    // Tab shown: 0 = recently used.
+    in-out property <int> category;
+    in property <[string]> tabs;
+    in property <[EmojiRow]> rows;
+    // The system's colour emoji font ("Segoe UI Emoji" on Windows).
+    in property <string> font: "Segoe UI Emoji";
+    callback opened();
+    callback show(int);
+    callback search(string);
+    // An emoji was picked: remembered as recently used.
+    callback used(string);
+    callback closed();
+
+    public function open-for(id: string) {
+        self.react-to = id;
+        self.open = true;
+        self.opened();
+    }
+    public function close() {
+        self.open = false;
+        self.closed();
+    }
+}
+
+export component EmojiPanel inherits Rectangle {
+    // An emoji was picked.
+    callback picked(string);
+    property <length> cell: 38px;
+    // Room for the scroll bar right of the last column.
+    width: 8 * cell + 34px;
+    height: 360px;
+    border-radius: 20px;
+    background: Theme.menu;
+    border-width: 1px;
+    border-color: Theme.edge;
+    accessible-role: groupbox;
+    accessible-label: "Emoji seçici";
+
+    // Clicks between the emoji stay in the panel.
+    TouchArea { }
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+        search := GlassField {
+            height: 34px;
+            search-icon: true;
+            placeholder: "Emoji ara";
+            text <=> EmojiState.query;
+            edited(q) => { EmojiState.search(q); }
+            accepted(q) => {
+                if EmojiState.rows.length > 0 && EmojiState.rows[0].cells.length > 0 {
+                    root.picked(EmojiState.rows[0].cells[0]);
+                }
+            }
+        }
+        if EmojiState.query == "": HorizontalLayout {
+            height: 30px;
+            alignment: space-between;
+            for t[i] in EmojiState.tabs: Rectangle {
+                width: 30px;
+                border-radius: 9px;
+                background: EmojiState.category == i ? Theme.selected : tta.has-hover ? Theme.hover : transparent;
+                Text {
+                    text: t;
+                    font-family: EmojiState.font;
+                    font-size: 16px;
+                    opacity: EmojiState.category == i ? 1 : 0.7;
+                }
+                tta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { EmojiState.show(i); }
+                }
+                accessible-role: tab;
+                accessible-label: i == 0 ? "Son kullanılanlar" : t;
+                accessible-action-default => { EmojiState.show(i); }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        if EmojiState.rows.length == 0: Text {
+            vertical-stretch: 1;
+            text: EmojiState.query != "" ? "Emoji bulunamadı" : "Henüz emoji kullanmadın";
+            color: Theme.faint;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        if EmojiState.rows.length > 0: ListView {
+            vertical-stretch: 1;
+            for row in EmojiState.rows: HorizontalLayout {
+                height: root.cell;
+                for e in row.cells: Rectangle {
+                    width: root.cell;
+                    border-radius: 10px;
+                    background: eta.has-hover ? #ffffff24 : transparent;
+                    Text {
+                        text: e;
+                        font-family: EmojiState.font;
+                        font-size: 24px;
+                    }
+                    eta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.picked(e); }
+                    }
+                    accessible-role: button;
+                    accessible-label: e;
+                    accessible-action-default => { root.picked(e); }
+                }
+            }
+        }
+    }
+
+    public function focus-search() {
+        search.focus-text();
+    }
+}

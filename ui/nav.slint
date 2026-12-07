@@ -5,6 +5,7 @@ import { Theme } from "theme.slint";
 import { Glass } from "widgets.slint";
 import { Icons } from "controls.slint";
 import { StarState, StarIcon } from "starred.slint";
+import { ListItem } from "types.slint";
 import { CallState, CallIcons } from "call.slint";
 
 component RailButton inherits Rectangle {
@@ -12,6 +13,8 @@ component RailButton inherits Rectangle {
     in property <bool> active;
     in property <int> count;
     in property <string> label;
+    // Shown instead of the icon when set (chat lists: first letter).
+    in property <string> letter;
     // Name for screen readers and tests, when it differs from the tooltip.
     in property <string> name: label;
     callback clicked;
@@ -23,7 +26,13 @@ component RailButton inherits Rectangle {
     accessible-role: button;
     accessible-label: root.name;
     accessible-action-default => { root.clicked(); }
-    Path {
+    if root.letter != "": Text {
+        text: root.letter;
+        color: root.active ? Theme.text : Theme.muted;
+        font-size: 17px;
+        font-weight: 600;
+    }
+    if root.letter == "": Path {
         width: 22px;
         height: 22px;
         viewbox-width: 24;
@@ -77,6 +86,7 @@ export component NavRail inherits Glass {
     in property <int> archived-chats;
     // People with statuses not seen yet.
     in property <int> status-unseen;
+    in property <[ListItem]> lists;
     callback filter-changed(string);
     callback open-page(string);
     width: 72px;
@@ -101,6 +111,17 @@ export component NavRail inherits Glass {
             clicked => {
                 root.filter = f.key;
                 root.filter-changed(f.key);
+                root.open-page("chats");
+            }
+        }
+        for l in root.lists: RailButton {
+            label: l.name;
+            name: "Liste: " + l.name;
+            letter: l.letter;
+            active: root.page == "chats" && root.filter == "label:" + l.id;
+            clicked => {
+                root.filter = "label:" + l.id;
+                root.filter-changed(root.filter);
                 root.open-page("chats");
             }
         }

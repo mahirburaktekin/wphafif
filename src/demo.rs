@@ -199,6 +199,16 @@ pub fn sample(data: &mut Data, now: i64, mode: &str) {
     o.name = Some("Kargo".into());
     o.archived = true;
 
+    // The phone's chat lists.
+    data.favorite_chats = vec![DM.into()];
+    data.set_labels(
+        vec![
+            store::Label { id: "1".into(), name: "İş".into() },
+            store::Label { id: "2".into(), name: "Aile".into() },
+        ],
+        &[("1".into(), GROUP.into()), ("2".into(), DM.into())],
+    );
+
     if mode.starts_with("voice") {
         voice_sample(data, now);
     }
@@ -439,6 +449,16 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
     }
     if mode == "export" {
         ui::chat_action(app, shared, "export", DM);
+    }
+    if mode == "emoji" || mode == "emoji-search" {
+        // The emoji picker open over the chat (HAFIF_DEMO=emoji|emoji-search).
+        app.set_draft("Çok güzel ".into());
+        let g = app.global::<crate::EmojiState>();
+        g.invoke_open_for("".into());
+        if mode == "emoji-search" {
+            g.set_query("kalp".into());
+            g.invoke_search("kalp".into());
+        }
     }
     if mode == "extras" {
         ui::msg_action(app, shared, "reply", "a6", "");

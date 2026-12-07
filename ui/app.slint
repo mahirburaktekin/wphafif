@@ -18,7 +18,7 @@
 // take the place of both.
 
 import { Theme, Backdrop, Settings } from "theme.slint";
-import { ChatItem, MsgItem, StickerItem } from "types.slint";
+import { ChatItem, MsgItem, StickerItem, ListItem } from "types.slint";
 import { Glass, Splash } from "widgets.slint";
 import { NavRail } from "nav.slint";
 import { LoginView } from "login.slint";
@@ -41,9 +41,10 @@ import { ExportState, ExportDialog } from "export.slint";
 import { StarState, StarItem, StarDialog } from "starred.slint";
 import { VideoState } from "video.slint";
 import { CallState, CallLogItem, IncomingCall, CallScreen, CallPill, CallHistory } from "call.slint";
+import { EmojiState, EmojiRow } from "emoji.slint";
 
 export { Settings, BackgroundItem } from "theme.slint";
-export { ChatItem, MsgItem, StickerItem } from "types.slint";
+export { ChatItem, MsgItem, StickerItem, ListItem } from "types.slint";
 export { AiState, AiNote }
 export { VoiceState }
 export { StickerAnim } from "chat-view.slint";
@@ -51,6 +52,7 @@ export { ForwardState, PickItem }
 export { AccountState, BlockedItem }
 export { ScheduleState, SchedItem }
 export { MentionState, MentionItem }
+export { EmojiState, EmojiRow }
 export { InfoState, ReceiptRow }
 export { MaintState }
 export { StatusState, StatusPerson, StoryItem }
@@ -112,6 +114,10 @@ export component AppWindow inherits Window {
     in property <[ChatItem]> pinned;
     in property <int> unread-chats;
     in property <int> archived-chats;
+    // The phone's chat lists; the filter of one is "label:" + its id.
+    in property <[ListItem]> chat-lists;
+    // Name of the list shown, when the filter is one.
+    in property <string> list-name;
     in-out property <string> current-chat-id;
     in property <ChatItem> current-chat;
     in property <string> current-subtitle;
@@ -333,6 +339,7 @@ export component AppWindow inherits Window {
                     page: root.page;
                     unread-chats: root.unread-chats;
                     archived-chats: root.archived-chats;
+                    lists: root.chat-lists;
                     status-unseen: StatusState.unseen;
                     filter-changed(f) => { root.filter-changed(f); }
                     open-page(p) => { root.open-page(p); }
@@ -415,6 +422,7 @@ export component AppWindow inherits Window {
                         pinned: root.pinned;
                         current-chat-id: root.current-chat-id;
                         filter: root.filter;
+                        list-name: root.list-name;
                         online: root.online;
                         connection-status: root.connection-status;
                         search <=> root.search;
