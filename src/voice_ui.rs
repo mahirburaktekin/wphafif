@@ -19,9 +19,17 @@ use crate::{AppWindow, VoiceState};
 pub const MIN_NOTE_SECS: f32 = 0.6;
 /// Bars in the live recording meter.
 const LIVE_BARS: usize = 40;
+/// How often the player and the recording meter move.
+const TICK_MS: u64 = 50;
+/// While recording, the aurora is drawn this often (30 frames a second)
+/// rather than at the screen's rate: its lights drift slowly, and every
+/// frame repaints the whole chat window (issue #39).
+const AURORA_TICK_MS: u64 = 33;
 
 static PLAYER: Mutex<Option<(String, Playback)>> = Mutex::new(None);
-static RECORDER: Mutex<Option<(String, Recording, Vec<f32>)>> = Mutex::new(None);
+/// The chat, the recording, the meter's recent bars and when the last bar
+/// was added.
+static RECORDER: Mutex<Option<(String, Recording, Vec<f32>, std::time::Instant)>> = Mutex::new(None);
 
 /// An encoded voice note ready to send.
 pub struct Note {
@@ -138,10 +146,12 @@ fn start_recording(app: &AppWindow) {
     }
     match audio_io::record() {
         Ok(r) => {
-            *RECORDER.lock().unwrap() = Some((chat, r, Vec::new()));
+            *RECORDER.lock().unwrap() = Some((chat, r, Vec::new(), std::time::Instant::now()));
             let v = app.global::<VoiceState>();
             v.set_recording(true);
             v.set_rec_time("0:00".into());
+            v.set_level(0.0);
+            v.set_phase(0.0);
             v.set_rec_bars(ModelRc::new(VecModel::from(vec![0.05f32; LIVE_BARS])));
             start_ticker(app);
         }
@@ -151,7 +161,7 @@ fn start_recording(app: &AppWindow) {
 
 fn finish_recording(app: &AppWindow, s: &Arc<Shared>, send: bool) {
     app.global::<VoiceState>().set_recording(false);
-    let Some((chat, rec, _)) = RECORDER.lock().unwrap().take() else { return };
+    let Some((chat, rec, _, _)) = RECORDER.lock().unwrap().take() else { return };
     let pcm = rec.finish();
     if !send {
         return;
@@ -167,15 +177,18 @@ thread_local! {
     /// Runs `tick` only while a note plays or records, so an idle window
     /// isn't woken 20 times a second.
     static TICKER: slint::Timer = slint::Timer::default();
+    static TICK_EVERY: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 fn start_ticker(app: &AppWindow) {
+    let every = if RECORDER.lock().unwrap().is_some() { AURORA_TICK_MS } else { TICK_MS };
     TICKER.with(|t| {
-        if t.running() {
+        if t.running() && TICK_EVERY.get() == every {
             return;
         }
+        TICK_EVERY.set(every);
         let weak = app.as_weak();
-        t.start(slint::TimerMode::Repeated, Duration::from_millis(50), move || {
+        t.start(slint::TimerMode::Repeated, Duration::from_millis(every), move || {
             let active = weak.upgrade().is_some_and(|app| {
                 tick(&app);
                 PLAYER.lock().unwrap().is_some() || RECORDER.lock().unwrap().is_some()
@@ -205,16 +218,21 @@ fn tick(app: &AppWindow) {
         }
     }
     let mut rec = RECORDER.lock().unwrap();
-    if let Some((_, r, history)) = rec.as_mut() {
+    if let Some((_, r, history, last_bar)) = rec.as_mut() {
         let level = r.level();
         v.set_level(level.clamp(0.0, 1.0));
-        history.push(level.max(0.05));
-        if history.len() > LIVE_BARS {
-            history.remove(0);
+        // The aurora's clock: its lights move only when this changes.
+        v.set_phase(r.elapsed().as_secs_f32());
+        if last_bar.elapsed() >= Duration::from_millis(TICK_MS) {
+            *last_bar = std::time::Instant::now();
+            history.push(level.max(0.05));
+            if history.len() > LIVE_BARS {
+                history.remove(0);
+            }
+            let mut shown = vec![0.05f32; LIVE_BARS - history.len()];
+            shown.extend_from_slice(history);
+            v.set_rec_bars(ModelRc::new(VecModel::from(shown)));
         }
-        let mut shown = vec![0.05f32; LIVE_BARS - history.len()];
-        shown.extend_from_slice(history);
-        v.set_rec_bars(ModelRc::new(VecModel::from(shown)));
         v.set_rec_time(voice::clock(r.elapsed().as_secs() as u32).into());
         if r.elapsed().as_secs() >= audio_io::MAX_RECORD_SECS {
             drop(rec);

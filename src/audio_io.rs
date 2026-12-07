@@ -16,6 +16,45 @@ use crate::voice::{self, VOICE_RATE};
 /// desktop note this long is almost certainly a forgotten recording).
 pub const MAX_RECORD_SECS: u64 = 15 * 60;
 
+/// Turns the microphone's sound into the 0..1 loudness the recording aurora
+/// follows (issue #39): decibels above the room's own noise, so silence
+/// stays calm in a quiet room and in a noisy one, and speech fills the
+/// range. It rises fast and falls slowly, so the light breathes with the
+/// voice instead of flickering between syllables.
+#[derive(Clone, Debug)]
+pub struct Meter {
+    /// Noise of the room in dBFS, learnt from the quietest moments.
+    floor: f32,
+    level: f32,
+}
+
+impl Default for Meter {
+    fn default() -> Self {
+        Self { floor: -60.0, level: 0.0 }
+    }
+}
+
+impl Meter {
+    /// Speech starts this far above the noise floor…
+    const GATE_DB: f32 = 8.0;
+    /// …and fills the meter this far above the gate.
+    const RANGE_DB: f32 = 30.0;
+
+    /// Takes the RMS of the latest `secs` of sound; returns the level.
+    pub fn feed(&mut self, rms: f32, secs: f32) -> f32 {
+        let db = 20.0 * rms.max(1e-6).log10();
+        let follow = |tau: f32| 1.0 - (-secs.max(0.0) / tau).exp();
+        // The floor drops to quiet moments at once and creeps up only when
+        // a noise lasts, so speech itself never becomes the floor.
+        let k = if db < self.floor { follow(0.15) } else { follow(6.0) };
+        self.floor = (self.floor + (db - self.floor) * k).clamp(-90.0, -35.0);
+        let target = ((db - self.floor - Self::GATE_DB) / Self::RANGE_DB).clamp(0.0, 1.0);
+        let k = if target > self.level { follow(0.04) } else { follow(0.35) };
+        self.level += (target - self.level) * k;
+        self.level
+    }
+}
+
 pub struct Recording {
     stop: mpsc::Sender<()>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -116,22 +155,26 @@ where
     T: SizedSample,
     f32: FromSample<T>,
 {
+    let rate = config.sample_rate as f32;
+    let mut meter = Meter::default();
     dev.build_input_stream::<T, _, _>(
         config,
         move |data: &[T], _| {
-            let mut peak = 0f32;
+            let mut sum = 0f32;
+            let mut n = 0usize;
             let mut b = buf.lock().unwrap();
             for frame in data.chunks(ch.max(1)) {
                 let s = frame.iter().map(|x| f32::from_sample(*x)).sum::<f32>() / frame.len() as f32;
-                peak = peak.max(s.abs());
+                sum += s * s;
+                n += 1;
                 if b.len() < max {
                     b.push(s);
                 }
             }
-            // Speech peaks rarely pass 0.5; scale so the meter moves.
-            let shown = (peak * 2.0).min(1.0);
-            let old = f32::from_bits(level.load(Ordering::Relaxed));
-            level.store((old * 0.6 + shown * 0.4).to_bits(), Ordering::Relaxed);
+            if n > 0 {
+                let shown = meter.feed((sum / n as f32).sqrt(), n as f32 / rate);
+                level.store(shown.to_bits(), Ordering::Relaxed);
+            }
         },
         |e| log::warn!("mikrofon hatası: {e}"),
         None,
@@ -280,6 +323,51 @@ mod tests {
 
     /// Containers have no sound card: both calls must fail cleanly, not
     /// hang or panic.
+    /// Feeds `secs` of sound at `db` dBFS in 10 ms blocks.
+    fn run(m: &mut Meter, db: f32, secs: f32) -> f32 {
+        let rms = 10f32.powf(db / 20.0);
+        let mut level = 0.0;
+        for _ in 0..(secs * 100.0) as usize {
+            level = m.feed(rms, 0.01);
+        }
+        level
+    }
+
+    #[test]
+    fn meter_is_calm_in_silence_and_rises_with_speech() {
+        let mut m = Meter::default();
+        assert!(run(&mut m, -70.0, 1.0) < 0.02, "quiet room");
+        // Speech: up within a tenth of a second, near full when loud.
+        assert!(run(&mut m, -25.0, 0.1) > 0.6);
+        assert!(run(&mut m, -12.0, 0.3) > 0.9);
+        // A pause between words fades, not drops.
+        let after = run(&mut m, -70.0, 0.1);
+        assert!(after > 0.4 && after < 0.95, "{after}");
+        assert!(run(&mut m, -70.0, 2.0) < 0.05);
+    }
+
+    #[test]
+    fn meter_learns_a_noisy_room() {
+        let mut m = Meter::default();
+        // A fan at -42 dBFS: lights up at first, then settles.
+        run(&mut m, -42.0, 20.0);
+        assert!(run(&mut m, -42.0, 1.0) < 0.1);
+        // Speech over the noise still fills the meter.
+        assert!(run(&mut m, -12.0, 0.3) > 0.7);
+    }
+
+    #[test]
+    fn meter_does_not_learn_speech_as_noise() {
+        let mut m = Meter::default();
+        run(&mut m, -65.0, 1.0);
+        // Half a minute of talking with short pauses.
+        for _ in 0..30 {
+            run(&mut m, -20.0, 0.8);
+            run(&mut m, -65.0, 0.2);
+        }
+        assert!(run(&mut m, -20.0, 0.3) > 0.8);
+    }
+
     #[test]
     fn no_device_is_an_error_not_a_hang() {
         let start = Instant::now();

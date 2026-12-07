@@ -36,6 +36,8 @@ import { InfoState, ReceiptRow, InfoDialog } from "info.slint";
 import { MaintState, CrashDialog } from "maintenance.slint";
 import { StatusState, StatusPerson, StoryItem, StatusPage, StatusViewer } from "status.slint";
 import { ViewerState, ViewerThumb, MediaViewer } from "viewer.slint";
+import { SelectState } from "select.slint";
+import { ExportState, ExportDialog } from "export.slint";
 import { StarState, StarItem, StarDialog } from "starred.slint";
 import { VideoState } from "video.slint";
 import { CallState, CallLogItem, IncomingCall, CallScreen, CallPill, CallHistory } from "call.slint";
@@ -55,6 +57,8 @@ export { InfoState, ReceiptRow }
 export { MaintState }
 export { StatusState, StatusPerson, StoryItem }
 export { ViewerState, ViewerThumb }
+export { SelectState }
+export { ExportState }
 export { StarState, StarItem }
 export { VideoState }
 export { CallState, CallLogItem }
@@ -246,6 +250,14 @@ export component AppWindow inherits Window {
         }
         if AiState.panel-open {
             AiState.panel-open = false;
+            return accept;
+        }
+        if SelectState.active {
+            SelectState.action("cancel", "");
+            return accept;
+        }
+        if ExportState.open && !ExportState.busy {
+            ExportState.open = false;
             return accept;
         }
         if root.reply-id != "" || root.editing-id != "" {
@@ -481,6 +493,12 @@ export component AppWindow inherits Window {
         }
 
         if ForwardState.open: ForwardDialog {
+            y: 0;
+            width: root.width;
+            height: root.height;
+        }
+
+        if ExportState.open: ExportDialog {
             y: 0;
             width: root.width;
             height: root.height;

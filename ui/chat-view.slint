@@ -11,6 +11,7 @@ import { AiHeaderBadge } from "ai.slint";
 import { CallState, CallIcons } from "call.slint";
 import { ScheduleState, ScheduledBubble, ClockIcon } from "schedule.slint";
 import { MentionState, MentionRow } from "mentions.slint";
+import { SelectState, SelectBox, SelectBar } from "select.slint";
 import { StarIcon } from "starred.slint";
 import { EmojiState, EmojiPanel } from "emoji.slint";
 
@@ -454,10 +455,12 @@ component Bubble inherits VerticalLayout {
     // In a group: offers copying who sent a message.
     in property <bool> group;
     in property <length> max-bubble-width;
+    // Selection mode: room on the left for the check box.
+    in property <bool> selecting;
     callback action(string, string);
     property <length> menu-x;
     property <length> menu-y;
-    padding-left: 22px;
+    padding-left: selecting ? 44px : 22px;
     padding-right: 22px;
     spacing: -6px;
 
@@ -582,6 +585,10 @@ component Bubble inherits VerticalLayout {
                     if msg.reactions != "" && !msg.deleted: MenuRow {
                         label: "Tepkimi kaldır";
                         clicked => { root.action("react", ""); }
+                    }
+                    MenuRow {
+                        label: "Seç";
+                        clicked => { SelectState.action("start", msg.id); }
                     }
                     MenuDivider { }
                     MenuRow {
@@ -978,6 +985,8 @@ export component ChatView inherits VerticalLayout {
     pure callback msg-step(string, int) -> string;
     spacing: Theme.gap;
     property <bool> poll-open;
+    property <float> aurora: VoiceState.recording ? 1 : 0;
+    animate aurora { duration: 320ms; easing: ease-out; }
     property <bool> location-open;
     property <bool> composing: root.reply-text != "" || root.editing;
     // Message picked with the keyboard (Up / Shift+Up / Ctrl+Up), to reply
@@ -1093,6 +1102,10 @@ export component ChatView inherits VerticalLayout {
                 return accept;
             }
             return reject;
+        }
+        if SelectState.active && ev.text == Key.Escape {
+            SelectState.action("cancel", "");
+            return accept;
         }
         if root.picked-id != "" {
             if ev.text == Key.Escape {
@@ -1236,6 +1249,12 @@ export component ChatView inherits VerticalLayout {
                 }
             }
         }
+        if SelectState.active: SelectBar {
+            width: parent.width;
+            height: parent.height;
+            border-radius: parent.radius;
+            background: #0b1433;
+        }
         chat-menu := PopupWindow {
             x: parent.width - 252px;
             y: parent.height + 6px;
@@ -1268,6 +1287,10 @@ export component ChatView inherits VerticalLayout {
                 MenuRow {
                     label: chat.stealth ? "Gizli modu kapat" : "Bu sohbette gizli mod";
                     clicked => { root.chat-action(chat.stealth ? "stealth-off" : "stealth-on"); }
+                }
+                MenuRow {
+                    label: "Dışa aktar…";
+                    clicked => { root.chat-action("export"); }
                 }
                 MenuDivider { }
                 MenuTitle { text: "Süreli mesajlar"; }
@@ -1345,7 +1368,7 @@ export component ChatView inherits VerticalLayout {
                                 root.reveal(parent.y + self.y, self.height);
                             }
                         }
-                        background: self.picked ? Theme.accent.with-alpha(0.16) : transparent;
+                        background: self.picked || (SelectState.active && m.selected) ? Theme.accent.with-alpha(0.16) : transparent;
                         border-radius: 12px;
                         if row.picked: Rectangle {
                             accessible-role: text;
@@ -1359,7 +1382,20 @@ export component ChatView inherits VerticalLayout {
                                 && entry.y + scroller.content-y < 2 * scroller.visible-height;
                             group: root.chat.group;
                             max-bubble-width: scroller.visible-width * 0.66;
+                            selecting: SelectState.active;
                             action(a, extra) => { root.msg-action(a, m.id, extra); }
+                        }
+                        // Selection mode: a click anywhere on the row picks
+                        // or drops the message; the bubble's own clicks and
+                        // menus wait until the mode ends.
+                        if SelectState.active: SelectBox {
+                            x: 14px;
+                            y: (parent.height - self.height) / 2;
+                            checked: m.selected;
+                        }
+                        if SelectState.active: TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { SelectState.action("toggle", m.id); }
                         }
                     }
                 }
@@ -1680,10 +1716,12 @@ export component ChatView inherits VerticalLayout {
             }
         }
 
-        // Recording a voice note: the aurora takes over the whole window.
-        if VoiceState.recording: VoiceAurora {
+        // Recording a voice note: the aurora takes over the whole window,
+        // opening and closing with a short rise and fall.
+        if root.aurora > 0 || VoiceState.recording: VoiceAurora {
             width: parent.width;
             height: parent.height;
+            open: root.aurora;
         }
 
         // Shown when new messages arrive while scrolled up.

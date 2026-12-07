@@ -372,6 +372,22 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
         v.set_level(0.55);
         let bars: Vec<f32> = crate::voice::bars(&crate::voice::waveform(&sample_speech(4.0, 9))).into_iter().take(40).collect();
         v.set_rec_bars(slint::ModelRc::new(slint::VecModel::from(bars)));
+        // The aurora moves as during a real recording: the same clock and a
+        // voice that speaks in bursts, through the real meter.
+        let weak = app.as_weak();
+        let mut meter = crate::audio_io::Meter::default();
+        let started = std::time::Instant::now();
+        let timer = slint::Timer::default();
+        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(33), move || {
+            let Some(app) = weak.upgrade() else { return };
+            let t = started.elapsed().as_secs_f32();
+            let speaking = (t * 0.9).sin() > -0.2;
+            let db = if speaking { -24.0 + 8.0 * (t * 7.0).sin() } else { -65.0 };
+            let v = app.global::<crate::VoiceState>();
+            v.set_level(meter.feed(10f32.powf(db / 20.0), 0.033));
+            v.set_phase(t);
+        });
+        std::mem::forget(timer);
     }
     if mode == "settings" || mode == "account" {
         app.set_show_settings(true);
@@ -424,6 +440,15 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
     if mode == "forward" {
         ui::msg_action(app, shared, "forward", "a3", "");
         app.global::<crate::ForwardState>().invoke_toggle(GROUP.into());
+    }
+    if mode == "select" {
+        let g = app.global::<crate::SelectState>();
+        for (what, id) in [("start", "a5"), ("toggle", "a6"), ("toggle", "a7")] {
+            g.invoke_action(what.into(), id.into());
+        }
+    }
+    if mode == "export" {
+        ui::chat_action(app, shared, "export", DM);
     }
     if mode == "emoji" || mode == "emoji-search" {
         // The emoji picker open over the chat (HAFIF_DEMO=emoji|emoji-search).
