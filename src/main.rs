@@ -67,6 +67,7 @@ fn main() -> Result<(), slint::PlatformError> {
     settings::init(dir.join("settings.json"));
 
     let app = AppWindow::new()?;
+    maintenance::watch_hangs(&dir);
     app.set_connection_status("Bağlanıyor…".into());
 
     let running = std::rc::Rc::new(std::cell::RefCell::new(None));

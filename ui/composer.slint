@@ -97,15 +97,18 @@ component TextButton inherits Rectangle {
 }
 
 export component MediaComposer inherits Rectangle {
+    // Space kept free at the top for the window's own title bar (logo and
+    // window buttons), as in the media viewer.
+    property <length> top-h: 52px;
     property <length> bar-h: 64px;
     property <length> bottom-h: 172px;
     property <length> area-w: root.width - 80px;
-    property <length> area-h: root.height - bar-h - bottom-h - 24px;
+    property <length> area-h: root.height - top-h - bar-h - bottom-h - 24px;
     property <float> r: max(0.05, ComposerState.ratio);
     property <length> fit-w: min(area-w, area-h * r);
     property <length> fit-h: fit-w / r;
     property <length> pic-x: (root.width - fit-w) / 2;
-    property <length> pic-y: bar-h + 12px + (area-h - fit-h) / 2;
+    property <length> pic-y: top-h + bar-h + 12px + (area-h - fit-h) / 2;
     // Crop box while dragging, 0..1 of the picture.
     property <float> c-x0: 0;
     property <float> c-y0: 0;
@@ -156,7 +159,7 @@ export component MediaComposer inherits Rectangle {
 
     // ---- top bar: close, undo/redo, tools, colours
     HorizontalLayout {
-        y: 8px;
+        y: root.top-h + 8px;
         height: root.bar-h - 8px;
         padding-left: 20px;
         padding-right: 20px;
@@ -257,14 +260,22 @@ export component MediaComposer inherits Rectangle {
             accessible-label: "Gönderilecek fotoğraf";
         }
         // Pen: the line follows the pointer, Rust paints it in on release.
+        // `fit: fill` maps the 0..1000 box onto the whole picture (the
+        // default keeps it square, which drew off the pointer), and Slint
+        // insets a path by half its stroke: grow it by that much each side
+        // so the line lands under the pointer.
         if ComposerState.tool == "draw": Path {
-            width: parent.width;
-            height: parent.height;
+            property <length> sw: max(2px, min(root.fit-w, root.fit-h) * 0.012);
+            x: -self.sw / 2;
+            y: -self.sw / 2;
+            width: parent.width + self.sw;
+            height: parent.height + self.sw;
             viewbox-width: 1000;
             viewbox-height: 1000;
+            fit: fill;
             commands: ComposerState.live-stroke;
             stroke: ComposerState.color;
-            stroke-width: max(2px, min(root.fit-w, root.fit-h) * 0.012);
+            stroke-width: self.sw;
             stroke-line-cap: round;
             stroke-line-join: round;
             fill: transparent;
@@ -346,7 +357,7 @@ export component MediaComposer inherits Rectangle {
     // Videos, sound and documents: a card with the file's name.
     if !ComposerState.has-picture: Rectangle {
         x: (root.width - self.width) / 2;
-        y: root.bar-h + 12px + (root.area-h - self.height) / 2;
+        y: root.top-h + root.bar-h + 12px + (root.area-h - self.height) / 2;
         width: 320px;
         height: 200px;
         border-radius: 22px;

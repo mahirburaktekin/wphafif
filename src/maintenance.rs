@@ -516,3 +516,66 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+/// The UI thread's last sign of life (unix milliseconds), for the hang
+/// watchdog.
+static UI_BEAT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// Notes where the UI thread is stuck when it stops answering. A timer on
+/// the UI thread beats every second; a watcher thread that sees no beat for
+/// `HANG_AFTER` writes a `sample` of the process (macOS: every thread's
+/// stack, function names only) to `crashes/hang-*.log`, once per hang, so a
+/// freeze the user had to force-quit leaves a trace. Elsewhere it only logs.
+pub fn watch_hangs(dir: &Path) {
+    const HANG_AFTER: i64 = 8_000;
+    UI_BEAT.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+    let timer = slint::Timer::default();
+    timer.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(1), || {
+        UI_BEAT.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+    });
+    // Lives as long as the app.
+    std::mem::forget(timer);
+    let dir = crash_dir(dir);
+    std::thread::Builder::new()
+        .name("hang-watch".into())
+        .spawn(move || {
+            let mut reported = false;
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let quiet = now_ms() - UI_BEAT.load(std::sync::atomic::Ordering::Relaxed);
+                if quiet < HANG_AFTER {
+                    if reported {
+                        log::warn!("UI thread answers again");
+                    }
+                    reported = false;
+                    continue;
+                }
+                if reported {
+                    continue;
+                }
+                reported = true;
+                log::error!("UI thread stuck for {} s", quiet / 1000);
+                #[cfg(target_os = "macos")]
+                {
+                    let _ = std::fs::create_dir_all(&dir);
+                    let file = dir.join(format!("hang-{}.log", chrono::Utc::now().format("%Y%m%d-%H%M%S")));
+                    let done = std::process::Command::new("/usr/bin/sample")
+                        .arg(std::process::id().to_string())
+                        .arg("3")
+                        .arg("-file")
+                        .arg(&file)
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .status();
+                    log::error!("hang sample: {} ({done:?})", file.display());
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = &dir;
+            }
+        })
+        .ok();
+}

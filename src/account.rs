@@ -63,6 +63,7 @@ pub fn show_logged_out(s: &Shared, wiped: bool, confirmed: bool) {
         }
     };
     *s.current.lock().unwrap() = String::new();
+    s.data.lock().unwrap().open.clear();
     s.ui_do(move |app| {
         app.set_current_chat_id("".into());
         app.set_show_settings(false);

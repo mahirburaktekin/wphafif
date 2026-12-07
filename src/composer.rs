@@ -430,6 +430,13 @@ fn edit(app: &AppWindow, f: impl FnOnce(&mut Item) -> bool) {
     }
 }
 
+/// Closes the screen when `chat` is not the chat it is sending to.
+pub fn chat_opened(app: &AppWindow, chat: &str) {
+    if SCREEN.with_borrow(|s| s.as_ref().is_some_and(|x| x.chat != chat)) {
+        close(app);
+    }
+}
+
 pub fn close(app: &AppWindow) {
     SCREEN.with_borrow_mut(|s| *s = None);
     let g = app.global::<ComposerState>();

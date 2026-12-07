@@ -2128,3 +2128,57 @@ fn message_text_can_be_selected_with_the_mouse() {
     // not a click on the bubble: no reply, no menu.
     assert_eq!(t.app.get_reply_id(), "");
 }
+
+#[test]
+fn opening_another_chat_while_the_composer_is_open() {
+    use slint::platform::Key;
+    let t = setup("main");
+    let pic = t._dir.join("p.png");
+    image::RgbaImage::from_pixel(40, 30, image::Rgba([200, 10, 10, 255])).save(&pic).unwrap();
+    crate::composer::add(&t.app, DM, vec![(pic, "media".into())]);
+    let g = t.app.global::<crate::ComposerState>();
+    assert!(g.get_open());
+    // A notification click opens another chat under the screen.
+    ui::open_chat(&t.app, &t.s, GROUP);
+    t.refresh();
+    assert_eq!(t.app.get_current_chat_id(), GROUP);
+    // The screen was for the chat left: it closes, as in WhatsApp.
+    assert!(!g.get_open(), "composer still open for the chat left");
+    // Reopening the same chat keeps it.
+    let pic = t._dir.join("q.png");
+    image::RgbaImage::from_pixel(40, 30, image::Rgba([10, 200, 10, 255])).save(&pic).unwrap();
+    crate::composer::add(&t.app, GROUP, vec![(pic, "media".into())]);
+    ui::open_chat(&t.app, &t.s, GROUP);
+    assert!(g.get_open());
+    t.keys(&[], Key::Escape);
+    assert!(!g.get_open(), "Esc closes it");
+}
+
+#[test]
+fn new_messages_keep_a_scrolled_back_view_in_place() {
+    let t = setup("long");
+    ui::open_chat(&t.app, &t.s, DM);
+    let first = |t: &Ui| t.app.get_messages().row_data(0).unwrap().id.to_string();
+    let oldest = t.s.data.lock().unwrap().chats[DM].msgs[0].id.clone();
+    // Scroll all the way back (pages are spaced like real scrolling).
+    for _ in 0..12 {
+        if first(&t) == oldest {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(260));
+        t.app.invoke_load_older();
+    }
+    assert_eq!(first(&t), oldest);
+    assert!(t.app.get_windowed(), "the window slid back");
+    let shown = t.app.get_messages().row_count();
+    // A busy chat: more new messages than a chat keeps in memory.
+    let now = chrono::Utc::now().timestamp();
+    for k in 0..300 {
+        let m = store::Msg { id: format!("new-{k}"), text: format!("yeni {k}"), ts: now + k, ..Default::default() };
+        t.s.data.lock().unwrap().add_msg(DM, m);
+    }
+    t.refresh();
+    assert_eq!(first(&t), oldest, "the view stays where it was");
+    assert_eq!(t.app.get_messages().row_count(), shown);
+    assert!(t.app.get_windowed());
+}

@@ -435,6 +435,12 @@ pub struct Data {
     /// Stored apart on disk; see [`crate::db`].
     #[serde(default)]
     pub chats: HashMap<String, Chat>,
+    /// The chat open on screen. [`Self::add_msg`] never trims it: the user
+    /// may have scrolled far back, and dropping the rows on screen threw
+    /// the view thousands of messages away. `trim_memory` shrinks it once
+    /// another chat is open.
+    #[serde(skip)]
+    pub open: String,
     /// Push names learned from history sync and incoming messages, by JID.
     #[serde(default)]
     pub names: HashMap<String, String>,
@@ -687,16 +693,24 @@ impl Data {
         if msg.from_me && msg.expires == 0 && chat.ephemeral > 0 && msg.id.starts_with("local-") {
             msg.expires = msg.ts + chat.ephemeral as i64;
         }
-        if chat.msgs.iter().rev().take(200).any(|m| m.id == msg.id) {
+        let out_of_order = chat.msgs.last().is_some_and(|l| l.ts > msg.ts);
+        // New messages are checked against the newest; older ones (history
+        // from the phone) against the whole chat, scrolled-back part too.
+        let dup = if out_of_order {
+            chat.msgs.iter().any(|m| m.id == msg.id)
+        } else {
+            chat.msgs.iter().rev().take(200).any(|m| m.id == msg.id)
+        };
+        if dup {
             return false;
         }
         chat.last_ts = chat.last_ts.max(msg.ts);
-        let out_of_order = chat.msgs.last().is_some_and(|l| l.ts > msg.ts);
         chat.msgs.push(msg);
         if out_of_order {
             chat.msgs.sort_by_key(|m| m.ts);
         }
-        if chat.msgs.len() > MAX_MESSAGES_PER_CHAT {
+        if chat.msgs.len() > MAX_MESSAGES_PER_CHAT && chat_id != self.open {
+            let chat = self.chats.get_mut(chat_id).expect("just added");
             let extra = chat.msgs.len() - MAX_MESSAGES_PER_CHAT;
             let dropped: Vec<Msg> = chat.msgs.drain(..extra).collect();
             self.spill.extend(dropped.into_iter().map(|m| (chat_id.to_string(), m)));
