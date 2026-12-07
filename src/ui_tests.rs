@@ -2153,3 +2153,32 @@ fn opening_another_chat_while_the_composer_is_open() {
     t.keys(&[], Key::Escape);
     assert!(!g.get_open(), "Esc closes it");
 }
+
+#[test]
+fn new_messages_keep_a_scrolled_back_view_in_place() {
+    let t = setup("long");
+    ui::open_chat(&t.app, &t.s, DM);
+    let first = |t: &Ui| t.app.get_messages().row_data(0).unwrap().id.to_string();
+    let oldest = t.s.data.lock().unwrap().chats[DM].msgs[0].id.clone();
+    // Scroll all the way back (pages are spaced like real scrolling).
+    for _ in 0..12 {
+        if first(&t) == oldest {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(260));
+        t.app.invoke_load_older();
+    }
+    assert_eq!(first(&t), oldest);
+    assert!(t.app.get_windowed(), "the window slid back");
+    let shown = t.app.get_messages().row_count();
+    // A busy chat: more new messages than a chat keeps in memory.
+    let now = chrono::Utc::now().timestamp();
+    for k in 0..300 {
+        let m = store::Msg { id: format!("new-{k}"), text: format!("yeni {k}"), ts: now + k, ..Default::default() };
+        t.s.data.lock().unwrap().add_msg(DM, m);
+    }
+    t.refresh();
+    assert_eq!(first(&t), oldest, "the view stays where it was");
+    assert_eq!(t.app.get_messages().row_count(), shown);
+    assert!(t.app.get_windowed());
+}

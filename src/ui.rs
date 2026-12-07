@@ -229,6 +229,20 @@ impl Shared {
     }
 }
 
+/// One past the newest message of the window (`to_id`), by id, else by
+/// its time when the message is no longer there; the whole chat without a
+/// window.
+fn window_end(m: &Models, msgs: &[store::Msg]) -> usize {
+    let Some(id) = m.to_id.as_ref() else { return msgs.len() };
+    if let Some(i) = msgs.iter().rposition(|x| x.id == *id) {
+        return i + 1;
+    }
+    match msgs.iter().rposition(|x| x.ts <= m.to_ts) {
+        Some(i) => i + 1,
+        None => msgs.len().min(1),
+    }
+}
+
 #[derive(Default)]
 struct Models {
     chats: Rc<VecModel<ChatItem>>,
@@ -244,6 +258,10 @@ struct Models {
     /// The newest message on screen when the window was slid up past
     /// `MAX_SHOWN` rows; None shows the chat up to its newest message.
     to_id: Option<String>,
+    /// The time of `to_id`'s message: if that message leaves memory (or is
+    /// deleted), the window stays at that time instead of jumping to the
+    /// newest messages.
+    to_ts: i64,
     toast_timer: Option<slint::Timer>,
     typing_timer: Option<slint::Timer>,
     draft_timer: Option<slint::Timer>,
@@ -711,13 +729,10 @@ fn slide_window(chat: &str, s: &Arc<Shared>, by: isize) {
     let data = s.data.lock().unwrap();
     let Some(c) = data.chats.get(chat) else { return };
     MODELS.with_borrow_mut(|m| {
-        let end = m
-            .to_id
-            .as_ref()
-            .and_then(|id| c.msgs.iter().rposition(|x| x.id == *id))
-            .map_or(c.msgs.len(), |i| i + 1);
+        let end = window_end(m, &c.msgs);
         let new_end = (end as isize + by).clamp(1, c.msgs.len() as isize) as usize;
         m.to_id = (new_end < c.msgs.len()).then(|| c.msgs[new_end - 1].id.clone());
+        m.to_ts = c.msgs[new_end - 1].ts;
         if by < 0 {
             m.limit = m.limit.saturating_sub(end - new_end).max(PAGE);
         } else {
@@ -1192,6 +1207,7 @@ pub fn open_chat(app: &AppWindow, s: &Arc<Shared>, id: &str) {
     // one left, so it goes, as in WhatsApp.
     crate::composer::chat_opened(app, id);
     *s.current.lock().unwrap() = id.to_string();
+    s.data.lock().unwrap().open = id.to_string();
     crate::notify::seen(id);
     app.set_current_chat_id(id.into());
     MODELS.with_borrow_mut(|m| {
@@ -1268,6 +1284,7 @@ pub fn show_message(app: &AppWindow, s: &Arc<Shared>, chat: &str, id: &str, ts: 
         let end = (idx + PAGE / 2).min(c.msgs.len() - 1);
         MODELS.with_borrow_mut(|m| {
             m.to_id = (end + 1 < c.msgs.len()).then(|| c.msgs[end].id.clone());
+            m.to_ts = c.msgs[end].ts;
             m.limit = PAGE;
             m.chat_start = None;
         });
@@ -1670,6 +1687,7 @@ pub fn chat_action(app: &AppWindow, s: &Arc<Shared>, action: &str, id: &str) {
             if app.get_current_chat_id() == id {
                 app.set_current_chat_id("".into());
                 *s.current.lock().unwrap() = String::new();
+                s.data.lock().unwrap().open.clear();
                 clear_compose(app);
             }
             s.send(Cmd::DeleteChat { chat });
@@ -1814,19 +1832,22 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
         if m.shown.0 == key.0 && m.shown.2 != key.2 && chat.msgs.last().is_some_and(|x| x.from_me) {
             m.to_id = None;
         }
-        let end = m
-            .to_id
-            .as_ref()
-            .and_then(|id| chat.msgs.iter().rposition(|x| x.id == *id))
-            .map_or(chat.msgs.len(), |i| i + 1);
+        let end = window_end(m, &chat.msgs);
         if end == chat.msgs.len() {
             m.to_id = None;
+        } else if m.to_id.as_ref().is_some_and(|id| chat.msgs[end - 1].id != *id) {
+            // Its message is gone: the window holds on to the one shown
+            // in its place.
+            m.to_id = Some(chat.msgs[end - 1].id.clone());
         }
         app.set_windowed(m.to_id.is_some());
         // The first unread message and a few before it are on screen.
         let mark = m.unread_mark.clone().filter(|(c, _, _)| *c == chat.id);
         let mark_at = mark.as_ref().and_then(|(_, id, _)| chat.msgs.iter().position(|x| x.id == *id));
-        if let Some(i) = mark_at {
+        // Only for the first page: once older pages were added, growing it
+        // again on every refresh slid rows in above the view and pushed it
+        // up by ~30 messages a page.
+        if let Some(i) = mark_at.filter(|_| m.to_id.is_none() && m.limit <= PAGE) {
             m.limit = m.limit.max((chat.msgs.len() - i + 3).min(UNREAD_PAGE_MAX));
         }
         let from = end.saturating_sub(m.limit);

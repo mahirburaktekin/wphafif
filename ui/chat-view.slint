@@ -1369,11 +1369,14 @@ export component ChatView inherits VerticalLayout {
         }
     }
 
+    // When the list last moved, so a tap that only stops it is not a click.
+    property <duration> last-scroll: -10s;
     window := Glass {
         vertical-stretch: 1;
 
         scroller := ScrollView {
             scrolled => {
+                root.last-scroll = animation-tick();
                 root.follow = root.at-bottom;
                 if self.content-y >= -40px && self.content-height > self.visible-height {
                     root.load-older();
@@ -1435,7 +1438,15 @@ export component ChatView inherits VerticalLayout {
                                 group: root.chat.group;
                                 max-bubble-width: scroller.visible-width * 0.66;
                                 selecting: SelectState.active;
-                                action(a, extra) => { root.msg-action(a, m.id, extra); }
+                                action(a, extra) => {
+                                    // A tap that stops a trackpad scroll lands on whatever
+                                    // is under the pointer: on a quote it went to the
+                                    // replied message, thousands of messages back.
+                                    if a == "goto-quote" && animation-tick() - root.last-scroll < 500ms {
+                                        return;
+                                    }
+                                    root.msg-action(a, m.id, extra);
+                                }
                             }
                         }
                         // Selection mode: a click anywhere on the row picks
