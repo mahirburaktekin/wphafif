@@ -1769,7 +1769,13 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch, client: &Arc<Client>) {
                     } else {
                         chat.display_name()
                     };
-                    notify.push((chat_id.clone(), title, shown));
+                    // The sender's picture, else the chat's (a group's).
+                    let media = s.media_dir();
+                    let image = [sender_id.as_str(), chat_id.as_str()]
+                        .into_iter()
+                        .map(|c| crate::ui::avatar_path(&media, c))
+                        .find(|p| p.exists());
+                    notify.push((chat_id.clone(), title, shown, image));
                 }
             }
         }
@@ -1789,8 +1795,8 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch, client: &Arc<Client>) {
     for (chat, id) in translate_now {
         s.send(Cmd::Translate { chat, id });
     }
-    for (chat, title, text) in notify {
-        crate::notify::message(&chat, title, &text);
+    for (chat, title, text, image) in notify {
+        crate::notify::message(&chat, title, &text, image);
     }
     for chat in answer {
         crate::ai::on_incoming(s, &chat);
