@@ -84,6 +84,52 @@ fn default_cap() -> u32 {
     30
 }
 
+// How much of the chats goes to the model. More context helps the model
+// but every message costs tokens (money, time), so the user picks.
+pub const REPLY_CONTEXT: (u32, u32, u32) = (5, 30, 500);
+pub const ASSISTANT_CONTEXT: (u32, u32, u32) = (5, 80, 500);
+pub const PERSONA_MSGS: (u32, u32, u32) = (20, 200, 2000);
+pub const PERSONA_CHARS: (u32, u32, u32) = (1_000, 10_000, 200_000);
+/// A long message in full text mode is cut here, so one pasted essay
+/// cannot eat the whole budget.
+pub const FULL_TEXT_MAX_CHARS: usize = 2_000;
+
+fn default_reply_ctx() -> u32 {
+    REPLY_CONTEXT.1
+}
+fn default_assistant_ctx() -> u32 {
+    ASSISTANT_CONTEXT.1
+}
+fn default_persona_msgs() -> u32 {
+    PERSONA_MSGS.1
+}
+fn default_persona_chars() -> u32 {
+    PERSONA_CHARS.1
+}
+
+/// `v` kept inside the (min, default, max) bounds.
+pub fn clamp(v: i64, b: (u32, u32, u32)) -> u32 {
+    v.clamp(b.0 as i64, b.2 as i64) as u32
+}
+
+/// Reads a number the user typed; anything else gives `fallback`.
+pub fn parse_count(text: &str, b: (u32, u32, u32), fallback: u32) -> u32 {
+    let digits: String = text.chars().filter(|c| c.is_ascii_digit()).collect();
+    match digits.parse::<i64>() {
+        Ok(v) => clamp(v, b),
+        Err(_) => clamp(fallback as i64, b),
+    }
+}
+
+/// What a prompt takes from a chat.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Context {
+    /// Last messages of the chat sent along.
+    pub msgs: usize,
+    /// Each message whole instead of its first line.
+    pub full_text: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
@@ -112,6 +158,20 @@ pub struct Config {
     /// Times of recent auto-replies, kept so restarts do not reset limits.
     #[serde(default)]
     pub sent: Vec<(String, i64)>,
+    /// Messages sent along for a suggestion or auto-reply.
+    #[serde(default = "default_reply_ctx")]
+    pub reply_context: u32,
+    /// Messages sent along for an assistant panel request.
+    #[serde(default = "default_assistant_ctx")]
+    pub assistant_context: u32,
+    /// Own messages and characters at most read for the persona.
+    #[serde(default = "default_persona_msgs")]
+    pub persona_msgs: u32,
+    #[serde(default = "default_persona_chars")]
+    pub persona_chars: u32,
+    /// Send every message whole, not only its first line.
+    #[serde(default)]
+    pub full_text: bool,
 }
 
 impl Default for Config {
@@ -126,6 +186,11 @@ impl Default for Config {
             min_gap_secs: default_gap(),
             daily_cap: default_cap(),
             sent: Vec::new(),
+            reply_context: default_reply_ctx(),
+            assistant_context: default_assistant_ctx(),
+            persona_msgs: default_persona_msgs(),
+            persona_chars: default_persona_chars(),
+            full_text: false,
         }
     }
 }
@@ -137,7 +202,24 @@ impl Config {
         if cfg.model.trim() == OLD_DEFAULT_MODEL {
             cfg.model = DEFAULT_MODEL.into();
         }
+        cfg.clamp_counts();
         cfg
+    }
+
+    /// Puts hand-edited or old values back inside their bounds.
+    pub fn clamp_counts(&mut self) {
+        self.reply_context = clamp(self.reply_context as i64, REPLY_CONTEXT);
+        self.assistant_context = clamp(self.assistant_context as i64, ASSISTANT_CONTEXT);
+        self.persona_msgs = clamp(self.persona_msgs as i64, PERSONA_MSGS);
+        self.persona_chars = clamp(self.persona_chars as i64, PERSONA_CHARS);
+    }
+
+    pub fn reply_ctx(&self) -> Context {
+        Context { msgs: self.reply_context as usize, full_text: self.full_text }
+    }
+
+    pub fn assistant_ctx(&self) -> Context {
+        Context { msgs: self.assistant_context as usize, full_text: self.full_text }
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -487,10 +569,6 @@ impl Llm for Canned {
 
 // ---------------------------------------------------------------- persona
 
-/// Enough to catch a style; more only makes the call slow.
-pub const PERSONA_MAX_MSGS: usize = 200;
-pub const PERSONA_MAX_CHARS: usize = 10_000;
-
 /// The user's own text messages, newest first, for the style profile.
 pub fn own_samples(data: &Data, max_msgs: usize, max_chars: usize) -> Vec<String> {
     let mut all: Vec<(&Msg, bool)> = data
@@ -577,9 +655,23 @@ Sık kullandığı ifadeler; Örnek cümleler (3-5 tane, onun ağzından, yeni y
 
 // -------------------------------------------------------------- transcript
 
-/// The last `n` messages of a chat as "[HH:MM] Name: text" lines.
-pub fn transcript(data: &Data, chat: &Chat, n: usize) -> String {
-    let start = chat.msgs.len().saturating_sub(n);
+/// What the model sees of one message: its first line, or the whole
+/// text (cut at FULL_TEXT_MAX_CHARS) when `full`.
+pub fn msg_text(m: &Msg, full: bool) -> String {
+    if !full || m.deleted || m.voice || m.text.trim().is_empty() {
+        return m.preview();
+    }
+    let text = m.text.trim();
+    if text.chars().count() > FULL_TEXT_MAX_CHARS {
+        format!("{}…", text.chars().take(FULL_TEXT_MAX_CHARS).collect::<String>())
+    } else {
+        text.to_string()
+    }
+}
+
+/// The last `ctx.msgs` messages of a chat as "[HH:MM] Name: text" lines.
+pub fn transcript(data: &Data, chat: &Chat, ctx: Context) -> String {
+    let start = chat.msgs.len().saturating_sub(ctx.msgs);
     chat.msgs[start..]
         .iter()
         .filter(|m| !m.deleted)
@@ -589,7 +681,7 @@ pub fn transcript(data: &Data, chat: &Chat, n: usize) -> String {
                 .map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string())
                 .unwrap_or_default();
             let quote = m.quote.as_ref().map(|q| format!(" (yanıtladığı: \"{}\")", q.text)).unwrap_or_default();
-            format!("[{time}] {who}: {}{quote}", m.preview().replace('\n', " ⏎ "))
+            format!("[{time}] {who}: {}{quote}", msg_text(m, ctx.full_text).replace('\n', " ⏎ "))
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -603,7 +695,7 @@ fn persona_block(persona: &str) -> String {
     }
 }
 
-pub fn reply_prompt(data: &Data, chat: &Chat, persona: &str) -> Prompt {
+pub fn reply_prompt(data: &Data, chat: &Chat, persona: &str, ctx: Context) -> Prompt {
     let system = format!(
         "WhatsApp'ta kullanıcının yerine, onun ağzından yanıt yazıyorsun. Konuşmada kullanıcı \"Ben\" olarak geçiyor.\n\
 {}\n\n\
@@ -618,12 +710,12 @@ bot olup olmadığını soruyorsa sadece {SKIP} yaz.",
     let user = format!(
         "Sohbet: {}\n\n{}\n\nSon mesajlara \"Ben\" olarak yanıt yaz.",
         chat.display_name(),
-        transcript(data, chat, 30)
+        transcript(data, chat, ctx)
     );
     Prompt::new(system, user, 0.8)
 }
 
-pub fn assistant_prompt(data: &Data, chat: &Chat, persona: &str, ask: &str) -> Prompt {
+pub fn assistant_prompt(data: &Data, chat: &Chat, persona: &str, ask: &str, ctx: Context) -> Prompt {
     let system = format!(
         "Kullanıcının kişisel WhatsApp asistanısın. Aşağıda bir sohbetin dökümü var; kullanıcı \"Ben\" olarak geçiyor. \
 Soruları bu döküme dayanarak, Türkçe ve kısa yanıtla. Kullanıcı adına mesaj yazman istenirse sadece mesaj metnini ver.\n{}",
@@ -637,7 +729,7 @@ Soruları bu döküme dayanarak, Türkçe ve kısa yanıtla. Kullanıcı adına 
         "meaning" => "Karşı tarafın son mesajlarında ne demek istediğini ve ne beklediğini kısaca açıkla.".to_string(),
         other => other.to_string(),
     };
-    let user = format!("Sohbet: {}\n\n{}\n\nİstek: {task}", chat.display_name(), transcript(data, chat, 80));
+    let user = format!("Sohbet: {}\n\n{}\n\nİstek: {task}", chat.display_name(), transcript(data, chat, ctx));
     Prompt::new(system, user, 0.6)
 }
 
@@ -842,9 +934,9 @@ pub fn on_incoming(s: &Arc<Shared>, chat: &str) {
 
 /// One auto-reply decision for `chat`. Returns why nothing was sent.
 pub fn auto_reply(s: &Arc<Shared>, chat_id: &str, now: i64) -> Result<(), String> {
-    let (mode, persona) = {
+    let (mode, persona, ctx) = {
         let cfg = s.ai.cfg.lock().unwrap();
-        (cfg.mode(chat_id), cfg.persona.clone())
+        (cfg.mode(chat_id), cfg.persona.clone(), cfg.reply_ctx())
     };
     let prompt = {
         let data = s.data.lock().unwrap();
@@ -856,7 +948,7 @@ pub fn auto_reply(s: &Arc<Shared>, chat_id: &str, now: i64) -> Result<(), String
         if mode == Mode::Auto && chat.is_group() {
             return Err("grup".into());
         }
-        reply_prompt(&data, chat, &persona)
+        reply_prompt(&data, chat, &persona, ctx)
     };
     match mode {
         Mode::Off => return Err("kapalı".into()),
@@ -910,7 +1002,11 @@ fn background<T: Send + 'static>(
 }
 
 pub fn build_persona(s: &Arc<Shared>) {
-    let samples = own_samples(&s.data.lock().unwrap(), PERSONA_MAX_MSGS, PERSONA_MAX_CHARS);
+    let (max_msgs, max_chars) = {
+        let cfg = s.ai.cfg.lock().unwrap();
+        (cfg.persona_msgs as usize, cfg.persona_chars as usize)
+    };
+    let samples = own_samples(&s.data.lock().unwrap(), max_msgs, max_chars);
     if samples.len() < 5 {
         set_status(s, "Kişilik için yeterli mesaj yok (en az 5 gönderilmiş mesaj gerekir).");
         return;
@@ -944,11 +1040,14 @@ fn set_status(s: &Shared, text: &str) {
 
 pub fn ask(s: &Arc<Shared>, chat_id: &str, ask: &str) {
     let Some(llm) = s.ai.llm() else { return };
-    let persona = s.ai.cfg.lock().unwrap().persona.clone();
+    let (persona, ctx) = {
+        let cfg = s.ai.cfg.lock().unwrap();
+        (cfg.persona.clone(), cfg.assistant_ctx())
+    };
     let prompt = {
         let data = s.data.lock().unwrap();
         let Some(chat) = data.chats.get(chat_id) else { return };
-        assistant_prompt(&data, chat, &persona, ask)
+        assistant_prompt(&data, chat, &persona, ask, ctx)
     };
     let shown = match ask {
         "summary" => "Sohbeti özetle",
@@ -1066,6 +1165,11 @@ fn load_settings_into_ui(app: &AppWindow, s: &Shared) {
     g.set_persona(cfg.persona.clone().into());
     g.set_min_gap(cfg.min_gap_secs as i32);
     g.set_daily_cap(cfg.daily_cap as i32);
+    g.set_reply_context(cfg.reply_context.to_string().into());
+    g.set_assistant_context(cfg.assistant_context.to_string().into());
+    g.set_persona_msgs(cfg.persona_msgs.to_string().into());
+    g.set_persona_chars(cfg.persona_chars.to_string().into());
+    g.set_full_text(cfg.full_text);
 }
 
 use slint::Model;
@@ -1090,7 +1194,14 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
             cfg.persona = g.get_persona().to_string();
             cfg.min_gap_secs = g.get_min_gap().max(30) as i64;
             cfg.daily_cap = g.get_daily_cap().max(1) as u32;
+            cfg.reply_context = parse_count(&g.get_reply_context(), REPLY_CONTEXT, cfg.reply_context);
+            cfg.assistant_context = parse_count(&g.get_assistant_context(), ASSISTANT_CONTEXT, cfg.assistant_context);
+            cfg.persona_msgs = parse_count(&g.get_persona_msgs(), PERSONA_MSGS, cfg.persona_msgs);
+            cfg.persona_chars = parse_count(&g.get_persona_chars(), PERSONA_CHARS, cfg.persona_chars);
+            cfg.full_text = g.get_full_text();
         }
+        // Show what was kept, e.g. 1000 typed becomes 500.
+        load_settings_into_ui(&app, &s);
         s.ai.save();
         g.set_settings_open(false);
         crate::ui::show_toast(&app, "Asistan ayarları kaydedildi");
@@ -1510,13 +1621,14 @@ data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"buluşma.\"}]},\"fin
         let mut d = Data::default();
         let c = chat("a@s.whatsapp.net", samples.iter().enumerate().map(|(i, t)| m(&i.to_string(), true, t, i as i64)).collect());
         d.chats.insert(c.id.clone(), c);
-        let picked = own_samples(&d, PERSONA_MAX_MSGS, PERSONA_MAX_CHARS);
-        assert!(picked.len() <= PERSONA_MAX_MSGS);
-        assert!(picked.iter().map(|s| s.chars().count() + 1).sum::<usize>() <= PERSONA_MAX_CHARS);
+        let (max_msgs, max_chars) = (PERSONA_MSGS.1 as usize, PERSONA_CHARS.1 as usize);
+        let picked = own_samples(&d, max_msgs, max_chars);
+        assert!(picked.len() <= max_msgs);
+        assert!(picked.iter().map(|s| s.chars().count() + 1).sum::<usize>() <= max_chars);
         let p = persona_prompt(&picked);
         assert_eq!(p.timeout_secs, PERSONA_TIMEOUT_SECS);
         assert_eq!(p.thinking.as_deref(), Some("low"));
-        let r = reply_prompt(&d, &d.chats["a@s.whatsapp.net"], "");
+        let r = reply_prompt(&d, &d.chats["a@s.whatsapp.net"], "", Config::default().reply_ctx());
         assert_eq!(r.timeout_secs, SHORT_TIMEOUT_SECS);
     }
 
@@ -1621,15 +1733,67 @@ data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"buluşma.\"}]},\"fin
         q.quote = Some(crate::store::Quote { id: "1".into(), sender: "Sen".into(), text: "yarın?".into() });
         let c = chat("a@s.whatsapp.net", vec![m("1", true, "yarın?", 100), q]);
         d.chats.insert(c.id.clone(), c.clone());
-        let p = reply_prompt(&d, &c, "kısa yazar, 😂 sever");
+        let p = reply_prompt(&d, &c, "kısa yazar, 😂 sever", Config::default().reply_ctx());
         assert!(p.system.contains("kısa yazar, 😂 sever"));
         assert!(p.system.contains(SKIP));
         assert!(p.user.contains("Ben: yarın?"));
         assert!(p.user.contains("Ayşe: geliyor musun (yanıtladığı: \"yarın?\")"));
-        let a = assistant_prompt(&d, &c, "", "summary");
+        let a = assistant_prompt(&d, &c, "", "summary", Config::default().assistant_ctx());
         assert!(a.user.contains("özetle"));
         assert!(a.system.contains("Kişilik profili yok"));
-        let free = assistant_prompt(&d, &c, "", "Ne zaman buluşuyoruz?");
+        let free = assistant_prompt(&d, &c, "", "Ne zaman buluşuyoruz?", Config::default().assistant_ctx());
         assert!(free.user.ends_with("İstek: Ne zaman buluşuyoruz?"));
+    }
+
+    #[test]
+    fn context_counts_default_clamp_and_persist() {
+        let c = Config::default();
+        assert_eq!((c.reply_context, c.assistant_context, c.persona_msgs, c.persona_chars, c.full_text), (30, 80, 200, 10_000, false));
+        assert_eq!(clamp(0, REPLY_CONTEXT), 5);
+        assert_eq!(clamp(9999, ASSISTANT_CONTEXT), 500);
+        assert_eq!(clamp(120, REPLY_CONTEXT), 120);
+        assert_eq!(parse_count("1000", REPLY_CONTEXT, 30), 500);
+        assert_eq!(parse_count(" 45 ", REPLY_CONTEXT, 30), 45);
+        assert_eq!(parse_count("10.000", PERSONA_CHARS, 10_000), 10_000);
+        assert_eq!(parse_count("abc", REPLY_CONTEXT, 30), 30);
+        assert_eq!(parse_count("", PERSONA_MSGS, 1), 20);
+
+        let dir = std::env::temp_dir().join(format!("hafif-ai-ctx-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ai.json");
+        // Old files without the fields get the defaults.
+        std::fs::write(&path, r#"{"api_key":"k"}"#).unwrap();
+        assert_eq!(Config::load(&path).reply_context, 30);
+        // Hand-edited values out of bounds are pulled back.
+        std::fs::write(&path, r#"{"reply_context":1,"assistant_context":100000,"persona_msgs":5,"persona_chars":9}"#).unwrap();
+        let c = Config::load(&path);
+        assert_eq!((c.reply_context, c.assistant_context, c.persona_msgs, c.persona_chars), (5, 500, 20, 1_000));
+        let mut c = Config::default();
+        c.reply_context = 120;
+        c.full_text = true;
+        c.save(&path).unwrap();
+        let back = Config::load(&path);
+        assert_eq!(back.reply_context, 120);
+        assert!(back.full_text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn context_picks_message_count_and_full_text() {
+        let mut d = Data::default();
+        let msgs = (0..50).map(|i| m(&i.to_string(), false, &format!("satır {i}\nikinci {i}"), i as i64)).collect();
+        let c = chat("a@s.whatsapp.net", msgs);
+        d.chats.insert(c.id.clone(), c.clone());
+        let short = transcript(&d, &c, Context { msgs: 10, full_text: false });
+        assert_eq!(short.lines().count(), 10);
+        assert!(short.contains("satır 49") && !short.contains("satır 39") && !short.contains("ikinci"));
+        let full = transcript(&d, &c, Context { msgs: 10, full_text: true });
+        assert!(full.contains("satır 49 ⏎ ikinci 49"));
+        let p = reply_prompt(&d, &c, "", Context { msgs: 3, full_text: false });
+        assert!(p.user.contains("satır 47") && !p.user.contains("satır 46"));
+        let a = assistant_prompt(&d, &c, "", "summary", Context { msgs: 50, full_text: true });
+        assert!(a.user.contains("satır 0 ⏎ ikinci 0"));
+        let long = m("x", false, &"a".repeat(FULL_TEXT_MAX_CHARS + 50), 0);
+        assert_eq!(msg_text(&long, true).chars().count(), FULL_TEXT_MAX_CHARS + 1);
     }
 }

@@ -28,6 +28,13 @@ export global AiState {
     // Seconds between two auto-replies in one chat, and replies per day.
     in-out property <int> min-gap: 120;
     in-out property <int> daily-cap: 30;
+    // How much of the chats goes to the model; typed as text, Rust keeps
+    // them inside their bounds on save.
+    in-out property <string> reply-context: "30";
+    in-out property <string> assistant-context: "80";
+    in-out property <string> persona-msgs: "200";
+    in-out property <string> persona-chars: "10000";
+    in-out property <bool> full-text;
     callback save-settings();
     // Picks another provider; Rust fills in its key and model.
     callback provider-changed(string);
@@ -128,6 +135,35 @@ component Field inherits Rectangle {
     border-width: 1px;
     border-color: Look.edge-soft;
     @children
+}
+
+// A small number box with a few quick picks next to it.
+component CountRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> unit;
+    in property <[int]> picks;
+    in-out property <string> value;
+    spacing: 6px;
+    Text { text: root.label; color: Look.muted; font-size: 12px; vertical-alignment: center; min-width: 150px; }
+    Field {
+        height: 30px;
+        width: 84px;
+        LineEdit {
+            x: 2px;
+            width: parent.width - 4px;
+            input-type: number;
+            text <=> root.value;
+            accessible-label: root.label;
+        }
+    }
+    Text { text: root.unit; color: Look.faint; font-size: 11px; vertical-alignment: center; }
+    for v in root.picks: Pill {
+        height: 26px;
+        label: v;
+        active: root.value == v;
+        clicked => { root.value = v; }
+    }
+    Rectangle { horizontal-stretch: 1; }
 }
 
 component Heading inherits Text {
@@ -389,6 +425,13 @@ export component AiSettings inherits Rectangle {
                 Pill { label: "Kapat"; clicked => { AiState.settings-open = false; } }
             }
 
+            // Scrolls when the window is too short for every section.
+            ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+            spacing: 14px;
+            padding-right: 10px;
+
             VerticalLayout {
                 spacing: 6px;
                 Heading { text: "SAĞLAYICI"; }
@@ -492,6 +535,33 @@ export component AiSettings inherits Rectangle {
 
             VerticalLayout {
                 spacing: 6px;
+                Heading { text: "YAPAY ZEKÂYA GİDEN MESAJLAR"; }
+                CountRow { label: "Öneri / oto-yanıt"; unit: "son mesaj"; picks: [10, 30, 100]; value <=> AiState.reply-context; }
+                CountRow { label: "Asistan paneli"; unit: "son mesaj"; picks: [30, 80, 200]; value <=> AiState.assistant-context; }
+                CountRow { label: "Kişilik: en çok"; unit: "mesajım"; picks: [100, 200, 500]; value <=> AiState.persona-msgs; }
+                CountRow { label: "Kişilik: en çok"; unit: "karakter"; picks: [5000, 10000, 30000]; value <=> AiState.persona-chars; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text { text: "Mesaj metni"; color: Look.muted; font-size: 12px; vertical-alignment: center; min-width: 150px; }
+                    Pill { height: 26px; label: "Sadece ilk satır"; active: !AiState.full-text; clicked => { AiState.full-text = false; } }
+                    Pill { height: 26px; label: "Tam metin"; active: AiState.full-text; clicked => { AiState.full-text = true; } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Text {
+                    // ~25 tokens a line, ~60 for a whole message: rough, only to show the scale.
+                    property <int> per: AiState.full-text ? 60 : 25;
+                    text: "Daha çok mesaj daha iyi bağlam demek ama her istek daha çok token (ücret) harcar ve yavaşlar. "
+                        + "Tahmini: öneri başına ~" + Math.round(AiState.reply-context.to-float() * per / 100) / 10 + " bin, "
+                        + "asistan isteği başına ~" + Math.round(AiState.assistant-context.to-float() * per / 100) / 10 + " bin token. "
+                        + "Sınırlar: sohbet 5-500 mesaj, kişilik 20-2000 mesaj ve 1000-200000 karakter.";
+                    color: Look.faint;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+
+            VerticalLayout {
+                spacing: 6px;
                 Heading { text: "OTO-YANIT SINIRLARI"; }
                 HorizontalLayout {
                     spacing: 6px;
@@ -511,6 +581,9 @@ export component AiSettings inherits Rectangle {
                         clicked => { AiState.daily-cap = c; }
                     }
                 }
+            }
+
+            }
             }
 
             HorizontalLayout {

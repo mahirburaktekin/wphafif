@@ -944,6 +944,8 @@ fn ai_groups_only_get_suggestions() {
 #[test]
 fn ai_settings_save_key_and_build_persona() {
     let t = setup("main");
+    // Tall enough that the settings page needs no scrolling.
+    t.app.window().set_size(slint::LogicalSize::new(1200., 1300.));
     t.click("Asistan ayarları aç");
     t.refresh();
     assert!(!t.by_label("Asistan ayarları").is_empty());
@@ -967,6 +969,31 @@ fn ai_settings_save_key_and_build_persona() {
     assert_eq!(cfg.persona, "Genel ton: samimi");
     assert_eq!(cfg.daily_cap, 10);
     assert_eq!(cfg.min_gap_secs, 120);
+}
+
+#[test]
+fn ai_context_counts_are_chosen_clamped_and_saved() {
+    let t = setup("main");
+    t.app.window().set_size(slint::LogicalSize::new(1200., 1300.));
+    t.click("Asistan ayarları aç");
+    t.refresh();
+    assert_eq!(t.ai().get_reply_context(), "30");
+    assert_eq!(t.ai().get_assistant_context(), "80");
+    assert!(!t.by_label("Öneri / oto-yanıt").is_empty());
+    t.click("Tam metin");
+    t.ai().set_reply_context("1000".into());
+    t.ai().set_assistant_context("abc".into());
+    t.ai().set_persona_msgs("500".into());
+    t.click("Kaydet");
+    let cfg = t.s.ai.cfg.lock().unwrap().clone();
+    assert_eq!(cfg.reply_context, 500);
+    assert_eq!(cfg.assistant_context, 80);
+    assert_eq!(cfg.persona_msgs, 500);
+    assert!(cfg.full_text);
+    // The field shows the value that was kept.
+    assert_eq!(t.ai().get_reply_context(), "500");
+    let saved = crate::ai::Config::load(&t._dir.join("ai.json"));
+    assert_eq!((saved.reply_context, saved.full_text), (500, true));
 }
 
 #[test]
