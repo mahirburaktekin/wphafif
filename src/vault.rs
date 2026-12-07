@@ -218,6 +218,31 @@ fn side_files(path: &Path) -> [PathBuf; 2] {
     [with("-wal"), with("-shm")]
 }
 
+/// Overwrites a plain file with zeros before deleting it, so the old
+/// unencrypted bytes are not left in free space for an undelete tool.
+/// Best effort: SSDs and copy-on-write file systems may still keep old
+/// blocks, so full-disk encryption is the only complete answer there.
+fn wipe(path: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let len = match std::fs::metadata(path) {
+        Ok(m) => m.len(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    {
+        let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
+        let zeros = vec![0u8; 1 << 20];
+        let mut left = len;
+        while left > 0 {
+            let n = left.min(zeros.len() as u64) as usize;
+            f.write_all(&zeros[..n])?;
+            left -= n as u64;
+        }
+        f.sync_all()?;
+    }
+    std::fs::remove_file(path)
+}
+
 fn sibling(path: &Path, suffix: &str) -> PathBuf {
     let mut s = path.as_os_str().to_owned();
     s.push(suffix);
@@ -237,7 +262,7 @@ pub fn encrypt_database(path: &Path, key: &Key) -> Result<bool, Error> {
         std::fs::rename(&backup, path)?;
     }
     if !path.exists() || !is_plain(path)? {
-        let _ = std::fs::remove_file(&backup);
+        let _ = wipe(&backup);
         return Ok(false);
     }
     let _ = std::fs::remove_file(&tmp);
@@ -267,10 +292,10 @@ pub fn encrypt_database(path: &Path, key: &Key) -> Result<bool, Error> {
     }
     std::fs::rename(path, &backup)?;
     for f in side_files(path) {
-        let _ = std::fs::remove_file(f);
+        let _ = wipe(&f);
     }
     std::fs::rename(&tmp, path)?;
-    std::fs::remove_file(&backup)?;
+    wipe(&backup)?;
     Ok(true)
 }
 
@@ -279,7 +304,7 @@ pub fn encrypt_database(path: &Path, key: &Key) -> Result<bool, Error> {
 pub fn encrypt_databases(dir: &Path, key: &Key) -> Result<usize, Error> {
     let mut done = 0;
     // The plain chat cache of versions before the database.
-    let _ = std::fs::remove_file(dir.join("chats.json.migrated"));
+    let _ = wipe(&dir.join("chats.json.migrated"));
     for name in DATABASES {
         if encrypt_database(&dir.join(name), key)? {
             log::info!("{name} encrypted");
@@ -534,6 +559,43 @@ mod tests {
         assert_eq!(conn.query_row("SELECT x FROM t", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
         assert!(!sibling(&db, ".plain").exists() && !sibling(&db, ".enc").exists());
         drop(conn);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn search_index_survives_encryption() {
+        let dir = tempdir("fts");
+        let db = dir.join("hafif.db");
+        {
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE messages (x TEXT);
+                 CREATE VIRTUAL TABLE messages_fts USING fts5(body, kind, tokenize = 'unicode61 remove_diacritics 2');
+                 INSERT INTO messages_fts (rowid, body, kind) VALUES (1, 'pizza soyleriz', '');",
+            )
+            .unwrap();
+        }
+        let key = Key(random());
+        assert!(encrypt_database(&db, &key).unwrap());
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(&key.pragma()).unwrap();
+        let hits: i64 = conn
+            .query_row("SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'pizza'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(hits, 1);
+        conn.execute("INSERT INTO messages_fts (rowid, body, kind) VALUES (2, 'yeni mesaj', '')", []).unwrap();
+        drop(conn);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn wipe_zeroes_then_deletes() {
+        let dir = tempdir("wipe");
+        let f = dir.join("x.plain");
+        std::fs::write(&f, vec![7u8; 3 << 20]).unwrap();
+        wipe(&f).unwrap();
+        assert!(!f.exists());
+        wipe(&f).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
