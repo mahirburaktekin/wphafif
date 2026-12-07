@@ -40,7 +40,8 @@ pub enum Cmd {
     FetchHistory { chat: String, id: String, from_me: bool, ts: i64 },
     OpenMedia { chat: String, id: String },
     /// `kind`: "document", "media", "audio" or "sticker-file".
-    SendFile { chat: String, path: PathBuf, kind: String },
+    /// `caption` goes under a photo, video or document ("" for none).
+    SendFile { chat: String, path: PathBuf, kind: String, caption: String },
     SendSticker { chat: String, id: String },
     FetchSticker { chat: String, id: String },
     /// Downloads a photo so its bubble shows it (see `media::download`).
@@ -480,8 +481,8 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
                 Ok(())
             }
             Cmd::OpenMedia { chat, id } => open_media(&s, &client, &chat, &id).await,
-            Cmd::SendFile { chat, path, kind } => {
-                crate::media::send_file(s.clone(), client, chat, path, kind).await;
+            Cmd::SendFile { chat, path, kind, caption } => {
+                crate::media::send_file(s.clone(), client, chat, path, kind, caption).await;
                 Ok(())
             }
             Cmd::SendSticker { chat, id } => {

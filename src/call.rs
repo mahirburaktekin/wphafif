@@ -396,7 +396,7 @@ async fn run(s: &Arc<Shared>, client: &Arc<Client>, act: Act, call: &Call) -> Re
             }
             let handle = b.start().await.map_err(|e| format!("Aranamadı: {e}"))?;
             let handle = Arc::new(handle);
-            with_live(|l| l.video = cam);
+            attach_video(s, cam);
             let call_id = handle.call_id().to_string();
             with_live(|l| {
                 l.handle = Some(handle.clone());
@@ -420,7 +420,7 @@ async fn run(s: &Arc<Shared>, client: &Arc<Client>, act: Act, call: &Call) -> Re
             }
             let handle = b.start().await.map_err(|e| format!("Açılamadı: {e}"))?;
             let handle = Arc::new(handle);
-            with_live(|l| l.video = cam);
+            attach_video(s, cam);
             with_live(|l| {
                 l.handle = Some(handle.clone());
                 l.audio = Some(audio);
@@ -786,11 +786,21 @@ async fn open_video(s: &Arc<Shared>) -> Arc<CallVideo> {
         s.toast("Kamera açılamadı");
     }
     let on = opened.is_ok();
-    s.ui_do(move |app| {
-        app.global::<CallState>().set_camera_on(on);
-        start_frames(&app);
-    });
+    s.ui_do(move |app| app.global::<CallState>().set_camera_on(on));
     v
+}
+
+/// Stores the call's video and starts copying its pictures to the screen.
+/// The copying must start after the video is stored: started earlier (it
+/// used to start when the camera opened, before the engine had placed the
+/// call), its first tick found no video and stopped for good, so no
+/// picture ever showed although frames were decoded.
+fn attach_video(s: &Arc<Shared>, cam: Option<Arc<CallVideo>>) {
+    let has = cam.is_some();
+    with_live(|l| l.video = cam);
+    if has {
+        s.ui_do(|app| start_frames(&app));
+    }
 }
 
 fn toggle_camera(s: &Arc<Shared>) {
@@ -806,10 +816,8 @@ async fn camera(s: &Arc<Shared>) {
         // Voice call: video starts now, as an upgrade the other side accepts.
         let v = open_video(s).await;
         let (src, sink) = v.ports();
-        with_live(|l| {
-            l.video = Some(v);
-            l.call.video = true;
-        });
+        with_live(|l| l.call.video = true);
+        attach_video(s, Some(v.clone()));
         if let Err(e) = h.start_video(src, sink).await {
             log::warn!("görüntüye geçilemedi: {e}");
             s.toast("Görüntülü aramaya geçilemedi");
