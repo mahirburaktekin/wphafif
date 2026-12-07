@@ -1,7 +1,8 @@
 // Right-hand panel: title, search, pinned chats as tiles, and the list.
 // Groups of a community carry its name as a small tag.
 
-import { ListView } from "std-widgets.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
+import { FoundRow, KindChips, SearchState } from "search.slint";
 import { MentionBadge } from "mentions.slint";
 import { Theme } from "theme.slint";
 import { ChatItem } from "types.slint";
@@ -289,6 +290,8 @@ export component ChatsPanel inherits Glass {
     }
 
     property <length> tile-width: (self.width - 32px) / 3;
+    // Messages are searched too: chats found, then messages found.
+    property <bool> searching: root.search != "" || SearchState.kind != "";
     property <int> tiles: min(root.pinned.length, 6);
 
     VerticalLayout {
@@ -333,6 +336,13 @@ export component ChatsPanel inherits Glass {
             }
         }
 
+        // While searching: narrow the found messages to a kind of media.
+        if root.searching || search-field.has-focus: HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            KindChips { }
+        }
+
         // Pinned chats, three to a row, only in the full list.
         if root.tiles > 0 && root.filter == "all" && root.search == "": Rectangle {
             height: ceil(root.tiles / 3) * 96px;
@@ -349,7 +359,63 @@ export component ChatsPanel inherits Glass {
             }
         }
 
-        Rectangle {
+        if root.searching: ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                padding-bottom: 8px;
+                // Picking a kind of media is about messages only.
+                if SearchState.kind == "": VerticalLayout {
+                    for c in root.chats: ChatRow {
+                        chat: c;
+                        active: !c.header && c.id == root.current-chat-id;
+                        action(a) => { root.chat-action(a, c.id); }
+                        clicked => {
+                            if c.header {
+                                root.chat-action("toggle-community", c.id);
+                            } else {
+                                root.open-chat(c.id);
+                            }
+                        }
+                    }
+                }
+                if SearchState.found.length > 0: HorizontalLayout {
+                    padding-left: 22px;
+                    Text {
+                        text: "Mesajlar";
+                        color: Theme.muted;
+                        font-size: 12px;
+                        font-weight: 600;
+                        height: 30px;
+                        vertical-alignment: bottom;
+                    }
+                }
+                for f in SearchState.found: FoundRow {
+                    item: f;
+                    clicked => { SearchState.go(f.chat, f.id); }
+                }
+                if SearchState.more: Rectangle {
+                    height: 36px;
+                    accessible-role: button;
+                    accessible-label: "Daha fazla mesaj";
+                    accessible-action-default => { SearchState.load-more(); }
+                    Text { text: "Daha fazla mesaj"; color: Theme.accent; font-size: 13px; }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { SearchState.load-more(); }
+                    }
+                }
+                if (SearchState.kind != "" || root.chats.length == 0) && SearchState.found.length == 0: Text {
+                    height: 60px;
+                    text: "Sonuç yok";
+                    color: Theme.muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        if !root.searching: Rectangle {
             vertical-stretch: 1;
             ListView {
                 for c in root.chats: ChatRow {

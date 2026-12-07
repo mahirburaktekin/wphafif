@@ -39,6 +39,23 @@ struct Row {
     ts: i64,
     json: String,
     hash: u64,
+    /// Folded searchable text and kind of media, for `messages_fts`.
+    body: String,
+    kind: &'static str,
+}
+
+impl Row {
+    fn new(chat: &str, m: &Msg, json: String, hash: u64) -> Self {
+        let body = crate::search::body(m);
+        Row { chat: chat.into(), id: m.id.clone(), ts: m.ts, json, hash, body, kind: crate::search::kind(m) }
+    }
+}
+
+/// One message found by [`Db::search`].
+pub struct Found {
+    pub chat: String,
+    pub ts: i64,
+    pub msg: Msg,
 }
 
 /// Everything one save writes.
@@ -167,13 +184,77 @@ impl Db {
              );
              CREATE INDEX IF NOT EXISTS stars_by_time ON stars (ts);",
         )?;
-        Ok(Self { conn, written: Written::default() })
+        let mut db = Self { conn, written: Written::default() };
+        db.init_search()?;
+        Ok(db)
+    }
+
+    /// The search index: a row per message with something to find, under
+    /// the message's rowid. Messages saved by versions without it are
+    /// indexed once, here.
+    fn init_search(&mut self) -> rusqlite::Result<()> {
+        let fresh: bool = self.conn.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'messages_fts')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !fresh {
+            return Ok(());
+        }
+        let started = std::time::Instant::now();
+        let tx = self.conn.transaction()?;
+        tx.execute_batch(
+            "CREATE VIRTUAL TABLE messages_fts USING fts5(body, kind, tokenize = 'unicode61 remove_diacritics 2')",
+        )?;
+        let mut count = 0;
+        {
+            let mut read = tx.prepare("SELECT rowid, json FROM messages")?;
+            let mut put = tx.prepare("INSERT INTO messages_fts (rowid, body, kind) VALUES (?1, ?2, ?3)")?;
+            let mut rows = read.query([])?;
+            while let Some(r) = rows.next()? {
+                let Ok(m) = parse_msg(&r.get::<_, String>(1)?) else { continue };
+                let (body, kind) = (crate::search::body(&m), crate::search::kind(&m));
+                if !body.is_empty() || !kind.is_empty() {
+                    put.execute(params![r.get::<_, i64>(0)?, body, kind])?;
+                    count += 1;
+                }
+            }
+        }
+        tx.commit()?;
+        log::info!("search index built: {count} messages in {:?}", started.elapsed());
+        Ok(())
+    }
+
+    /// Messages matching `query` (every word, as the start of a word, Turkish
+    /// letters folded) and of media `kind` ("" for any), in `chat` or in all
+    /// chats, newest first.
+    pub fn search(&self, query: &str, kind: &str, chat: Option<&str>, offset: usize, limit: usize) -> rusqlite::Result<Vec<Found>> {
+        let Some(expr) = crate::search::match_expr(&crate::search::words(query), kind) else { return Ok(Vec::new()) };
+        let mut stmt = self.conn.prepare_cached(
+            // Only the page that is shown has its JSON read.
+            "WITH hits AS (
+                 SELECT m.rowid AS r, m.ts AS ts FROM messages_fts f JOIN messages m ON m.rowid = f.rowid
+                 WHERE messages_fts MATCH ?1 AND (?2 IS NULL OR m.chat = ?2)
+                 ORDER BY m.ts DESC, m.rowid DESC LIMIT ?3 OFFSET ?4)
+             SELECT m.chat, m.ts, m.json FROM hits JOIN messages m ON m.rowid = hits.r ORDER BY hits.ts DESC, hits.r DESC",
+        )?;
+        let rows = stmt.query_map(params![expr, chat, limit as i64, offset as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (chat, ts, json) = row?;
+            if let Ok(msg) = parse_msg(&json) {
+                out.push(Found { chat, ts, msg });
+            }
+        }
+        Ok(out)
     }
 
     /// Forgets every chat, message and name (logging out).
     pub fn wipe(&mut self) -> rusqlite::Result<()> {
         self.conn.execute_batch(
-            "DELETE FROM messages; DELETE FROM chats; DELETE FROM meta; DELETE FROM scheduled; DELETE FROM receipts; DELETE FROM stars;",
+            "DELETE FROM messages_fts; DELETE FROM messages; DELETE FROM chats; DELETE FROM meta; DELETE FROM scheduled; DELETE FROM receipts; DELETE FROM stars;",
         )?;
         self.written = Written::default();
         Ok(())
@@ -440,7 +521,7 @@ impl Db {
         for (chat, m) in &plan.spill {
             let json = serde_json::to_string(m)?;
             if let Some(hash) = changed(w, chat, m, &json) {
-                plan.rows.push(Row { chat: chat.clone(), id: m.id.clone(), ts: m.ts, json, hash });
+                plan.rows.push(Row::new(chat, m, json, hash));
             }
         }
 
@@ -456,7 +537,7 @@ impl Db {
             for m in &chat.msgs {
                 let json = serde_json::to_string(m)?;
                 if let Some(hash) = changed(w, &chat.id, m, &json) {
-                    plan.rows.push(Row { chat: chat.id.clone(), id: m.id.clone(), ts: m.ts, json, hash });
+                    plan.rows.push(Row::new(&chat.id, m, json, hash));
                 }
             }
             // Gone from the part of the chat that is in memory: deleted. Older
@@ -515,19 +596,33 @@ impl Db {
     fn write_rows(&mut self, plan: &Plan) -> rusqlite::Result<()> {
         let tx = self.conn.transaction()?;
         {
+            // The search row goes first, while the message still names it.
+            let mut unindex_msg = tx.prepare_cached(
+                "DELETE FROM messages_fts WHERE rowid = (SELECT rowid FROM messages WHERE chat = ?1 AND id = ?2)",
+            )?;
+            let mut unindex_all =
+                tx.prepare_cached("DELETE FROM messages_fts WHERE rowid IN (SELECT rowid FROM messages WHERE chat = ?1)")?;
             let mut delete_msg = tx.prepare_cached("DELETE FROM messages WHERE chat = ?1 AND id = ?2")?;
             let mut delete_chat = tx.prepare_cached("DELETE FROM chats WHERE id = ?1")?;
             let mut delete_all = tx.prepare_cached("DELETE FROM messages WHERE chat = ?1")?;
             for op in &plan.ops {
                 match op {
                     DiskOp::DeleteMsg { chat, id } => {
+                        unindex_msg.execute(params![chat, id])?;
                         delete_msg.execute(params![chat, id])?;
                     }
                     DiskOp::DeleteChat(chat) => {
+                        unindex_all.execute([chat])?;
                         delete_all.execute([chat])?;
                         delete_chat.execute([chat])?;
                     }
                     DiskOp::MoveChat { from, to } => {
+                        // Rows of `to` that the move replaces.
+                        tx.execute(
+                            "DELETE FROM messages_fts WHERE rowid IN (SELECT t.rowid FROM messages t
+                             JOIN messages f ON f.id = t.id AND f.chat = ?1 WHERE t.chat = ?2)",
+                            params![from, to],
+                        )?;
                         tx.execute(
                             "UPDATE OR REPLACE messages SET chat = ?2 WHERE chat = ?1",
                             params![from, to],
@@ -537,10 +632,12 @@ impl Db {
                 }
             }
             for chat in &plan.gone {
+                unindex_all.execute([chat])?;
                 delete_all.execute([chat])?;
                 delete_chat.execute([chat])?;
             }
             for (chat, id) in &plan.deletes {
+                unindex_msg.execute(params![chat, id])?;
                 delete_msg.execute(params![chat, id])?;
             }
             let mut chat = tx.prepare_cached("INSERT OR REPLACE INTO chats (id, json) VALUES (?1, ?2)")?;
@@ -550,8 +647,13 @@ impl Db {
             let mut msg = tx.prepare_cached(
                 "INSERT OR REPLACE INTO messages (chat, id, ts, json) VALUES (?1, ?2, ?3, ?4)",
             )?;
+            let mut index = tx.prepare_cached("INSERT INTO messages_fts (rowid, body, kind) VALUES (?1, ?2, ?3)")?;
             for r in &plan.rows {
+                unindex_msg.execute(params![r.chat, r.id])?;
                 msg.execute(params![r.chat, r.id, r.ts, r.json])?;
+                if !r.body.is_empty() || !r.kind.is_empty() {
+                    index.execute(params![tx.last_insert_rowid(), r.body, r.kind])?;
+                }
             }
             if let Some((json, _)) = &plan.meta {
                 tx.execute("INSERT OR REPLACE INTO meta (key, json) VALUES ('meta', ?1)", [json])?;
@@ -563,10 +665,18 @@ impl Db {
     /// Deletes disappearing messages whose time is up, also those no longer
     /// in memory. Returns how many went.
     pub fn purge_expired(&mut self, now: i64) -> rusqlite::Result<usize> {
-        self.conn.execute(
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM messages_fts WHERE rowid IN (SELECT rowid FROM messages
+             WHERE json_extract(json, '$.expires') > 0 AND json_extract(json, '$.expires') <= ?1)",
+            [now],
+        )?;
+        let n = tx.execute(
             "DELETE FROM messages WHERE json_extract(json, '$.expires') > 0 AND json_extract(json, '$.expires') <= ?1",
             [now],
-        )
+        )?;
+        tx.commit()?;
+        Ok(n)
     }
 
     /// Plans and writes `data` in one go (tests and the JSON import).
@@ -1286,6 +1396,97 @@ mod tests {
         drop(d);
         drop(s);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn found(db: &Db, q: &str, kind: &str, chat: Option<&str>) -> Vec<String> {
+        db.search(q, kind, chat, 0, 50).unwrap().into_iter().map(|f| f.msg.id).collect()
+    }
+
+    #[test]
+    fn search_follows_every_save() {
+        let mut db = Db::memory().unwrap();
+        let mut d = Data::default();
+        let text = |id: &str, ts, t: &str| Msg { text: t.into(), ..msg(id, ts) };
+        d.add_msg("a", text("1", 1, "Yarın IŞIK'ta buluşalım"));
+        d.add_msg("a", text("2", 2, "ışıklar yanıyor"));
+        d.add_msg("b", text("3", 3, "Isik geldi mi?"));
+        d.add_msg("b", Msg { media: "image".into(), file_name: "tatil.jpg".into(), ..msg("4", 4) });
+        d.add_msg("b", text("5", 5, "bak https://ornek.com/isik"));
+        db.save(&mut d).unwrap();
+        // Turkish letters either way, word starts, newest first.
+        assert_eq!(found(&db, "ışık", "", None), ["5", "3", "2", "1"]);
+        assert_eq!(found(&db, "ISIK bulus", "", None), ["1"]);
+        assert_eq!(found(&db, "ışık", "", Some("a")), ["2", "1"]);
+        assert_eq!(found(&db, "ık", "", None), Vec::<String>::new(), "not inside a word");
+        assert_eq!(found(&db, "", "image", None), ["4"]);
+        assert_eq!(found(&db, "tatil", "image", None), ["4"]);
+        assert_eq!(found(&db, "isik", "link", None), ["5"]);
+        assert!(found(&db, "  ", "", None).is_empty());
+
+        // An edit replaces what is found.
+        d.chats.get_mut("a").unwrap().msgs[1].text = "karanlık".into();
+        db.save(&mut d).unwrap();
+        assert_eq!(found(&db, "ışık", "", Some("a")), ["1"]);
+        assert_eq!(found(&db, "karanlik", "", None), ["2"]);
+        // Deleted for everyone: nothing left to find.
+        d.chats.get_mut("a").unwrap().msgs[0].deleted = true;
+        db.save(&mut d).unwrap();
+        assert!(found(&db, "bulus", "", None).is_empty());
+        // Removed and moved.
+        d.delete_for_me("b", "3");
+        db.save(&mut d).unwrap();
+        assert_eq!(found(&db, "isik", "", None), ["5"]);
+        d.delete_chat("b");
+        db.save(&mut d).unwrap();
+        assert!(found(&db, "", "image", None).is_empty());
+        let rows: i64 = db.conn.query_row("SELECT COUNT(*) FROM messages_fts", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 1, "only karanlık is left");
+        db.wipe().unwrap();
+        assert!(found(&db, "karanlik", "", None).is_empty());
+    }
+
+    #[test]
+    fn messages_of_older_versions_get_indexed_once() {
+        let mut db = Db::memory().unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO messages (chat, id, ts, json) VALUES ('c', 'old', 1, ?1)",
+                [serde_json::to_string(&Msg { text: "çok eski bir mesaj".into(), ..msg("old", 1) }).unwrap()],
+            )
+            .unwrap();
+        db.conn.execute_batch("DROP TABLE messages_fts").unwrap();
+        db.init_search().unwrap();
+        assert_eq!(found(&db, "cok eski", "", None), ["old"]);
+        db.init_search().unwrap();
+        let rows: i64 = db.conn.query_row("SELECT COUNT(*) FROM messages_fts", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 1);
+    }
+
+    #[test]
+    fn search_in_a_hundred_thousand_messages_is_quick() {
+        let mut db = Db::memory().unwrap();
+        let words = ["merhaba", "akşam", "toplantı", "yarın", "fatura", "doğum", "günü", "kutlu", "olsun", "çay"];
+        let tx = db.conn.transaction().unwrap();
+        {
+            let mut put = tx.prepare("INSERT INTO messages (chat, id, ts, json) VALUES (?1, ?2, ?3, ?4)").unwrap();
+            let mut index = tx.prepare("INSERT INTO messages_fts (rowid, body, kind) VALUES (?1, ?2, ?3)").unwrap();
+            for i in 0..100_000usize {
+                let text = format!("{} {} {} {i}", words[i % 10], words[(i / 10) % 10], words[(i / 100) % 10]);
+                let m = Msg { text, ..msg(&i.to_string(), i as i64) };
+                put.execute(params![format!("c{}", i % 300), m.id, m.ts, serde_json::to_string(&m).unwrap()]).unwrap();
+                index.execute(params![tx.last_insert_rowid(), crate::search::body(&m), ""]).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+        for q in ["fatura", "dogum gunu", "toplanti yarin", "c", "99999"] {
+            let started = std::time::Instant::now();
+            let hits = db.search(q, "", None, 0, 50).unwrap();
+            let took = started.elapsed();
+            assert!(!hits.is_empty(), "{q}");
+            // Debug build here; release is several times faster.
+            assert!(took < std::time::Duration::from_millis(300), "{q}: {took:?}");
+            eprintln!("{q}: {} in {took:?}", hits.len());
+        }
     }
 
     #[test]
