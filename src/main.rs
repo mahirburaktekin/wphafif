@@ -20,6 +20,8 @@ mod perf;
 mod media;
 mod mentions;
 mod notify;
+#[cfg(windows)]
+mod toast;
 mod platform;
 mod providers;
 mod receipts;

@@ -2847,6 +2847,7 @@ dependencies = [
  "tokio",
  "ureq",
  "whatsapp-rust",
+ "windows",
  "winreg",
  "winresource",
  "zeroize",

@@ -1184,6 +1184,7 @@ pub fn open_chat(app: &AppWindow, s: &Arc<Shared>, id: &str) {
         crate::search::chat_left(app);
     }
     *s.current.lock().unwrap() = id.to_string();
+    crate::notify::seen(id);
     app.set_current_chat_id(id.into());
     MODELS.with_borrow_mut(|m| {
         // The chat whose messages are on screen owns the draft.

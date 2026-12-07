@@ -63,6 +63,8 @@ codegen-units = 4
 [target."cfg(windows)".dependencies]
 nokhwa = { version = "0.10.11", default-features = false, features = ["input-msmf"] }
 winreg = "0.56.0"
+# Message toasts with a reply box (src/toast.rs). Same version notify-rust uses.
+windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "Foundation_Collections", "UI_Notifications"] }
 
 # File dialog for the attach menu. Linux uses the desktop portal only, so
 # no GTK or Wayland libraries are needed to build.
