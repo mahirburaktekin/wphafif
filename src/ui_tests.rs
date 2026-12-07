@@ -154,7 +154,10 @@ fn filter_chips_narrow_the_list() {
     assert_eq!(t.chat_names(), vec!["Kargo"]);
     t.click("Topluluklar");
     t.refresh();
-    // The community's header, then its groups, announcements first.
+    // The community's header, closed; opened, its groups, announcements first.
+    assert_eq!(t.chat_names(), vec!["Site Sakinleri"]);
+    let id = t.app.get_chats().row_data(0).unwrap().id;
+    t.app.invoke_chat_action("toggle-community".into(), id);
     assert_eq!(t.chat_names(), vec!["Site Sakinleri", "Duyurular", "B Blok"]);
     t.click("Tümü");
     t.refresh();
@@ -180,7 +183,7 @@ fn phone_lists_in_the_rail_narrow_the_list() {
 fn keyboard_shortcuts_move_between_chats_and_pages() {
     use slint::platform::Key;
     let t = setup("main");
-    let ids: Vec<String> = t.app.get_chats().iter().map(|c| c.id.to_string()).collect();
+    let ids: Vec<String> = t.app.get_chats().iter().filter(|c| !c.header).map(|c| c.id.to_string()).collect();
     let at = |id: &str| ids.iter().position(|x| x == id).unwrap();
     let start = t.app.get_current_chat_id().to_string();
     // Ctrl+Tab and Alt+↓ go down the list, Ctrl+Shift+Tab and Alt+↑ back up.
@@ -228,22 +231,48 @@ fn keyboard_shortcuts_reply_to_and_edit_the_last_message() {
 }
 
 #[test]
-fn community_header_folds_its_groups() {
+fn community_header_opens_its_groups() {
     let t = setup("main");
     t.click("Topluluklar");
     t.refresh();
-    let header = t.app.get_chats().row_data(0).unwrap();
-    assert!(header.header && !header.folded);
-    assert_eq!(header.preview, "2 grup");
-    assert!(t.app.get_chats().iter().skip(1).all(|c| c.nested && c.community.is_empty()));
-    // Clicking the header folds it: only the header stays, and stays folded.
-    t.app.invoke_chat_action("toggle-community".into(), header.id.clone());
+    // Closed at first: only the header.
     assert_eq!(t.chat_names(), vec!["Site Sakinleri"]);
-    assert!(t.app.get_chats().row_data(0).unwrap().folded);
-    assert_eq!(t.s.data.lock().unwrap().folded_communities, vec![demo::COMMUNITY.to_string()]);
-    t.app.invoke_chat_action("toggle-community".into(), header.id);
+    let header = t.app.get_chats().row_data(0).unwrap();
+    assert!(header.header && header.folded);
+    assert_eq!(header.preview, "2 grup");
+    // A click opens its groups below it, and it stays open.
+    t.app.invoke_chat_action("toggle-community".into(), header.id.clone());
     assert_eq!(t.chat_names().len(), 3);
+    assert!(!t.app.get_chats().row_data(0).unwrap().folded);
+    assert!(t.app.get_chats().iter().skip(1).all(|c| c.nested && c.community.is_empty()));
+    assert_eq!(t.s.data.lock().unwrap().open_communities, vec![demo::COMMUNITY.to_string()]);
+    t.app.invoke_chat_action("toggle-community".into(), header.id);
+    assert_eq!(t.chat_names(), vec!["Site Sakinleri"]);
     assert_eq!(t.app.get_current_chat_id(), DM);
+}
+
+#[test]
+fn full_list_groups_communities_under_one_row() {
+    let t = setup("main");
+    let names = t.chat_names();
+    assert!(names.contains(&"Site Sakinleri".to_string()), "{names:?}");
+    assert!(!names.contains(&"B Blok".to_string()) && !names.contains(&"Duyurular".to_string()), "{names:?}");
+    // The community sits where its newest group would be.
+    let rows: Vec<_> = t.app.get_chats().iter().collect();
+    let at = rows.iter().position(|c| c.header).unwrap();
+    assert!(rows[at].folded);
+    let id = rows[at].id.clone();
+    t.app.invoke_chat_action("toggle-community".into(), id.clone());
+    let names = t.chat_names();
+    assert_eq!(&names[at + 1..at + 3], ["Duyurular", "B Blok"], "{names:?}");
+    // Opening a group from it works like any chat.
+    t.click("B Blok");
+    assert_eq!(t.app.get_current_chat_id(), demo::BLOCK);
+    // A search lists the groups by themselves.
+    t.app.invoke_chat_action("toggle-community".into(), id);
+    t.app.set_search("blok".into());
+    t.refresh();
+    assert_eq!(t.chat_names(), ["B Blok"]);
 }
 
 #[test]
@@ -300,11 +329,12 @@ fn community_chats_show_community_name() {
     let t = setup("community");
     assert_eq!(t.app.get_current_chat_id(), BLOCK);
     assert_eq!(t.app.get_current_subtitle(), "Site Sakinleri topluluğu");
-    // Under the communities view the name is on the header row; in the
-    // full list each group carries it as a tag.
+    // Under a header the name is on the header row; in search results each
+    // group carries it as a tag.
     let chats = t.app.get_chats();
     assert!(chats.row_data(0).is_some_and(|h| h.header && h.name == "Site Sakinleri"));
     t.click("Tümü");
+    t.app.set_search("duyuru".into());
     t.refresh();
     let ann = t.app.get_chats().iter().find(|c| c.id == ANNOUNCE).unwrap();
     assert_eq!(ann.community, "Site Sakinleri");
@@ -1370,6 +1400,10 @@ fn mentions_show_names_and_mark_the_chat() {
     assert!(!item(GROUP).mention);
     t.s.data.lock().unwrap().chat_mut(BLOCK).mentioned = true;
     t.refresh();
+    // B Blok sits in its closed community, whose header shows the "@".
+    assert!(item(&format!("community:{}", demo::COMMUNITY)).mention);
+    t.click("Topluluklar");
+    t.app.invoke_chat_action("toggle-community".into(), format!("community:{}", demo::COMMUNITY).into());
     assert!(item(BLOCK).mention);
 }
 

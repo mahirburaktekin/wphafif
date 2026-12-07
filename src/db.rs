@@ -816,24 +816,54 @@ pub fn upgrade_chat(v: &mut Value) -> bool {
 impl crate::ui::Shared {
     /// Writes what changed since the last save. Only working out the changes
     /// holds the data lock; the disk write does not.
-    pub(crate) fn write_cache(&self) {
+    /// Returns whether everything is on disk.
+    pub(crate) fn write_cache(&self) -> bool {
         let mut db = self.db.lock().unwrap();
-        let Some(db) = db.as_mut() else { return };
+        let Some(db) = db.as_mut() else { return false };
         let plan = match db.plan(&mut self.data.lock().unwrap()) {
             Ok(p) => p,
             Err(e) => {
                 log::warn!("cache encode failed: {e}");
-                return;
+                return false;
             }
         };
         if plan.is_empty() {
-            return;
+            return true;
         }
         if let Err(e) = db.write(&plan) {
             log::warn!("cache save failed: {e}");
             plan.requeue(&mut self.data.lock().unwrap());
             self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+            return false;
         }
+        true
+    }
+
+    /// Gives back the memory of chats that are not open: each keeps only the
+    /// newest messages it had at start, the rest stay on disk and come back
+    /// when the chat is opened or scrolled. Saves first, so a chat opened
+    /// right after finds every message on disk. Returns the chats trimmed.
+    pub fn trim_memory(&self) -> Vec<String> {
+        if !self.write_cache() {
+            return Vec::new();
+        }
+        let current = self.current.lock().unwrap().clone();
+        let mut data = self.data.lock().unwrap();
+        let big: Vec<String> = data
+            .chats
+            .values()
+            .filter(|c| c.id != current && c.msgs.len() > STARTUP_MESSAGES_PER_CHAT)
+            .map(|c| c.id.clone())
+            .collect();
+        for id in &big {
+            data.shrink(id, STARTUP_MESSAGES_PER_CHAT);
+        }
+        drop(data);
+        if !big.is_empty() {
+            // Changes that came in since the save still get written.
+            self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        big
     }
 
     /// Drops disappearing messages whose time is up, in memory and on disk.
@@ -1457,6 +1487,47 @@ mod tests {
             assert!(took < std::time::Duration::from_millis(300), "{q}: {took:?}");
             eprintln!("{q}: {} in {took:?}", hits.len());
         }
+    }
+
+    #[test]
+    fn chats_left_behind_give_their_messages_back() {
+        let dir = std::env::temp_dir().join(format!("hafif-trim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = crate::ui::Shared::new(slint::Weak::default(), dir.join("chats.json"));
+        {
+            let mut d = s.data.lock().unwrap();
+            for i in 0..300 {
+                d.add_msg("a", msg(&format!("a{i}"), i));
+                d.add_msg("b", msg(&format!("b{i}"), i));
+            }
+            d.add_msg("c", msg("c0", 1));
+        }
+        *s.current.lock().unwrap() = "b".into();
+        // Not yet on disk: saved before anything leaves memory.
+        assert_eq!(s.trim_memory(), ["a"]);
+        {
+            let d = s.data.lock().unwrap();
+            assert_eq!(d.chats["a"].msgs.len(), STARTUP_MESSAGES_PER_CHAT);
+            assert_eq!(d.chats["a"].msgs[0].id, format!("a{}", 300 - STARTUP_MESSAGES_PER_CHAT));
+            assert_eq!(d.chats["b"].msgs.len(), 300, "the open chat keeps its messages");
+            assert_eq!(d.chats["c"].msgs.len(), 1);
+        }
+        // An edit that comes in after the trim to a message that left still
+        // reaches the disk.
+        s.data.lock().unwrap().spill.iter_mut().find(|(_, m)| m.id == "a5").unwrap().1.text = "düzeltildi".into();
+        s.save_if_dirty();
+        // Scrolling back brings them all from disk, in order.
+        assert_eq!(s.load_older("a", 1000), 300 - STARTUP_MESSAGES_PER_CHAT);
+        let d = s.data.lock().unwrap();
+        let ids: Vec<String> = d.chats["a"].msgs.iter().map(|m| m.id.clone()).collect();
+        assert_eq!(ids, (0..300).map(|i| format!("a{i}")).collect::<Vec<_>>());
+        assert_eq!(d.chats["a"].msgs[5].text, "düzeltildi");
+        drop(d);
+        // Read back and left again: trimmed again.
+        assert_eq!(s.trim_memory(), ["a"]);
+        drop(s);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Loads a copy of a real cache: `HAFIF_CHECK_DIR=/copy cargo test

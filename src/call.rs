@@ -583,6 +583,15 @@ mod tests {
         Instant::now()
     }
 
+    /// The relay's DTLS certificate comes from rcgen's default key; rtc-dtls
+    /// only takes P-256/Ed25519/RSA. rcgen 0.14.11 switched to P-384 and
+    /// every call failed with "dtls self-signed cert: Unsupported key_pair".
+    #[test]
+    fn dtls_cert_key_is_one_rtc_dtls_accepts() {
+        let key = rcgen::KeyPair::generate().unwrap();
+        assert!(key.is_compatible(&rcgen::PKCS_ECDSA_P256_SHA256));
+    }
+
     fn incoming() -> Call {
         let mut c = Call::default();
         step(

@@ -30,6 +30,10 @@ tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "sync", "
 # "voip": calls (#19). libopus is built from source with `cc` (see
 # [patch.crates-io] below), so only MSVC is needed on Windows, no CMake.
 whatsapp-rust = { version = "0.8.0", features = ["voip"] }
+# Pinned: rcgen 0.14.11 made its default key P-384, which rtc-dtls 0.21
+# rejects ("dtls self-signed cert: Unsupported key_pair"), so every call
+# failed at the relay. 0.14.10 still makes P-256 keys.
+rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "ring"] }
 # Hands encoded call video to the voip engine (same crate the engine uses).
 async-channel = "2.5.0"
 # Webcam for video calls: the OS camera API only (Media Foundation on
