@@ -444,6 +444,9 @@ pub struct Data {
     /// Whether the address book was fetched once after linking.
     #[serde(default)]
     pub contacts_synced: bool,
+    /// The address book sync came back complete (see `backend::sync_contacts`).
+    #[serde(default)]
+    pub contacts_complete: bool,
     /// Whether stars set before Hafif knew them were fetched once (#115).
     #[serde(default)]
     pub stars_synced: bool,
@@ -580,6 +583,14 @@ impl Data {
             self.set_contact(&[lid.to_string(), pn.to_string()], &name);
         }
         true
+    }
+
+    /// LID form of a phone-number `jid` when it is known, else `jid` itself.
+    pub fn lid_of(&self, jid: &str) -> String {
+        if !jid.ends_with("@s.whatsapp.net") {
+            return jid.to_string();
+        }
+        self.lid_to_pn.iter().find(|(_, pn)| pn.as_str() == jid).map_or_else(|| jid.to_string(), |(lid, _)| lid.clone())
     }
 
     /// Phone-number form of `jid` when it is a known LID, else `jid` itself.
@@ -1262,6 +1273,15 @@ mod tests {
         d.contacts.insert(DM.into(), "Rehber".into());
         let c = d.chat_mut(DM);
         assert_eq!(c.display_name(), "Rehber");
+    }
+
+    #[test]
+    fn lid_of_maps_known_numbers_only() {
+        let mut d = Data::default();
+        d.learn_lid("777@lid", "905551@s.whatsapp.net");
+        assert_eq!(d.lid_of("905551@s.whatsapp.net"), "777@lid");
+        assert_eq!(d.lid_of("905552@s.whatsapp.net"), "905552@s.whatsapp.net");
+        assert_eq!(d.lid_of("777@lid"), "777@lid");
     }
 
     #[test]

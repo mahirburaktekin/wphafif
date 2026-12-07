@@ -3,6 +3,7 @@
 
 import { Theme } from "theme.slint";
 import { EmojiState } from "emoji.slint";
+import { Glass } from "widgets.slint";
 
 export global Icons {
     out property <string> clip: "M 11 5 L 5.5 10.5 A 1.6 1.6 0 0 0 7.8 12.8 L 13 7.5 A 3 3 0 0 0 8.8 3.2 L 3.5 8.5 A 4.3 4.3 0 0 0 9.6 14.6 L 14 10";
@@ -125,14 +126,23 @@ export component MoreButton inherits Rectangle {
 }
 
 // Frosted popup surface used by every menu.
+// Frosted glass like the panels, with a darker film so the rows stay
+// readable over bright bubbles.
 export component MenuPanel inherits Rectangle {
     border-radius: 18px;
-    background: Theme.menu;
-    border-width: 1px;
-    border-color: Theme.edge;
     drop-shadow-blur: 30px;
     drop-shadow-offset-y: 10px;
     drop-shadow-color: #00000077;
+    Glass {
+        radius: 18px;
+        lifted: false;
+        film: @linear-gradient(165deg, #2a3a6ab8 0%, #121c40c8 100%);
+    }
+    Rectangle {
+        border-radius: 18px;
+        border-width: 1px;
+        border-color: Theme.edge;
+    }
     Rectangle {
         x: 18px;
         y: 1px;
@@ -204,15 +214,15 @@ export component ReactionBar inherits HorizontalLayout {
     spacing: 2px;
     alignment: space-between;
     for e in ["👍", "❤️", "😂", "😮", "😢", "🙏"]: Rectangle {
-        width: 34px;
-        height: 34px;
-        border-radius: 17px;
+        width: 30px;
+        height: 32px;
+        border-radius: 15px;
         background: eta.has-hover ? #ffffff24 : transparent;
         animate background { duration: 100ms; }
         Text {
             text: e;
             font-family: EmojiState.font;
-            font-size: eta.has-hover ? 22px : 19px;
+            font-size: eta.has-hover ? 21px : 18px;
             animate font-size { duration: 100ms; }
         }
         eta := TouchArea {
@@ -224,9 +234,9 @@ export component ReactionBar inherits HorizontalLayout {
         accessible-action-default => { root.picked(e); }
     }
     Rectangle {
-        width: 34px;
-        height: 34px;
-        border-radius: 17px;
+        width: 30px;
+        height: 30px;
+        border-radius: 15px;
         background: mta.has-hover ? #ffffff24 : #ffffff10;
         Path {
             width: 14px;

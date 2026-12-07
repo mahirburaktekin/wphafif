@@ -95,6 +95,8 @@ pub enum Ev {
     Reject,
     Hangup,
     ToggleMute,
+    /// The camera button: turn our video on or off.
+    ToggleCamera,
     /// Our offer went out.
     Placed {
         call_id: String,
@@ -122,6 +124,8 @@ pub enum Act {
     Decline,
     HangUp,
     Mute(bool),
+    /// Turn our video on or off, telling the other side.
+    Camera,
     /// Free the sound devices and the engine's handle.
     Release,
     /// Close the "ended" screen in a moment.
@@ -160,6 +164,7 @@ pub fn step(c: &mut Call, ev: Ev, now: Instant) -> Vec<Act> {
             end(c, "Arama bitti");
             vec![Act::HangUp, Act::Release, Act::DismissLater]
         }
+        Ev::ToggleCamera if c.phase.live() && c.phase != Incoming => vec![Act::Camera],
         Ev::ToggleMute if c.phase.live() && c.phase != Incoming => {
             c.muted = !c.muted;
             vec![Act::Mute(c.muted)]
@@ -296,7 +301,7 @@ pub fn on_incoming(s: &Arc<Shared>, client: &Arc<Client>, inc: &IncomingCall) {
             }
             with_live(|l| l.offer = Some(Box::new(inc.clone())));
             crate::notify::show(
-                chat_name(s, &chat),
+                who(s, &chat).1,
                 if *is_video { "Görüntülü arama" } else { "Sesli arama" }.into(),
                 Some(chat.clone()),
             );
@@ -367,8 +372,17 @@ async fn handle_inner(s: Arc<Shared>, client: Arc<Client>, ev: Ev) {
 
 async fn run(s: &Arc<Shared>, client: &Arc<Client>, act: Act, call: &Call) -> Result<(), String> {
     match act {
+        Act::Camera => {
+            camera(s).await;
+            return Ok(());
+        }
         Act::Dial { chat, video } => {
-            let jid: Jid = chat.parse().map_err(|_| "Geçersiz numara".to_string())?;
+            // The engine dials the callee's LID and matches the answer to
+            // it; dialled by phone number, the answer (sent from the LID)
+            // is not recognised, no receive keys are set and nothing of the
+            // other side is heard or seen.
+            let target = s.data.lock().unwrap().lid_of(&chat);
+            let jid: Jid = target.parse().map_err(|_| "Geçersiz numara".to_string())?;
             let (audio, mic, spk, err) = CallAudio::start(false);
             if let Some(e) = err {
                 s.toast(&e);
@@ -462,8 +476,10 @@ async fn run(s: &Arc<Shared>, client: &Arc<Client>, act: Act, call: &Call) -> Re
 
 /// Follows the engine's phase and writes the duration every second.
 fn watch(s: Arc<Shared>, client: Arc<Client>, h: Arc<CallHandle>) {
+    call_video::counts::reset();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_millis(500));
+        let mut ticks = 0u32;
         loop {
             tokio::select! {
                 _ = h.wait_ended() => break,
@@ -473,7 +489,15 @@ fn watch(s: Arc<Shared>, client: Arc<Client>, h: Arc<CallHandle>) {
             if !with_live(|l| l.handle.as_ref().is_some_and(|x| Arc::ptr_eq(x, &h))) {
                 return;
             }
-            let p = if h.media_connected() {
+            // The readiness flag and the signaling phase can both lag behind
+            // (seen on outgoing calls that were talking but still showed
+            // "Bağlanıyor…"), so sound arriving from the other side counts too.
+            let stats = h.media_stats();
+            ticks += 1;
+            if ticks % 10 == 0 && with_live(|l| l.video.is_some()) {
+                log_media(&h, &stats);
+            }
+            let p = if h.media_connected() || stats.rtp_received > 0 || stats.audio_frames_decoded > 0 {
                 Phase::Active
             } else {
                 match h.phase() {
@@ -485,10 +509,30 @@ fn watch(s: Arc<Shared>, client: Arc<Client>, h: Arc<CallHandle>) {
             };
             handle(s.clone(), client.clone(), Ev::Remote(p)).await;
         }
+        if with_live(|l| l.video.is_some()) {
+            log_media(&h, &h.media_stats());
+        }
         if with_live(|l| l.handle.as_ref().is_some_and(|x| Arc::ptr_eq(x, &h))) {
             handle(s, client, Ev::Remote(Phase::Ended)).await;
         }
     });
+}
+
+/// One line about a video call's media in the log, to find where the
+/// picture gets lost (never sent, never arrived, arrived but not shown).
+fn log_media(h: &CallHandle, st: &whatsapp_rust::wacore::voip_control::media_stats::CallMediaStats) {
+    log::warn!(
+        "görüntülü arama: faz {:?} medya {} | ses rtp {} | görüntü rtp {} (doğrulanamayan {}, kayıp {}) sink düşen {} karşı anahtar kare isteği {} | {}",
+        h.phase(),
+        h.media_connected(),
+        st.rtp_received,
+        st.video_rtp_received,
+        st.video_srtp_unprotect_failed,
+        st.video_rtp_lost,
+        st.video_sink_dropped,
+        st.peer_keyframe_requests,
+        call_video::counts::line()
+    );
 }
 
 /// Calls of this session, oldest first, for the call list.
@@ -501,7 +545,7 @@ pub fn missed(c: &Call) -> bool {
 }
 
 fn log_call(s: &Arc<Shared>, c: &Call) {
-    let name = chat_name(s, &c.chat);
+    let name = who(s, &c.chat).1;
     let item = CallLogItem {
         chat: c.chat.as_str().into(),
         initials: initials(&name).into(),
@@ -529,12 +573,21 @@ fn log_call(s: &Arc<Shared>, c: &Call) {
     });
 }
 
-fn chat_name(s: &Shared, chat: &str) -> String {
+/// The phone-number chat of `chat` (calls may come addressed by LID) and
+/// the name to show for it: the saved contact name first.
+fn who(s: &Shared, chat: &str) -> (String, String) {
     let data = s.data.lock().unwrap();
-    data.chats
-        .get(chat)
+    let id = data.chat_id(chat);
+    let name = data
+        .chats
+        .get(&id)
+        .or_else(|| data.chats.get(chat))
         .map(|c| c.display_name())
-        .unwrap_or_else(|| crate::backend::fallback_name(&data, chat))
+        .filter(|n| !n.starts_with('+') && !n.chars().all(|c| c.is_ascii_digit()))
+        .or_else(|| data.contacts.get(&id).or_else(|| data.contacts.get(chat)).cloned())
+        .or_else(|| data.names.get(&id).or_else(|| data.names.get(chat)).cloned())
+        .unwrap_or_else(|| crate::backend::fallback_name(&data, chat));
+    (id, name)
 }
 
 /// Up to two letters for the round picture.
@@ -545,21 +598,24 @@ pub fn initials(name: &str) -> String {
 
 /// Writes the call into `CallState`.
 fn show(s: &Arc<Shared>, c: &Call) {
-    let name = if c.chat.is_empty() { String::new() } else { chat_name(s, &c.chat) };
-    let number = c
-        .chat
-        .split('@')
-        .next()
+    let (shown, name) = if c.chat.is_empty() { (String::new(), String::new()) } else { who(s, &c.chat) };
+    let number = shown
+        .strip_suffix("@s.whatsapp.net")
         .filter(|n| n.chars().all(|d| d.is_ascii_digit()))
         .map(|n| format!("+{n}"))
+        .filter(|n| *n != name)
         .unwrap_or_default();
-    let avatar = crate::ui::avatar_path(&s.media_dir(), &c.chat);
+    let avatar = [&shown, &c.chat]
+        .into_iter()
+        .map(|j| crate::ui::avatar_path(&s.media_dir(), j))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| crate::ui::avatar_path(&s.media_dir(), &c.chat));
     let c = c.clone();
     let duration = c.duration(Instant::now());
     s.ui_do(move |app| {
         let g = app.global::<CallState>();
         if g.get_chat() != c.chat.as_str() {
-            let img = slint::Image::load_from_path(&avatar).ok();
+            let img = avatar.is_file().then(|| slint::Image::load_from_path(&avatar).ok()).flatten();
             g.set_has_avatar(img.is_some());
             g.set_avatar(img.unwrap_or_default());
         }
@@ -738,23 +794,55 @@ async fn open_video(s: &Arc<Shared>) -> Arc<CallVideo> {
 }
 
 fn toggle_camera(s: &Arc<Shared>) {
-    let Some(v) = with_live(|l| l.video.clone()) else { return };
-    let s = s.clone();
-    // Opening a camera can take a second: not on the UI thread.
-    std::thread::spawn(move || {
-        let on = match v.out.toggle_camera() {
-            Ok(on) => on,
-            Err(e) => {
-                log::warn!("kamera: {e}");
-                s.toast("Kamera açılamadı");
-                false
-            }
-        };
-        s.ui_do(move |app| app.global::<CallState>().set_camera_on(on));
-    });
+    s.send(Cmd::Call(Ev::ToggleCamera));
+}
+
+/// The camera button. In a voice call it turns the call into a video call;
+/// in a video call it stops or resumes our picture, and tells the other
+/// side, so they see "camera off" instead of our last frame frozen.
+async fn camera(s: &Arc<Shared>) {
+    let Some(h) = with_live(|l| l.handle.clone()) else { return };
+    let Some(v) = with_live(|l| l.video.clone()) else {
+        // Voice call: video starts now, as an upgrade the other side accepts.
+        let v = open_video(s).await;
+        let (src, sink) = v.ports();
+        with_live(|l| {
+            l.video = Some(v);
+            l.call.video = true;
+        });
+        if let Err(e) = h.start_video(src, sink).await {
+            log::warn!("görüntüye geçilemedi: {e}");
+            s.toast("Görüntülü aramaya geçilemedi");
+        }
+        let call = with_live(|l| l.call.clone());
+        show(s, &call);
+        return;
+    };
+    let out = v.out.clone();
+    let on = match tokio::task::spawn_blocking(move || out.toggle_camera()).await.unwrap_or_else(|e| Err(e.to_string())) {
+        Ok(on) => on,
+        Err(e) => {
+            log::warn!("kamera: {e}");
+            s.toast("Kamera açılamadı");
+            false
+        }
+    };
+    let sent = if on {
+        let (src, sink) = v.ports();
+        h.resume_video(src, sink).await
+    } else {
+        h.stop_video().await
+    };
+    if let Err(e) = sent {
+        log::warn!("kamera durumu gönderilemedi: {e}");
+    }
+    s.ui_do(move |app| app.global::<CallState>().set_camera_on(on));
 }
 
 thread_local! {
+    /// When the other side's last picture came; after a pause their
+    /// avatar comes back instead of a frozen frame.
+    static LAST_REMOTE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
     static FRAMES: slint::Timer = slint::Timer::default();
 }
 
@@ -778,6 +866,11 @@ fn start_frames(app: &AppWindow) {
                 if let Some(px) = v.inc.take_frame() {
                     g.set_remote_frame(slint::Image::from_rgb8(px));
                     g.set_has_remote_frame(true);
+                    LAST_REMOTE.set(Some(Instant::now()));
+                } else if LAST_REMOTE.get().is_some_and(|t| t.elapsed() > Duration::from_millis(1500)) {
+                    // Camera turned off (or the picture stalled) over there.
+                    g.set_has_remote_frame(false);
+                    LAST_REMOTE.set(None);
                 }
                 if let Some(px) = v.out.preview.lock().unwrap().take() {
                     g.set_local_frame(slint::Image::from_rgb8(px));

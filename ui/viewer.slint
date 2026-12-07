@@ -3,7 +3,7 @@
 // open picture is decoded large, the strip holds small thumbnails.
 
 import { Theme } from "theme.slint";
-import { ToolButton } from "controls.slint";
+import { MenuDivider, MenuPanel, MenuRow, ToolButton } from "controls.slint";
 import { Glass } from "widgets.slint";
 import { VideoState, VideoPane } from "video.slint";
 
@@ -74,6 +74,9 @@ export component MediaViewer inherits Rectangle {
     property <length> bar-h: 52px;
     property <length> top-h: bar-h + 64px;
     property <length> strip-h: 108px;
+    // Where the right-click menu opens.
+    property <length> menu-x;
+    property <length> menu-y;
     property <length> area-w: root.width;
     property <length> area-h: root.height - top-h - strip-h;
     property <length> fit-w: min(area-w - 140px, (area-h - 16px) * ViewerState.ratio);
@@ -125,6 +128,50 @@ export component MediaViewer inherits Rectangle {
         TouchArea {
             double-clicked => {
                 ViewerState.zoom = ViewerState.zoom > 1 ? 1 : 2;
+            }
+            pointer-event(ev) => {
+                if ev.button == PointerEventButton.right && ev.kind == PointerEventKind.up {
+                    root.menu-x = min(self.absolute-position.x - root.absolute-position.x + self.mouse-x, root.width - 236px);
+                    root.menu-y = min(self.absolute-position.y - root.absolute-position.y + self.mouse-y, root.height - 330px);
+                    picture-menu.show();
+                }
+            }
+        }
+    }
+
+    picture-menu := PopupWindow {
+        x: root.menu-x;
+        y: root.menu-y;
+        width: 228px;
+        MenuPanel {
+            if !ViewerState.video: MenuRow {
+                label: "Fotoğrafı kopyala";
+                clicked => { ViewerState.action("copy-image"); }
+            }
+            MenuRow {
+                label: "Farklı kaydet…";
+                clicked => { ViewerState.action("save-as"); }
+            }
+            MenuRow {
+                label: "İndirilenlere kaydet";
+                clicked => { ViewerState.action("save"); }
+            }
+            MenuDivider { }
+            MenuRow {
+                label: "Yanıtla";
+                clicked => { ViewerState.action("reply"); }
+            }
+            MenuRow {
+                label: "İlet";
+                clicked => { ViewerState.action("forward"); }
+            }
+            MenuRow {
+                label: ViewerState.starred ? "Yıldızı kaldır" : "Yıldızla";
+                clicked => { ViewerState.action("star"); }
+            }
+            MenuRow {
+                label: ViewerState.pinned ? "Sabitlemeyi kaldır" : "Sabitle";
+                clicked => { ViewerState.action("pin"); }
             }
         }
     }

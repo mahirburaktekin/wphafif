@@ -659,6 +659,34 @@ pub fn file_path(dir: &Path, m: &Msg) -> PathBuf {
     dir.join(format!("{}.full.{}", media_stem(&m.id), extension(&m.mime, &m.file_name, &m.media)))
 }
 
+/// Bumped whenever an HD copy is linked, so cached bubble views look again.
+pub static HD_LINKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// File info of the HD copy of a photo or video (see `backend::attach_hd`).
+pub fn hd_pb(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{}.hd.pb", media_stem(id)))
+}
+
+/// The message has an HD copy to fetch when it is opened.
+pub fn has_hd(dir: &Path, m: &Msg) -> bool {
+    !m.deleted && hd_pb(dir, &m.id).is_file()
+}
+
+/// Where the HD copy of a message is kept once fetched.
+pub fn hd_path(dir: &Path, m: &Msg) -> PathBuf {
+    dir.join(format!("{}.hd.{}", media_stem(&m.id), extension(&m.mime, &m.file_name, &m.media)))
+}
+
+/// The best file of a message to open, view or save: its HD copy when it has
+/// one (None until that is fetched), else the normal file.
+pub fn view_file(dir: &Path, m: &Msg) -> Option<PathBuf> {
+    if has_hd(dir, m) {
+        let p = hd_path(dir, m);
+        return p.is_file().then_some(p);
+    }
+    downloaded(dir, m)
+}
+
 /// The message's file when it is on disk already.
 pub fn downloaded(dir: &Path, m: &Msg) -> Option<PathBuf> {
     let legacy = (!m.file.is_empty()).then(|| PathBuf::from(&m.file));
@@ -738,11 +766,23 @@ pub fn auto_downloads(s: &Shared, chat: &str, n: usize) -> Vec<String> {
 /// Downloads the file of a received message into the media folder and, for
 /// photos, makes the preview shown in the bubble. Returns the file.
 pub async fn download(s: &Arc<Shared>, client: &Client, chat: &str, id: &str) -> Result<PathBuf, String> {
+    download_as(s, client, chat, id, false).await
+}
+
+/// Fetches the HD copy of a photo or video, or its normal file when it has
+/// none. The bubble keeps showing the normal one either way.
+pub async fn download_best(s: &Arc<Shared>, client: &Client, chat: &str, id: &str) -> Result<PathBuf, String> {
+    download_as(s, client, chat, id, true).await
+}
+
+async fn download_as(s: &Arc<Shared>, client: &Client, chat: &str, id: &str, best: bool) -> Result<PathBuf, String> {
     let dir = s.media_dir();
     let m = {
         let mut data = s.data.lock().unwrap();
         let m = data.msg_mut(chat, id).ok_or("mesaj yok")?;
-        if let Some(path) = downloaded(&dir, m) {
+        let hd = best && has_hd(&dir, m);
+        let on_disk = if hd { view_file(&dir, m) } else { downloaded(&dir, m) };
+        if let Some(path) = on_disk {
             return Ok(path);
         }
         if m.loading {
@@ -752,13 +792,15 @@ pub async fn download(s: &Arc<Shared>, client: &Client, chat: &str, id: &str) ->
         m.clone()
     };
     s.changed();
-    let result = fetch(&dir, client, &m).await;
+    let hd = best && has_hd(&dir, &m);
+    let result = fetch(&dir, client, &m, hd).await;
     {
         let mut data = s.data.lock().unwrap();
         if let Some(msg) = data.msg_mut(chat, id) {
             msg.loading = false;
             if let Ok((_, Some((w, h)))) = &result
                 && msg.width == 0
+                && !hd
             {
                 msg.width = *w;
                 msg.height = *h;
@@ -769,8 +811,9 @@ pub async fn download(s: &Arc<Shared>, client: &Client, chat: &str, id: &str) ->
     result.map(|(path, _)| path)
 }
 
-async fn fetch(dir: &Path, client: &Client, m: &Msg) -> Result<(PathBuf, Option<(u32, u32)>), String> {
-    let raw = std::fs::read(dir.join(format!("{}.pb", media_stem(&m.id)))).map_err(|_| "dosya bilgisi yok")?;
+async fn fetch(dir: &Path, client: &Client, m: &Msg, hd: bool) -> Result<(PathBuf, Option<(u32, u32)>), String> {
+    let info = if hd { hd_pb(dir, &m.id) } else { dir.join(format!("{}.pb", media_stem(&m.id))) };
+    let raw = std::fs::read(info).map_err(|_| "dosya bilgisi yok")?;
     let msg = wa::Message::decode(&mut raw.as_slice()).map_err(|e| e.to_string())?;
     let msg = msg.get_base_message();
     let bytes = if let Some(i) = msg.image_message.as_option() {
@@ -787,8 +830,9 @@ async fn fetch(dir: &Path, client: &Client, m: &Msg) -> Result<(PathBuf, Option<
         return Err("desteklenmeyen medya".into());
     };
     let bytes = bytes.map_err(|e| e.to_string())?;
-    let path = file_path(dir, m);
-    let (dir, id, is_image) = (dir.to_path_buf(), m.id.clone(), m.media == "image");
+    let path = if hd { hd_path(dir, m) } else { file_path(dir, m) };
+    // The bubble's preview stays the normal-quality one.
+    let (dir, id, is_image) = (dir.to_path_buf(), m.id.clone(), m.media == "image" && !hd);
     let (path2, size) = (path.clone(), bytes.len());
     let saved = tokio::task::spawn_blocking(move || {
         let _ = std::fs::create_dir_all(&dir);
@@ -818,6 +862,8 @@ pub struct MediaView {
     pub loading: bool,
     /// The file is on disk, so opening it needs no download.
     pub downloaded: bool,
+    /// Sent in HD: the bubble shows an "HD" badge, opening fetches the HD copy.
+    pub hd: bool,
     /// Documents and audio files: the file's name.
     pub file_label: String,
     /// Documents and audio files: type and size, like "PDF · 1,2 MB".
@@ -861,6 +907,7 @@ pub fn media_view(dir: &Path, m: &Msg) -> MediaView {
         ratio,
         loading: m.loading,
         downloaded: downloaded(dir, m).is_some(),
+        hd: matches!(kind, "image" | "video") && has_hd(dir, m),
         file_label,
         file_info,
     }
