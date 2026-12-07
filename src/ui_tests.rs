@@ -2019,3 +2019,19 @@ fn status_video_keeps_playing_when_its_row_is_rewritten() {
     i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
     assert!(!v.get_active(), "video kept playing on another status");
 }
+
+#[test]
+fn privacy_mode_veils_the_chats_and_is_saved() {
+    use slint::platform::Key;
+    let t = setup("main");
+    assert!(t.by_label("Mahremiyet modu açık").is_empty());
+    t.click("Mahremiyet modunu aç");
+    assert!(t.app.global::<crate::Settings>().get_privacy());
+    assert!(!t.by_label("Mahremiyet modu açık").is_empty());
+    assert!(crate::settings::get().privacy);
+    // Ctrl+Shift+P toggles it too.
+    t.keys(&[Key::Control, Key::Shift], "P");
+    assert!(!t.app.global::<crate::Settings>().get_privacy());
+    assert!(t.by_label("Mahremiyet modu açık").is_empty());
+    assert!(!crate::settings::get().privacy);
+}

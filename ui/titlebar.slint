@@ -31,9 +31,67 @@ component WindowButton inherits Rectangle {
     }
 }
 
+// Privacy mode switch: a hat and glasses (an "incognito" figure), drawn
+// in the muted glass style; lit with the accent while the veil is on.
+export component PrivacyIcon inherits Rectangle {
+    in property <bool> on;
+    in property <length> size: 16px;
+    in property <brush> tint: Theme.muted;
+    width: size;
+    height: size * 0.8;
+    // Hat: brim and crown.
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 20;
+        viewbox-height: 16;
+        commands: "M 5.5 6.2 L 7.2 1.6 Q 7.5 0.9 8.3 1.2 L 10 1.9 L 11.7 1.2 Q 12.5 0.9 12.8 1.6 L 14.5 6.2 Z M 1.5 7.6 Q 10 6 18.5 7.6 Q 10 8.8 1.5 7.6 Z";
+        fill: root.tint;
+    }
+    // Glasses.
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 20;
+        viewbox-height: 16;
+        commands: "M 3.6 12.2 A 2.6 2.6 0 1 0 8.8 12.2 A 2.6 2.6 0 1 0 3.6 12.2 Z M 11.2 12.2 A 2.6 2.6 0 1 0 16.4 12.2 A 2.6 2.6 0 1 0 11.2 12.2 Z M 8.8 11.8 Q 10 10.9 11.2 11.8";
+        stroke: root.tint;
+        stroke-width: 1.4px;
+    }
+}
+
+component PrivacyButton inherits Rectangle {
+    in property <bool> on;
+    callback toggled();
+    width: 30px;
+    height: 22px;
+    border-radius: 11px;
+    accessible-role: button;
+    accessible-label: on ? "Mahremiyet modunu kapat" : "Mahremiyet modunu aç";
+    accessible-checkable: true;
+    accessible-checked: on;
+    accessible-action-default => { root.toggled(); }
+    background: on ? Settings.accent.with-alpha(ta.has-hover ? 0.55 : 0.4) : ta.pressed ? #ffffff40 : ta.has-hover ? #ffffff2b : #ffffff14;
+    border-width: 1px;
+    border-color: on ? Settings.accent.with-alpha(0.7) : #ffffff26;
+    animate background, border-color { duration: 140ms; }
+    PrivacyIcon {
+        on: root.on;
+        size: 16px;
+        tint: root.on || ta.has-hover ? Theme.text : Theme.muted;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
 export component TitleBar inherits Rectangle {
     in property <int> unread;
     in property <bool> maximized;
+    // Privacy mode on (the veil hides the chats).
+    in property <bool> privacy;
+    callback toggle-privacy();
     callback start-drag();
     callback minimize();
     callback toggle-maximize();
@@ -90,6 +148,13 @@ export component TitleBar inherits Rectangle {
                         color: Theme.muted;
                         font-size: 11px;
                     }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                PrivacyButton {
+                    on: root.privacy;
+                    toggled => { root.toggle-privacy(); }
                 }
             }
             if Settings.stealth-read || Settings.stealth-typing || Settings.stealth-online: VerticalLayout {

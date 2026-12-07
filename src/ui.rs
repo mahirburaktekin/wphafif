@@ -481,6 +481,8 @@ fn install_settings(app: &AppWindow, shared: &Arc<Shared>) {
     g.set_stealth_read(st.stealth_read);
     g.set_stealth_typing(st.stealth_typing);
     g.set_stealth_online(st.stealth_online);
+    g.set_privacy(st.privacy);
+    g.set_privacy_auto(st.privacy_auto);
     g.set_animate_stickers(st.animate_stickers);
     let weak = app.as_weak();
     let shared = shared.clone();
@@ -505,6 +507,8 @@ fn install_settings(app: &AppWindow, shared: &Arc<Shared>) {
             s.stealth_read = g.get_stealth_read();
             s.stealth_typing = g.get_stealth_typing();
             s.stealth_online = g.get_stealth_online();
+            s.privacy = g.get_privacy();
+            s.privacy_auto = g.get_privacy_auto();
             s.animate_stickers = g.get_animate_stickers();
         });
         if was_online == now.stealth_online {
