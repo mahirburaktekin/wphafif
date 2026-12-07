@@ -345,6 +345,20 @@ export component SettingsPage inherits Glass {
                         checked <=> Settings.stealth-online;
                     }
 
+                    Rectangle { height: 1px; background: Theme.line; }
+                    Text { text: "Mahremiyet modu"; color: Theme.text; font-size: 18px; font-weight: 700; }
+                    Text {
+                        text: "Üst çubuktaki şapkalı simge (ya da " + Settings.mod-key + "+Shift+P) sohbetlerin üstünü buzlu camla örter; ekrana bakan biri mesajları okuyamaz. Açıkken okundu bilgisi gitmez ve bildirimlerde yalnızca gönderen görünür. Gizli moddan farklıdır: yalnızca bu ekranı örter.";
+                        color: Theme.faint;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                    SwitchRow {
+                        label: "Pencereden çıkınca otomatik aç";
+                        hint: "Başka bir uygulamaya geçtiğinde mahremiyet modu kendiliğinden açılır.";
+                        checked <=> Settings.privacy-auto;
+                    }
+
                     HorizontalLayout {
                         alignment: space-between;
                         Rectangle {

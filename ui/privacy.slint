@@ -1,0 +1,66 @@
+// Privacy mode: a frosted veil laid over the chats, pages and dialogs so
+// nobody looking at the screen can read them. Slint cannot blur what is
+// drawn under it on every renderer, so the veil is opaque: the blurred
+// background photo (as on the glass panels) with nothing of the chats
+// showing through. Holding the mouse down on it peeks underneath.
+
+import { Theme, Settings } from "theme.slint";
+import { Glass } from "widgets.slint";
+import { PrivacyIcon } from "titlebar.slint";
+
+export component PrivacyVeil inherits Rectangle {
+    // True while the mouse is held down: the veil fades out.
+    out property <bool> peeking: ta.pressed;
+    accessible-role: text;
+    accessible-label: "Mahremiyet modu açık";
+    opacity: ta.pressed ? 0 : 1;
+    animate opacity { duration: 160ms; easing: ease-out; }
+
+    Glass {
+        width: root.width;
+        height: root.height;
+        radius: 0px;
+        lifted: false;
+        opaque: true;
+        film: Theme.glass;
+    }
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 12px;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 76px;
+                height: 76px;
+                border-radius: 38px;
+                background: #ffffff14;
+                border-width: 1px;
+                border-color: #ffffff26;
+                PrivacyIcon {
+                    on: true;
+                    size: 40px;
+                    tint: Theme.muted;
+                }
+            }
+        }
+        Text {
+            text: "Mahremiyet modu açık";
+            color: Theme.text;
+            font-size: 18px;
+            font-weight: 700;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: "Görmek için basılı tut · kapatmak için üstteki simge ya da " + Settings.mod-key + "+Shift+P";
+            color: Theme.faint;
+            font-size: 12px;
+            horizontal-alignment: center;
+        }
+    }
+
+    // Takes every click and scroll so nothing under the veil reacts.
+    ta := TouchArea {
+        scroll-event(e) => { accept }
+    }
+}

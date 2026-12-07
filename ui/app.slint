@@ -44,6 +44,7 @@ import { SearchState, FoundItem } from "search.slint";
 import { VideoState } from "video.slint";
 import { CallState, CallLogItem, IncomingCall, CallScreen, CallPill, CallHistory } from "call.slint";
 import { EmojiState, EmojiRow } from "emoji.slint";
+import { PrivacyVeil } from "privacy.slint";
 
 export { Settings, BackgroundItem } from "theme.slint";
 export { ChatItem, MsgItem, StickerItem, ListItem } from "types.slint";
@@ -197,6 +198,19 @@ export component AppWindow inherits Window {
         chat-view.keep-bottom-offset(offset);
     }
 
+    // Privacy mode on or off (saved). Turning it on takes the keyboard from
+    // the message field, so nothing is typed under the veil.
+    public function set-privacy(on: bool) {
+        if Settings.privacy == on {
+            return;
+        }
+        Settings.privacy = on;
+        if on {
+            keys.focus();
+        }
+        Settings.changed();
+    }
+
     // "next-chat", "prev-chat", "pinned-3", "edit-last" or "reply-last".
     callback shortcut(string);
 
@@ -215,6 +229,11 @@ export component AppWindow inherits Window {
         if cmd && (ev.text == "k" || ev.text == "K" || ev.text == "f" || ev.text == "F") {
             root.open-page("chats");
             chats-panel.focus-search();
+            return accept;
+        }
+        // Ctrl+Shift+P: privacy mode.
+        if cmd && ev.modifiers.shift && (ev.text == "p" || ev.text == "P") {
+            root.set-privacy(!Settings.privacy);
             return accept;
         }
         if cmd && ev.text == "," {
@@ -525,6 +544,14 @@ export component AppWindow inherits Window {
             height: root.height;
         }
 
+        // Over the chats, pages and dialogs; under the call screens, so a
+        // call can still be answered and ended.
+        if Settings.privacy && root.view == "main": PrivacyVeil {
+            y: 0;
+            width: root.width;
+            height: root.height;
+        }
+
         if CallState.phase != "" && CallState.phase != "incoming" && !CallState.minimized: CallScreen {
             y: 0;
             width: root.width;
@@ -541,6 +568,8 @@ export component AppWindow inherits Window {
             width: root.width;
             unread: root.total-unread;
             maximized: root.is-maximized;
+            privacy: Settings.privacy;
+            toggle-privacy => { root.set-privacy(!Settings.privacy); }
             start-drag => { root.drag-window(); }
             minimize => { root.minimize(); }
             toggle-maximize => { root.toggle-maximize(); }
