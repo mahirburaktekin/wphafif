@@ -657,6 +657,14 @@ component Bubble inherits VerticalLayout {
                             Text { text: msg.quote-text; color: Theme.muted; font-size: 12px; overflow: elide; }
                         }
                     }
+                    // Goes to the replied-to message.
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        accessible-role: button;
+                        accessible-label: "Yanıtlanan mesaja git";
+                        accessible-action-default => { root.action("goto-quote", ""); }
+                        clicked => { root.action("goto-quote", ""); }
+                    }
                 }
                 // Photo, video frame or sticker.
                 if root.visual: Rectangle {
