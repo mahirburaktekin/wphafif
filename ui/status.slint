@@ -466,7 +466,12 @@ export component StatusViewer inherits Rectangle {
         }
     }
 
-    changed cur => {
+    // Keyed on the id: the row of the same status is rewritten when its
+    // download finishes (and on refreshes), and `changed` runs later in the
+    // event loop, so closing on any change of `cur` stopped the video that
+    // had just started.
+    property <string> cur-id: root.cur.id;
+    changed cur-id => {
         root.progress = 0;
         VideoState.close();
     }
