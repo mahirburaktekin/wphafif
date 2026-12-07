@@ -167,7 +167,14 @@ impl Db {
              );
              CREATE INDEX IF NOT EXISTS stars_by_time ON stars (ts);",
         )?;
+        crate::search::init(&conn)?;
         Ok(Self { conn, written: Written::default() })
+    }
+
+    /// Messages matching `query` across all chats, best first (see
+    /// [`crate::search`]).
+    pub fn search(&self, query: &str, limit: usize) -> rusqlite::Result<Vec<crate::search::Hit>> {
+        crate::search::run(&self.conn, query, limit)
     }
 
     /// Forgets every chat, message and name (logging out).
