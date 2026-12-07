@@ -692,6 +692,21 @@ impl Data {
         true
     }
 
+    /// Keeps only the newest `keep` messages of `chat_id` in memory. The
+    /// older ones go out through `spill`, which skips what is already on
+    /// disk unchanged, and can be read back with `merge_older`. Returns how
+    /// many were dropped.
+    pub fn shrink(&mut self, chat_id: &str, keep: usize) -> usize {
+        let Some(chat) = self.chats.get_mut(chat_id) else { return 0 };
+        let extra = chat.msgs.len().saturating_sub(keep);
+        if extra == 0 {
+            return 0;
+        }
+        let dropped: Vec<Msg> = chat.msgs.drain(..extra).collect();
+        self.spill.extend(dropped.into_iter().map(|m| (chat_id.to_string(), m)));
+        extra
+    }
+
     /// Puts messages read back from disk into the chat in time order,
     /// skipping any already in memory. Unlike [`Self::add_msg`] nothing is
     /// trimmed, so the user can scroll back. Returns how many were added.
