@@ -1896,3 +1896,65 @@ fn password_is_set_and_changed_from_the_settings() {
     assert_eq!(g.get_status(), "Parola değiştirildi.");
     assert!(crate::vault::unlock(&t._dir, "yeni parola").is_ok());
 }
+
+#[test]
+fn search_box_finds_messages_and_opens_them() {
+    use crate::SearchState;
+    let t = setup("main");
+    let g = t.app.global::<SearchState>();
+    // Folded either way: "PİZZA" finds "pizza"; the chats found come first.
+    t.input("Ara").set_accessible_value("PİZZA söyler");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+    let found: Vec<_> = g.get_found().iter().collect();
+    assert_eq!(found.len(), 1, "{:?}", found.iter().map(|f| f.id.to_string()).collect::<Vec<_>>());
+    assert_eq!(found[0].id, "a6");
+    assert_eq!(found[0].hit, "pizza");
+    assert!(found[0].post.starts_with(" söyleriz"));
+    // A click opens the chat at the message.
+    t.click(&format!("{}: {}{}{}", found[0].title, found[0].pre, found[0].hit, found[0].post));
+    assert_eq!(t.app.get_current_chat_id(), DM);
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
+    assert_eq!(t.app.get_picked_id(), "a6");
+
+    // Only photos, without words.
+    t.input("Ara").set_accessible_value("");
+    // The chips show while the field has the keyboard.
+    g.invoke_set_kind("image".into());
+    let ids: Vec<String> = g.get_found().iter().map(|f| f.id.to_string()).collect();
+    assert!(!ids.is_empty() && ids.iter().all(|id| t.s.data.lock().unwrap().chats.values().flat_map(|c| &c.msgs).any(|m| m.id == *id && m.media == "image")), "{ids:?}");
+    assert_eq!(g.get_kind(), "image");
+    // A picked kind keeps the chips shown.
+    assert!(!t.by_label("Video").is_empty());
+    g.invoke_set_kind("".into());
+    assert_eq!(g.get_kind(), "");
+    assert_eq!(g.get_found().row_count(), 0);
+}
+
+#[test]
+fn search_in_the_open_chat_steps_through_hits() {
+    use crate::SearchState;
+    let t = setup("main");
+    let g = t.app.global::<SearchState>();
+    t.click("Sohbette ara");
+    assert!(g.get_chat_open());
+    t.input("Sohbette ara").set_accessible_value("PIZZA");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+    assert_eq!(g.get_chat_count(), 1);
+    assert_eq!(g.get_chat_index(), 1);
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
+    assert_eq!(t.app.get_picked_id(), "a6");
+    // Past the last hit it stays there.
+    g.invoke_chat_step(1);
+    assert_eq!(g.get_chat_index(), 1);
+    t.input("Sohbette ara").set_accessible_value("yokboylebirsey");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+    assert_eq!(g.get_chat_count(), 0);
+    assert!(!t.by_label("Sohbet seçenekleri").is_empty());
+    // Esc closes it; so does opening another chat.
+    t.keys(&[], slint::platform::Key::Escape);
+    assert!(!g.get_chat_open());
+    t.keys(&[slint::platform::Key::Control], "f");
+    assert!(g.get_chat_open());
+    ui::open_chat(&t.app, &t.s, GROUP);
+    assert!(!g.get_chat_open());
+}

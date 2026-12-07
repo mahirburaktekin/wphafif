@@ -447,6 +447,17 @@ pub fn fill(app: &AppWindow, shared: &Arc<Shared>, mode: &str) {
             g.invoke_action(what.into(), id.into());
         }
     }
+    if mode == "search" {
+        // Messages found from the chat list's search box (HAFIF_DEMO=search).
+        app.set_search("ak".into());
+        ui::refresh(app, shared);
+        crate::search::search_all(app, shared);
+    }
+    if mode == "chat-search" {
+        let g = app.global::<crate::SearchState>();
+        g.set_chat_open(true);
+        g.invoke_chat_edited("pizza".into());
+    }
     if mode == "export" {
         ui::chat_action(app, shared, "export", DM);
     }

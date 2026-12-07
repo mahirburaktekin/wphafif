@@ -40,6 +40,7 @@ import { SelectState } from "select.slint";
 import { LockState, LockView } from "lock.slint";
 import { ExportState, ExportDialog } from "export.slint";
 import { StarState, StarItem, StarDialog } from "starred.slint";
+import { SearchState, FoundItem } from "search.slint";
 import { VideoState } from "video.slint";
 import { CallState, CallLogItem, IncomingCall, CallScreen, CallPill, CallHistory } from "call.slint";
 import { EmojiState, EmojiRow } from "emoji.slint";
@@ -62,6 +63,7 @@ export { SelectState }
 export { LockState }
 export { ExportState }
 export { StarState, StarItem }
+export { SearchState, FoundItem }
 export { VideoState }
 export { CallState, CallLogItem }
 
@@ -205,6 +207,11 @@ export component AppWindow inherits Window {
             return reject;
         }
         let cmd = ev.modifiers.control && !ev.modifiers.alt;
+        // Ctrl+F: in the open chat; Ctrl+K: in every chat.
+        if cmd && (ev.text == "f" || ev.text == "F") && root.current-chat-id != "" && root.page == "chats" {
+            SearchState.chat-open = true;
+            return accept;
+        }
         if cmd && (ev.text == "k" || ev.text == "K" || ev.text == "f" || ev.text == "F") {
             root.open-page("chats");
             chats-panel.focus-search();
@@ -252,6 +259,10 @@ export component AppWindow inherits Window {
         }
         if AiState.panel-open {
             AiState.panel-open = false;
+            return accept;
+        }
+        if SearchState.chat-open {
+            SearchState.chat-close();
             return accept;
         }
         if SelectState.active {

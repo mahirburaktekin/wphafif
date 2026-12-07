@@ -23,6 +23,7 @@ mod platform;
 mod providers;
 mod receipts;
 mod schedule;
+mod search;
 mod select;
 mod settings;
 mod star;

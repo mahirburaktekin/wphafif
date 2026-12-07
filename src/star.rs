@@ -67,7 +67,7 @@ fn keep(s: &Shared, chat: &str, id: &str, ts: i64, on: bool) {
 }
 
 /// "Ayşe", or "Can · Aile" for someone else's message in a group.
-fn title(data: &Data, chat: &str, m: Option<&Msg>) -> String {
+pub fn title(data: &Data, chat: &str, m: Option<&Msg>) -> String {
     let name = data.chats.get(chat).map(|c| c.display_name()).unwrap_or_else(|| chat.split('@').next().unwrap_or(chat).to_string());
     match m {
         Some(m) if m.from_me => format!("Sen · {name}"),
