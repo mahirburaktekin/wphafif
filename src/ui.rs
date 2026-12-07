@@ -932,6 +932,7 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     crate::mentions::install(app, shared);
     crate::status::install(app, shared);
     crate::viewer::install(app, shared);
+    crate::composer::install(app, shared);
     crate::select::install(app, shared);
     crate::export::install(app, shared);
     crate::star::install(app, shared);
@@ -1002,11 +1003,16 @@ fn install_compose_extras(app: &AppWindow, shared: &Arc<Shared>) {
             crate::forward::start_contacts(&app, &s);
             return;
         }
+        // Photos, videos and documents go to the screen before sending.
+        if kind == "media" || kind == "document" {
+            let files = crate::composer::pick_files_as(&kind);
+            crate::composer::add(&app, &chat, files);
+            return;
+        }
         if let Some(path) = pick_file(&kind) {
-            s.send(Cmd::SendFile { chat, path, kind: kind.to_string() });
+            s.send(Cmd::SendFile { chat, path, kind: kind.to_string(), caption: String::new() });
         }
     });
-    let s = shared.clone();
     let weak = app.as_weak();
     app.on_paste_image(move || {
         let Some(app) = weak.upgrade() else { return false };
@@ -1015,8 +1021,7 @@ fn install_compose_extras(app: &AppWindow, shared: &Arc<Shared>) {
             return false;
         }
         let Some(path) = clipboard_image() else { return false };
-        s.send(Cmd::SendFile { chat, path, kind: "media".into() });
-        app.invoke_scroll_to_bottom();
+        crate::composer::add(&app, &chat, vec![(path, "media".into())]);
         true
     });
     let s = shared.clone();

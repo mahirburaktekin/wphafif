@@ -1,0 +1,541 @@
+// The screen before sending media (src/composer.rs): the picked, dropped
+// or pasted files, one large with editing tools (turn, crop, pen, text,
+// undo/redo), a caption per item, the strip of all items with "+", and
+// the send button.
+
+import { Theme } from "theme.slint";
+import { ToolButton } from "controls.slint";
+import { Glass, GlassField } from "widgets.slint";
+
+export struct ComposerThumb {
+    picture: image,
+    // "image", "video", "audio" or "document"
+    kind: string,
+    label: string,
+}
+
+export global ComposerState {
+    in-out property <bool> open;
+    in property <[ComposerThumb]> items;
+    in property <int> current;
+    // The current item, edits applied.
+    in property <image> picture;
+    in property <bool> has-picture;
+    // Width divided by height of the picture.
+    in property <float> ratio: 1;
+    in property <string> kind;
+    in property <string> file-label;
+    in property <string> file-info;
+    // A still photo: the tools show.
+    in property <bool> editable;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    // A font for the text tool was found.
+    in property <bool> can-write: true;
+    // "", "draw", "crop" or "text"
+    in-out property <string> tool;
+    in-out property <color> color: #ffffff;
+    in-out property <string> caption;
+    // The line being drawn, as Path commands over a 1000×1000 box.
+    in property <string> live-stroke;
+    callback close();
+    callback send();
+    callback select(int);
+    callback remove(int);
+    callback add();
+    callback rotate();
+    callback undo();
+    callback redo();
+    // x, y, width, height of the part to keep, 0..1 of the picture.
+    callback crop(float, float, float, float);
+    // A point of the line being drawn, 0..1 of the picture.
+    callback stroke-point(float, float);
+    callback stroke-end();
+    // Text and its centre, 0..1 of the picture.
+    callback write(string, float, float);
+}
+
+component Swatch inherits Rectangle {
+    in property <color> tint;
+    in property <bool> picked;
+    callback clicked;
+    width: 26px;
+    height: 26px;
+    border-radius: 13px;
+    background: tint;
+    border-width: picked ? 3px : 1px;
+    border-color: picked ? Theme.text : #ffffff60;
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    accessible-role: button;
+    accessible-label: "Renk";
+}
+
+component TextButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary;
+    callback clicked;
+    height: 34px;
+    width: t.preferred-width + 28px;
+    border-radius: 17px;
+    background: primary ? (ta.has-hover ? Theme.accent.brighter(0.15) : Theme.accent) : (ta.has-hover ? #ffffff26 : #ffffff14);
+    t := Text {
+        text: root.label;
+        color: Theme.text;
+        font-size: 13px;
+        font-weight: 600;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
+}
+
+export component MediaComposer inherits Rectangle {
+    property <length> bar-h: 64px;
+    property <length> bottom-h: 172px;
+    property <length> area-w: root.width - 80px;
+    property <length> area-h: root.height - bar-h - bottom-h - 24px;
+    property <float> r: max(0.05, ComposerState.ratio);
+    property <length> fit-w: min(area-w, area-h * r);
+    property <length> fit-h: fit-w / r;
+    property <length> pic-x: (root.width - fit-w) / 2;
+    property <length> pic-y: bar-h + 12px + (area-h - fit-h) / 2;
+    // Crop box while dragging, 0..1 of the picture.
+    property <float> c-x0: 0;
+    property <float> c-y0: 0;
+    property <float> c-x1: 1;
+    property <float> c-y1: 1;
+    // Where the text field opened, 0..1 of the picture.
+    property <bool> typing;
+    property <float> t-x: 0.5;
+    property <float> t-y: 0.5;
+    property <bool> tools: ComposerState.editable && ComposerState.has-picture;
+
+    // The app's blurred backdrop, darkened.
+    Glass {
+        radius: 0px;
+        lifted: false;
+        opaque: true;
+        film: #000000a0;
+    }
+    // Swallows clicks so nothing under the screen reacts.
+    TouchArea { }
+
+    keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(ev) => {
+            if ev.text == Key.Escape {
+                if root.typing {
+                    root.typing = false;
+                } else if ComposerState.tool != "" {
+                    ComposerState.tool = "";
+                } else {
+                    ComposerState.close();
+                }
+                return accept;
+            }
+            if ev.modifiers.control || ev.modifiers.meta {
+                if ev.text == "z" && !ev.modifiers.shift {
+                    ComposerState.undo();
+                    return accept;
+                }
+                if ev.text == "y" || (ev.text == "z" && ev.modifiers.shift) || ev.text == "Z" {
+                    ComposerState.redo();
+                    return accept;
+                }
+            }
+            reject
+        }
+    }
+
+    // ---- top bar: close, undo/redo, tools, colours
+    HorizontalLayout {
+        y: 8px;
+        height: root.bar-h - 8px;
+        padding-left: 20px;
+        padding-right: 20px;
+        spacing: 6px;
+        alignment: space-between;
+        HorizontalLayout {
+            spacing: 4px;
+            alignment: start;
+            ToolButton {
+                y: 9px;
+                label: "Kapat";
+                icon: "M3 3 L13 13 M13 3 L3 13";
+                clicked => { ComposerState.close(); }
+            }
+            if root.tools: ToolButton {
+                y: 9px;
+                label: "Geri al";
+                opacity: ComposerState.can-undo ? 1 : 0.35;
+                icon: "M5 3 L2 6 L5 9 M2 6 L10 6 Q14 6 14 10 Q14 13 10 13 L7 13";
+                clicked => { ComposerState.undo(); }
+            }
+            if root.tools: ToolButton {
+                y: 9px;
+                label: "Yinele";
+                opacity: ComposerState.can-redo ? 1 : 0.35;
+                icon: "M11 3 L14 6 L11 9 M14 6 L6 6 Q2 6 2 10 Q2 13 6 13 L9 13";
+                clicked => { ComposerState.redo(); }
+            }
+        }
+        if root.tools: HorizontalLayout {
+            spacing: 4px;
+            ToolButton {
+                y: 9px;
+                label: "Döndür";
+                icon: "M3 8 A5 5 0 1 0 5 4 M5 1 L5 4 L8 4";
+                clicked => {
+                    ComposerState.tool = "";
+                    ComposerState.rotate();
+                }
+            }
+            ToolButton {
+                y: 9px;
+                label: "Kırp";
+                active: ComposerState.tool == "crop";
+                icon: "M4 1 L4 12 L15 12 M1 4 L12 4 L12 15";
+                clicked => {
+                    root.c-x0 = 0;
+                    root.c-y0 = 0;
+                    root.c-x1 = 1;
+                    root.c-y1 = 1;
+                    ComposerState.tool = ComposerState.tool == "crop" ? "" : "crop";
+                }
+            }
+            ToolButton {
+                y: 9px;
+                label: "Çiz";
+                active: ComposerState.tool == "draw";
+                icon: "M2 14 L3 10.5 L11 2.5 L13.5 5 L5.5 13 Z M9.5 4 L12 6.5";
+                clicked => { ComposerState.tool = ComposerState.tool == "draw" ? "" : "draw"; }
+            }
+            if ComposerState.can-write: ToolButton {
+                y: 9px;
+                label: "Yazı";
+                active: ComposerState.tool == "text";
+                icon: "M3 3 L13 3 M8 3 L8 13 M6 13 L10 13";
+                clicked => {
+                    root.typing = false;
+                    ComposerState.tool = ComposerState.tool == "text" ? "" : "text";
+                }
+            }
+            if ComposerState.tool == "draw" || ComposerState.tool == "text": HorizontalLayout {
+                padding-left: 10px;
+                spacing: 6px;
+                alignment: center;
+                for c in [#ffffff, #111111, #ff3b30, #ffcc00, #34c759, #0a84ff, #ff2d92]: Swatch {
+                    y: 15px;
+                    tint: c;
+                    picked: ComposerState.color == c;
+                    clicked => { ComposerState.color = c; }
+                }
+            }
+        }
+        Rectangle { width: 120px; }
+    }
+
+    // ---- the item
+    if ComposerState.has-picture: Rectangle {
+        x: root.pic-x;
+        y: root.pic-y;
+        width: root.fit-w;
+        height: root.fit-h;
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: ComposerState.picture;
+            image-fit: fill;
+            accessible-role: image;
+            accessible-label: "Gönderilecek fotoğraf";
+        }
+        // Pen: the line follows the pointer, Rust paints it in on release.
+        if ComposerState.tool == "draw": Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 1000;
+            viewbox-height: 1000;
+            commands: ComposerState.live-stroke;
+            stroke: ComposerState.color;
+            stroke-width: max(2px, min(root.fit-w, root.fit-h) * 0.012);
+            stroke-line-cap: round;
+            stroke-line-join: round;
+            fill: transparent;
+        }
+        if ComposerState.tool == "draw": TouchArea {
+            mouse-cursor: crosshair;
+            pointer-event(ev) => {
+                if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
+                    ComposerState.stroke-point(self.mouse-x / self.width, self.mouse-y / self.height);
+                }
+                if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up {
+                    ComposerState.stroke-end();
+                }
+            }
+            moved => {
+                if self.pressed {
+                    ComposerState.stroke-point(self.mouse-x / self.width, self.mouse-y / self.height);
+                }
+            }
+        }
+        // Crop: drag a box; outside it darkens.
+        if ComposerState.tool == "crop": Rectangle {
+            property <length> bx: min(root.c-x0, root.c-x1) * parent.width;
+            property <length> by: min(root.c-y0, root.c-y1) * parent.height;
+            property <length> bw: abs(root.c-x1 - root.c-x0) * parent.width;
+            property <length> bh: abs(root.c-y1 - root.c-y0) * parent.height;
+            Rectangle { x: 0; y: 0; width: parent.width; height: by; background: #000000a0; }
+            Rectangle { x: 0; y: by + bh; width: parent.width; height: parent.height - by - bh; background: #000000a0; }
+            Rectangle { x: 0; y: by; width: bx; height: bh; background: #000000a0; }
+            Rectangle { x: bx + bw; y: by; width: parent.width - bx - bw; height: bh; background: #000000a0; }
+            Rectangle {
+                x: bx;
+                y: by;
+                width: bw;
+                height: bh;
+                border-width: 2px;
+                border-color: white;
+            }
+            TouchArea {
+                mouse-cursor: crosshair;
+                pointer-event(ev) => {
+                    if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
+                        root.c-x0 = clamp(self.mouse-x / self.width, 0, 1);
+                        root.c-y0 = clamp(self.mouse-y / self.height, 0, 1);
+                        root.c-x1 = root.c-x0;
+                        root.c-y1 = root.c-y0;
+                    }
+                }
+                moved => {
+                    if self.pressed {
+                        root.c-x1 = clamp(self.mouse-x / self.width, 0, 1);
+                        root.c-y1 = clamp(self.mouse-y / self.height, 0, 1);
+                    }
+                }
+            }
+        }
+        // Text: click where it goes, type, Enter.
+        if ComposerState.tool == "text": TouchArea {
+            mouse-cursor: text;
+            clicked => {
+                root.t-x = clamp(self.mouse-x / self.width, 0, 1);
+                root.t-y = clamp(self.mouse-y / self.height, 0, 1);
+                root.typing = true;
+            }
+        }
+        if ComposerState.tool == "text" && root.typing: GlassField {
+            x: clamp(root.t-x * parent.width - 130px, 0px, parent.width - 260px);
+            y: clamp(root.t-y * parent.height - 20px, 0px, parent.height - 40px);
+            width: 260px;
+            placeholder: "Yazıyı yazıp Enter'a bas";
+            init => { self.focus-text(); }
+            accepted(t) => {
+                ComposerState.write(t, root.t-x, root.t-y);
+                root.typing = false;
+            }
+        }
+    }
+
+    // Videos, sound and documents: a card with the file's name.
+    if !ComposerState.has-picture: Rectangle {
+        x: (root.width - self.width) / 2;
+        y: root.bar-h + 12px + (root.area-h - self.height) / 2;
+        width: 320px;
+        height: 200px;
+        border-radius: 22px;
+        background: #ffffff12;
+        border-width: 1px;
+        border-color: Theme.edge;
+        VerticalLayout {
+            padding: 24px;
+            spacing: 10px;
+            alignment: center;
+            Text {
+                text: ComposerState.kind == "video" ? "🎥" : ComposerState.kind == "audio" ? "🎵" : "📄";
+                font-size: 44px;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: ComposerState.file-label;
+                color: Theme.text;
+                font-size: 14px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                text: ComposerState.file-info;
+                color: Theme.muted;
+                font-size: 12px;
+                horizontal-alignment: center;
+            }
+        }
+    }
+
+    // Crop buttons under the picture.
+    if ComposerState.tool == "crop": HorizontalLayout {
+        x: (root.width - self.preferred-width) / 2;
+        y: root.height - root.bottom-h - 6px;
+        height: 34px;
+        spacing: 10px;
+        TextButton {
+            label: "Vazgeç";
+            clicked => { ComposerState.tool = ""; }
+        }
+        TextButton {
+            label: "Kırp";
+            primary: true;
+            clicked => {
+                ComposerState.crop(min(root.c-x0, root.c-x1), min(root.c-y0, root.c-y1), abs(root.c-x1 - root.c-x0), abs(root.c-y1 - root.c-y0));
+            }
+        }
+    }
+
+    // ---- caption
+    caption := GlassField {
+        x: (root.width - self.width) / 2;
+        y: root.height - root.bottom-h + 36px;
+        width: min(root.width - 80px, 640px);
+        height: 44px;
+        placeholder: "Açıklama ekleyin";
+        text <=> ComposerState.caption;
+        accepted => { ComposerState.send(); }
+    }
+
+    // ---- strip of items, "+", send
+    Rectangle {
+        y: root.height - 92px;
+        height: 92px;
+        width: root.width;
+        background: #00000040;
+        HorizontalLayout {
+            x: (parent.width - self.preferred-width) / 2;
+            y: 14px;
+            height: 64px;
+            spacing: 10px;
+            for t[i] in ComposerState.items: Rectangle {
+                width: 64px;
+                height: 64px;
+                border-radius: 12px;
+                background: Theme.field;
+                border-width: i == ComposerState.current ? 2px : 1px;
+                border-color: i == ComposerState.current ? Theme.accent : Theme.edge-soft;
+                clip: true;
+                if t.kind == "image": Image {
+                    x: 3px;
+                    y: 3px;
+                    width: parent.width - 6px;
+                    height: parent.height - 6px;
+                    source: t.picture;
+                    image-fit: cover;
+                }
+                if t.kind != "image": Text {
+                    text: t.kind == "video" ? "🎥" : t.kind == "audio" ? "🎵" : "📄";
+                    font-size: 24px;
+                }
+                tta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { ComposerState.select(i); }
+                }
+                if tta.has-hover || i == ComposerState.current: Rectangle {
+                    x: parent.width - 22px;
+                    y: 2px;
+                    width: 20px;
+                    height: 20px;
+                    border-radius: 10px;
+                    background: rta.has-hover ? #ff4d5ad0 : #000000b0;
+                    Path {
+                        width: 8px;
+                        height: 8px;
+                        viewbox-width: 8;
+                        viewbox-height: 8;
+                        commands: "M1 1 L7 7 M7 1 L1 7";
+                        stroke: white;
+                        stroke-width: 1.5px;
+                    }
+                    rta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { ComposerState.remove(i); }
+                    }
+                    accessible-role: button;
+                    accessible-label: "Kaldır: " + t.label;
+                }
+                accessible-role: button;
+                accessible-label: t.label;
+                accessible-action-default => { ComposerState.select(i); }
+            }
+            Rectangle {
+                width: 64px;
+                height: 64px;
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: ata.has-hover ? Theme.text : Theme.edge;
+                background: ata.has-hover ? #ffffff1a : transparent;
+                Path {
+                    width: 20px;
+                    height: 20px;
+                    viewbox-width: 16;
+                    viewbox-height: 16;
+                    commands: "M8 2 L8 14 M2 8 L14 8";
+                    stroke: Theme.text;
+                    stroke-width: 1.6px;
+                    stroke-line-cap: round;
+                }
+                ata := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { ComposerState.add(); }
+                }
+                accessible-role: button;
+                accessible-label: "Medya ekle";
+                accessible-action-default => { ComposerState.add(); }
+            }
+        }
+        send := Rectangle {
+            x: parent.width - self.width - 28px;
+            y: (parent.height - self.height) / 2;
+            width: 58px;
+            height: 58px;
+            border-radius: 29px;
+            background: sta.has-hover ? Theme.accent.brighter(0.15) : Theme.accent;
+            Path {
+                width: 22px;
+                height: 22px;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                commands: "M2 8 L14 2 L10 14 L8 9 Z";
+                fill: white;
+                stroke: white;
+                stroke-width: 1px;
+                stroke-line-join: round;
+            }
+            if ComposerState.items.length > 1: Rectangle {
+                x: parent.width - 18px;
+                y: -2px;
+                width: 22px;
+                height: 22px;
+                border-radius: 11px;
+                background: white;
+                Text {
+                    text: ComposerState.items.length;
+                    color: #111;
+                    font-size: 11px;
+                    font-weight: 700;
+                }
+            }
+            sta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { ComposerState.send(); }
+            }
+            accessible-role: button;
+            accessible-label: "Gönder";
+            accessible-action-default => { ComposerState.send(); }
+        }
+    }
+}

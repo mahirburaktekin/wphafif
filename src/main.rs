@@ -9,6 +9,7 @@ mod call_audio;
 mod backend;
 #[allow(dead_code)] // wired into calls once the call backend lands
 mod call_video;
+mod composer;
 mod db;
 mod demo;
 mod emoji;
@@ -105,7 +106,6 @@ fn start(app: &AppWindow, dir: &std::path::Path) -> Running {
     notify::install(app, &shared);
     {
         // Files dropped on the window are sent to the open chat.
-        let s = shared.clone();
         let weak = app.as_weak();
         window::watch(
             app,
@@ -124,8 +124,9 @@ fn start(app: &AppWindow, dir: &std::path::Path) -> Running {
                 if chat.is_empty() || !meta.is_file() {
                     return;
                 }
+                // Gathered on the screen before sending, as in WhatsApp.
                 let kind = window::drop_kind(&path, meta.len()).to_string();
-                s.send(backend::Cmd::SendFile { chat, path, kind });
+                composer::add(&app, &chat, vec![(path, kind)]);
             },
         );
     }

@@ -2067,3 +2067,64 @@ fn clicking_a_quote_goes_to_the_replied_message() {
     assert_eq!(t.app.get_toast(), "Mesaj bulunamadı");
 }
 
+
+/// Presses and releases the left button at `(x, y)`, `times` in a row.
+fn click_at(t: &Ui, x: f32, y: f32, times: usize) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let w = t.app.window();
+    let position = slint::LogicalPosition::new(x, y);
+    w.dispatch_event(WindowEvent::PointerMoved { position });
+    for _ in 0..times {
+        w.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+        w.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+    }
+}
+
+#[test]
+fn double_click_beside_a_message_replies_to_it() {
+    let t = setup("main");
+    // Down the empty middle of the message list (left of the outgoing
+    // bubbles, right of the incoming ones): a single click does nothing, a
+    // double click answers the message on that row, top to bottom.
+    let order: Vec<String> = t.app.get_messages().iter().map(|m| m.id.to_string()).collect();
+    let mut hit: Vec<String> = Vec::new();
+    for y in (120..780).step_by(10) {
+        t.app.set_reply_id("".into());
+        click_at(&t, 560.0, y as f32, 1);
+        assert_eq!(t.app.get_reply_id(), "", "single click at y={y}");
+        click_at(&t, 560.0, y as f32, 2);
+        let id = t.app.get_reply_id().to_string();
+        if !id.is_empty() && hit.last() != Some(&id) {
+            hit.push(id);
+        }
+    }
+    assert!(hit.len() >= 4, "rows answered: {hit:?}");
+    let pos: Vec<usize> = hit.iter().map(|id| order.iter().position(|o| o == id).expect("a listed message")).collect();
+    assert!(pos.windows(2).all(|w| w[0] < w[1]), "in list order: {hit:?}");
+}
+
+#[test]
+fn message_text_can_be_selected_with_the_mouse() {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let t = setup("main");
+    let text = "Evet 8 gibi oradayım";
+    let field = i_slint_backend_testing::ElementQuery::from_root(&t.app)
+        .match_descendants()
+        .match_accessible_role(i_slint_backend_testing::AccessibleRole::TextInput)
+        .find_all()
+        .into_iter()
+        .find(|e| e.accessible_value().as_deref() == Some(text))
+        .expect("message text is a selectable field");
+    let (p, sz) = (field.absolute_position(), field.size());
+    let w = t.app.window();
+    let y = p.y + sz.height / 2.0;
+    let start = slint::LogicalPosition::new(p.x + 1.0, y);
+    let end = slint::LogicalPosition::new(p.x + sz.width - 1.0, y);
+    w.dispatch_event(WindowEvent::PointerMoved { position: start });
+    w.dispatch_event(WindowEvent::PointerPressed { position: start, button: PointerEventButton::Left });
+    w.dispatch_event(WindowEvent::PointerMoved { position: end });
+    w.dispatch_event(WindowEvent::PointerReleased { position: end, button: PointerEventButton::Left });
+    // Dragging over the text selects it (the field takes the mouse), it is
+    // not a click on the bubble: no reply, no menu.
+    assert_eq!(t.app.get_reply_id(), "");
+}

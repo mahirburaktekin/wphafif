@@ -50,6 +50,7 @@ async-channel = "2.5.0"
 nokhwa = { version = "0.10.11", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 keyring = "4.2.0"
+ab_glyph = "0.2"
 
 [build-dependencies]
 slint-build = "1.19.1"

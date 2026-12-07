@@ -205,7 +205,15 @@ macro_rules! fill_upload {
     }};
 }
 
-pub async fn send_file(s: Arc<Shared>, client: Arc<Client>, chat: String, path: std::path::PathBuf, choice: String) {
+pub async fn send_file(
+    s: Arc<Shared>,
+    client: Arc<Client>,
+    chat: String,
+    path: std::path::PathBuf,
+    choice: String,
+    caption: String,
+) {
+    let caption = caption.trim().to_string();
     // View once: a photo or video the other side can open a single time.
     // We keep no preview of it either.
     let view_once = choice == "view-once";
@@ -255,6 +263,10 @@ pub async fn send_file(s: Arc<Shared>, client: Arc<Client>, chat: String, path: 
         _ if view_once => ("📷 Tek seferlik fotoğraf".to_string(), "view-once"),
         _ => (text, kind.media_name()),
     };
+    // The same line `backend::describe` makes of it when it comes back.
+    let captioned = matches!(kind, FileKind::Image | FileKind::Video | FileKind::Document);
+    let text = if captioned && !caption.is_empty() { format!("{text} {caption}") } else { text };
+    let caption = captioned.then_some(caption).filter(|c| !c.is_empty());
     let local = add_pending(&s, &chat, &text, media, preview);
     if !view_once {
         // Details the bubble shows: size, name, the photo's shape.
@@ -302,6 +314,7 @@ pub async fn send_file(s: Arc<Shared>, client: Arc<Client>, chat: String, path: 
             if view_once {
                 m.view_once = Some(true);
             }
+            m.caption = caption.clone();
             msg.image_message = MessageField::some(m);
         }
         FileKind::Video => {
@@ -310,6 +323,7 @@ pub async fn send_file(s: Arc<Shared>, client: Arc<Client>, chat: String, path: 
             if view_once {
                 m.view_once = Some(true);
             }
+            m.caption = caption.clone();
             msg.video_message = MessageField::some(m);
         }
         FileKind::Audio => {
@@ -323,6 +337,7 @@ pub async fn send_file(s: Arc<Shared>, client: Arc<Client>, chat: String, path: 
             fill_upload!(m, upload, mime);
             m.file_name = Some(file_name.clone());
             m.title = Some(file_name.clone());
+            m.caption = caption.clone();
             msg.document_message = MessageField::some(m);
         }
         FileKind::Sticker => {

@@ -458,6 +458,9 @@ component Bubble inherits VerticalLayout {
     in property <length> max-bubble-width;
     // Selection mode: room on the left for the check box.
     in property <bool> selecting;
+    // The pointer is over the message's row (the text included, which takes
+    // the mouse for selecting and would hide the bubble's own hover).
+    in property <bool> hovered;
     callback action(string, string);
     property <length> menu-x;
     property <length> menu-y;
@@ -498,7 +501,7 @@ component Bubble inherits VerticalLayout {
             accessible-description: msg.status;
             Rectangle {
                 border-radius: Theme.radius;
-                background: touch.has-hover && !root.sticker ? #ffffff0f : transparent;
+                background: (touch.has-hover || root.hovered) && !root.sticker ? #ffffff0f : transparent;
             }
             touch := TouchArea {
                 double-clicked => { root.action("reply", ""); }
@@ -514,7 +517,7 @@ component Bubble inherits VerticalLayout {
                 x: parent.width - self.width - 4px;
                 y: 4px;
                 z: 5;
-                shown: touch.has-hover;
+                shown: touch.has-hover || root.hovered;
                 clicked => {
                     root.menu-x = msg.mine ? parent.width - 248px : self.x;
                     root.menu-y = self.y + self.height + 4px;
@@ -845,12 +848,19 @@ component Bubble inherits VerticalLayout {
                 if !root.sticker && !msg.voice && !root.poll && msg.media != "view-once" && (msg.deleted || msg.text != ""): HorizontalLayout {
                     padding-left: root.visual ? 8px : 0px;
                     padding-right: root.visual ? 8px : 0px;
-                    Text {
+                    // Selectable like in WhatsApp: drag to pick part of it,
+                    // a double click picks a word, Cmd/Ctrl+C copies. Right
+                    // clicks fall through to the message menu.
+                    TextInput {
                         text: msg.deleted ? (msg.mine ? "Bu mesajı sildin" : "Bu mesaj silindi") : msg.text;
+                        read-only: true;
+                        single-line: false;
                         color: msg.deleted ? Theme.muted : Theme.text;
                         font-italic: msg.deleted;
                         font-size: 14px;
                         wrap: word-wrap;
+                        selection-background-color: Theme.accent.with-alpha(0.45);
+                        selection-foreground-color: Theme.text;
                     }
                 }
                 if msg.card-kind != "" && !msg.deleted: CardView {
@@ -1408,16 +1418,25 @@ export component ChatView inherits VerticalLayout {
                             accessible-role: text;
                             accessible-label: "Seçili mesaj";
                         }
-                        Bubble {
-                            msg: m;
-                            // Within a screen of the view: pictures here get
-                            // their full size, the others a thumbnail.
-                            near: entry.y + entry.height + scroller.content-y > -scroller.visible-height
-                                && entry.y + scroller.content-y < 2 * scroller.visible-height;
-                            group: root.chat.group;
-                            max-bubble-width: scroller.visible-width * 0.66;
-                            selecting: SelectState.active;
-                            action(a, extra) => { root.msg-action(a, m.id, extra); }
+                        // Around the bubble: a double click on the empty
+                        // space beside a message answers it, like on the
+                        // bubble itself, and the hover stays on while the
+                        // pointer is over the (selectable) text.
+                        row-ta := TouchArea {
+                            enabled: !SelectState.active;
+                            double-clicked => { root.msg-action("reply", m.id, ""); }
+                            Bubble {
+                                msg: m;
+                                hovered: row-ta.has-hover;
+                                // Within a screen of the view: pictures here get
+                                // their full size, the others a thumbnail.
+                                near: entry.y + entry.height + scroller.content-y > -scroller.visible-height
+                                    && entry.y + scroller.content-y < 2 * scroller.visible-height;
+                                group: root.chat.group;
+                                max-bubble-width: scroller.visible-width * 0.66;
+                                selecting: SelectState.active;
+                                action(a, extra) => { root.msg-action(a, m.id, extra); }
+                            }
                         }
                         // Selection mode: a click anywhere on the row picks
                         // or drops the message; the bubble's own clicks and

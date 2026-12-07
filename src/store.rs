@@ -1003,12 +1003,20 @@ impl Data {
         }
     }
 
+    /// Whether `id` is a community's own (parent) group. WhatsApp never
+    /// lists it as a chat: the community's header stands for it, and
+    /// listing it too showed the community twice.
+    pub fn is_community_parent(&self, id: &str) -> bool {
+        self.communities.contains_key(id) || self.group_parent.values().any(|p| p == id)
+    }
+
     pub fn visible_chats(&self, filter: Filter, search: &str) -> Vec<&Chat> {
         let search = search.to_lowercase();
         let mut out: Vec<&Chat> = self
             .chats
             .values()
             .filter(|c| !c.msgs.is_empty() || c.last_ts > 0)
+            .filter(|c| !self.is_community_parent(&c.id))
             .filter(|c| filter.accepts(c))
             .filter(|c| {
                 search.is_empty()
@@ -1091,7 +1099,7 @@ impl Data {
     pub fn total_unread(&self, now: i64) -> u32 {
         self.chats
             .values()
-            .filter(|c| c.unread > 0 && !c.archived && !c.is_muted(now))
+            .filter(|c| c.unread > 0 && !c.archived && !c.is_muted(now) && !self.is_community_parent(&c.id))
             .count() as u32
     }
 }
@@ -1518,6 +1526,23 @@ mod tests {
         assert_eq!(d.visible_chats(Filter::All, "ayşe").len(), 1);
         assert_eq!(d.visible_chats(Filter::All, "MAHALLE")[0].id, "sub@g.us");
         assert!(d.visible_chats(Filter::All, "yok").is_empty());
+    }
+
+    #[test]
+    fn community_parent_is_not_a_chat_of_its_own() {
+        let mut d = Data::default();
+        d.add_msg("comm@g.us", msg("p", false, 50));
+        d.add_msg("sub@g.us", msg("s", false, 60));
+        d.add_msg("other@g.us", msg("o", false, 70));
+        d.communities.insert("comm@g.us".into(), "Topluluk".into());
+        d.set_community("sub@g.us", "comm@g.us", true);
+        let ids: Vec<&str> = d.visible_chats(Filter::All, "").iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["other@g.us", "sub@g.us"]);
+        // Known only as a parent (no name yet): still hidden.
+        let mut d = Data::default();
+        d.add_msg("comm@g.us", msg("p", false, 50));
+        d.set_community("sub@g.us", "comm@g.us", false);
+        assert!(d.visible_chats(Filter::All, "").is_empty());
     }
 
     #[test]
