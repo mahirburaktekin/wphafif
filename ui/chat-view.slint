@@ -739,6 +739,17 @@ component Bubble inherits VerticalLayout {
                         background: #00000080;
                         info := Text { text: msg.file-info; color: white; font-size: 11px; }
                     }
+                    if msg.hd && msg.file-info == "" && !root.sticker: Rectangle {
+                        x: 8px;
+                        y: parent.height - self.height - 8px;
+                        width: hd-label.preferred-width + 10px;
+                        height: 18px;
+                        border-radius: 5px;
+                        background: #00000080;
+                        border-width: 1px;
+                        border-color: #ffffffb0;
+                        hd-label := Text { text: "HD"; color: white; font-size: 10px; font-weight: 700; }
+                    }
                     visual-ta := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { root.action("open", ""); }

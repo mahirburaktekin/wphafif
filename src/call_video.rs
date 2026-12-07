@@ -158,8 +158,23 @@ impl Webcam {
         const FORMATS: &[FrameFormat] =
             &[FrameFormat::MJPEG, FrameFormat::YUYV, FrameFormat::NV12, FrameFormat::GRAY, FrameFormat::RAWRGB];
         let want = CameraFormat::new(Resolution::new(WIDTH as u32, HEIGHT as u32), FrameFormat::MJPEG, FPS);
+        // Mac cameras list 15 fps but refuse it when it is set (only 30 is
+        // accepted), so after the wanted format try 30 fps forms of the
+        // usual sizes, then whatever the camera prefers. Frames are scaled
+        // down to the call size anyway.
+        let mut requests = vec![RequestedFormatType::Closest(want)];
+        for (w, h) in [(640, 480), (1280, 720), (1920, 1080)] {
+            for f in [FrameFormat::NV12, FrameFormat::YUYV, FrameFormat::MJPEG] {
+                requests.push(RequestedFormatType::Exact(CameraFormat::new(Resolution::new(w, h), f, 30)));
+            }
+        }
+        requests.extend([
+            RequestedFormatType::HighestFrameRate(30),
+            RequestedFormatType::AbsoluteHighestFrameRate,
+            RequestedFormatType::None,
+        ]);
         let mut errors = Vec::new();
-        for request in [RequestedFormatType::Closest(want), RequestedFormatType::None] {
+        for request in requests {
             match nokhwa::Camera::new(CameraIndex::Index(0), RequestedFormat::with_formats(request, FORMATS)) {
                 Ok(mut cam) => match cam.open_stream() {
                     Ok(()) => {
@@ -278,6 +293,38 @@ struct Capture {
 
 /// Our side of a video call. `frames()` is what the voip engine reads; the
 /// camera can be turned off and on while the call stays up.
+/// Counters for the call log, to tell where a picture gets lost.
+pub mod counts {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    pub static ENCODED: AtomicU32 = AtomicU32::new(0);
+    pub static QUEUE_FULL: AtomicU32 = AtomicU32::new(0);
+    pub static RECEIVED: AtomicU32 = AtomicU32::new(0);
+    pub static RECEIVED_KEY: AtomicU32 = AtomicU32::new(0);
+    pub static SKIPPED_WAITING_KEY: AtomicU32 = AtomicU32::new(0);
+    pub static DECODED: AtomicU32 = AtomicU32::new(0);
+    pub static DECODE_ERRORS: AtomicU32 = AtomicU32::new(0);
+
+    pub fn reset() {
+        for c in [&ENCODED, &QUEUE_FULL, &RECEIVED, &RECEIVED_KEY, &SKIPPED_WAITING_KEY, &DECODED, &DECODE_ERRORS] {
+            c.store(0, Ordering::Relaxed);
+        }
+    }
+
+    pub fn line() -> String {
+        let g = |c: &AtomicU32| c.load(Ordering::Relaxed);
+        format!(
+            "giden: kodlanan {} kuyruk dolu {} | gelen: {} (anahtar kare {}) anahtar bekleyen {} çözülen {} hata {}",
+            g(&ENCODED),
+            g(&QUEUE_FULL),
+            g(&RECEIVED),
+            g(&RECEIVED_KEY),
+            g(&SKIPPED_WAITING_KEY),
+            g(&DECODED),
+            g(&DECODE_ERRORS)
+        )
+    }
+}
+
 pub struct Outgoing {
     tx: async_channel::Sender<Vec<u8>>,
     rx: async_channel::Receiver<Vec<u8>>,
@@ -421,9 +468,11 @@ fn run_camera(
         let key = n == 0 || want_key.swap(false, Ordering::Relaxed);
         match encode(&mut enc, &yuv, n, key) {
             Ok(Some((au, _))) => {
+                counts::ENCODED.fetch_add(1, Ordering::Relaxed);
                 // A full queue means the network is behind: drop this frame,
                 // and send a keyframe next so the far side recovers.
                 if tx.try_send(au).is_err() && !tx.is_closed() {
+                    counts::QUEUE_FULL.fetch_add(1, Ordering::Relaxed);
                     want_key.store(true, Ordering::Relaxed);
                 }
             }
@@ -526,18 +575,25 @@ fn run_decoder(rx: &async_channel::Receiver<VideoFrame>, out: &Slot) {
     // After a loss, wait for a keyframe rather than show smeared pictures.
     let mut synced = false;
     while let Ok(au) = rx.recv_blocking() {
+        counts::RECEIVED.fetch_add(1, Ordering::Relaxed);
+        if au.keyframe {
+            counts::RECEIVED_KEY.fetch_add(1, Ordering::Relaxed);
+        }
         // Behind? Skip to the newest keyframe-safe unit.
         if !au.keyframe && !synced {
+            counts::SKIPPED_WAITING_KEY.fetch_add(1, Ordering::Relaxed);
             continue;
         }
         match dec.decode(&au.data) {
             Ok(Some(yuv)) => {
+                counts::DECODED.fetch_add(1, Ordering::Relaxed);
                 synced = true;
                 let turn = (au.orientation as u32 % 4) * 90;
                 *out.lock().unwrap() = Some(crate::video::to_rgb_max(&yuv, turn, crate::video::MAX_SIDE));
             }
             Ok(None) => synced |= au.keyframe,
             Err(e) => {
+                counts::DECODE_ERRORS.fetch_add(1, Ordering::Relaxed);
                 log::debug!("call video decode: {e}");
                 synced = false;
             }

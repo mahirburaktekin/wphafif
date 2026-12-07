@@ -38,6 +38,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>LSMinimumSystemVersion</key><string>11.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <!-- Without these macOS never asks, and calls get a silent microphone
+         and no camera. -->
+    <key>NSMicrophoneUsageDescription</key><string>Sesli ve görüntülü aramalarda ve sesli mesajlarda sesin karşıya gitmesi için.</string>
+    <key>NSCameraUsageDescription</key><string>Görüntülü aramalarda kameranın karşıya gitmesi için.</string>
 </dict>
 </plist>
 PLIST

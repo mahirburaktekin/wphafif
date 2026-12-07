@@ -1904,6 +1904,8 @@ pub struct MediaShown {
     pub file_label: String,
     pub file_info: String,
     pub loading: bool,
+    /// Sent in HD: the bubble shows an "HD" badge.
+    pub hd: bool,
     /// The picture's key in the image cache.
     pub key: String,
 }
@@ -1921,7 +1923,16 @@ fn shown_media(
     m: &Msg,
     sharp: bool,
 ) -> MediaShown {
-    let stamp = format!("{}|{}|{}|{}|{}x{}", m.media, m.preview, m.loading, m.has_thumb, m.width, m.height);
+    let stamp = format!(
+        "{}|{}|{}|{}|{}x{}|{}",
+        m.media,
+        m.preview,
+        m.loading,
+        m.has_thumb,
+        m.width,
+        m.height,
+        crate::media::HD_LINKED.load(std::sync::atomic::Ordering::Relaxed)
+    );
     let view = match views.get(&m.id) {
         Some((st, v)) if *st == stamp => v.clone(),
         _ => {
@@ -1950,7 +1961,7 @@ fn shown_media(
         Some(_) if view.ratio > 0.0 => 1.0 / view.ratio,
         _ => 0.0,
     };
-    MediaShown { picture, ratio, file_label: view.file_label, file_info: view.file_info, loading: view.loading, key }
+    MediaShown { picture, ratio, file_label: view.file_label, file_info: view.file_info, loading: view.loading, hd: view.hd, key }
 }
 
 /// Longest side, in pixels, of a picture in a bubble (300 logical pixels
@@ -2247,6 +2258,7 @@ pub fn message_items_from(
             file_label: file_label.into(),
             file_info: shown.file_info.clone().into(),
             loading: shown.loading,
+            hd: shown.hd,
             can_edit: can_edit(m, now),
             can_revoke: can_revoke(m, now),
             voice: m.voice && !m.deleted,

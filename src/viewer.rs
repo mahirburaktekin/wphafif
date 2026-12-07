@@ -32,8 +32,9 @@ struct View {
     idx: usize,
     /// The open picture is the downloaded file, not a preview.
     full: bool,
-    /// Save the open item once its download finishes.
-    pending_save: Option<String>,
+    /// Once the open item's download finishes: its id and what to do with
+    /// the file ("save", "save-as" or "copy-image").
+    pending_save: Option<(String, String)>,
     /// Play the open video once its download finishes.
     pending_play: Option<String>,
     thumbs: HashMap<String, Image>,
@@ -108,8 +109,12 @@ fn show(app: &AppWindow, s: &Arc<Shared>) {
         .unwrap_or_default();
     let detail = if number.is_empty() || number == sender { when } else { format!("{number} · {when}") };
 
-    let full = (m.media == "image").then(|| crate::media::downloaded(&dir, &m)).flatten();
-    let picture_path = full.clone().or_else(|| crate::media::media_view(&dir, &m).picture);
+    let full = (m.media == "image").then(|| crate::media::view_file(&dir, &m)).flatten();
+    // Until the HD copy is in, the normal one stands in for it.
+    let picture_path = full
+        .clone()
+        .or_else(|| (m.media == "image").then(|| crate::media::downloaded(&dir, &m)).flatten())
+        .or_else(|| crate::media::media_view(&dir, &m).picture);
     let picture = picture_path.as_deref().and_then(|p| crate::ui::load_scaled(p, FULL_SIDE)).unwrap_or_default();
     let size = picture.size();
     let ratio = if size.width > 0 && size.height > 0 {
@@ -118,7 +123,7 @@ fn show(app: &AppWindow, s: &Arc<Shared>) {
         crate::media::media_view(&dir, &m).ratio
     };
     if full.is_none() && m.media == "image" && !m.loading {
-        s.send(Cmd::FetchMedia { chat: chat.clone(), id: m.id.clone() });
+        s.send(Cmd::FetchBest { chat: chat.clone(), id: m.id.clone() });
     }
 
     // Strip: thumbnails around the open item, reusing ones already decoded.
@@ -184,17 +189,20 @@ pub fn sync(app: &AppWindow, s: &Arc<Shared>) {
         data.chats.get(&chat).and_then(|c| c.msgs.iter().find(|m| m.id == id)).cloned()
     };
     let Some(m) = m else { return };
-    let on_disk = crate::media::downloaded(&dir, &m).is_some();
-    if pending.as_deref() == Some(id.as_str()) && on_disk {
+    let on_disk = crate::media::view_file(&dir, &m).is_some();
+    if let Some((pid, what)) = pending
+        && pid == id
+        && on_disk
+    {
         VIEW.with_borrow_mut(|v| {
             if let Some(v) = v {
                 v.pending_save = None;
             }
         });
-        save(s, &m);
+        use_file(s, &m, &what);
     }
     if play.as_deref() == Some(id.as_str())
-        && let Some(path) = crate::media::downloaded(&dir, &m)
+        && let Some(path) = crate::media::view_file(&dir, &m)
     {
         VIEW.with_borrow_mut(|v| {
             if let Some(v) = v {
@@ -236,17 +244,56 @@ fn jump(app: &AppWindow, s: &Arc<Shared>, id: &str) {
     }
 }
 
-/// Copies the downloaded file to Downloads/Hafif.
-fn save(s: &Shared, m: &Msg) {
+/// The name a saved copy of `src` gets: the message id and extension.
+fn save_name(src: &std::path::Path) -> String {
+    src.file_name()
+        .map(|n| n.to_string_lossy().replace(".full.", ".").replace(".hd.", "."))
+        .unwrap_or_else(|| "medya".into())
+}
+
+/// Does `what` with the downloaded file of `m`: "save" copies it to
+/// Downloads/Hafif, "save-as" asks where, "copy-image" puts the picture on
+/// the clipboard.
+fn use_file(s: &Shared, m: &Msg, what: &str) {
     let dir = s.media_dir();
-    let Some(src) = crate::media::downloaded(&dir, m) else { return };
-    let out = dirs::download_dir().unwrap_or_else(|| dir.clone()).join("Hafif");
-    let name = src.file_name().map(|n| n.to_string_lossy().replace(".full.", ".")).unwrap_or_else(|| "medya".into());
-    let target = out.join(name);
-    match std::fs::create_dir_all(&out).and_then(|_| std::fs::copy(&src, &target)) {
-        Ok(_) => s.toast("İndirilenler/Hafif klasörüne kaydedildi"),
-        Err(e) => s.toast(&format!("Kaydedilemedi: {e}")),
+    let Some(src) = crate::media::view_file(&dir, m) else { return };
+    match what {
+        "copy-image" => match copy_image(&src) {
+            Ok(()) => s.toast("Fotoğraf kopyalandı"),
+            Err(e) => s.toast(&format!("Kopyalanamadı: {e}")),
+        },
+        "save-as" => {
+            let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("").to_string();
+            let mut dialog = rfd::FileDialog::new().set_file_name(save_name(&src));
+            if let Some(d) = dirs::download_dir() {
+                dialog = dialog.set_directory(d);
+            }
+            if !ext.is_empty() {
+                dialog = dialog.add_filter(ext.to_uppercase(), &[ext.as_str()]);
+            }
+            let Some(target) = dialog.save_file() else { return };
+            match std::fs::copy(&src, &target) {
+                Ok(_) => s.toast("Kaydedildi"),
+                Err(e) => s.toast(&format!("Kaydedilemedi: {e}")),
+            }
+        }
+        _ => {
+            let out = dirs::download_dir().unwrap_or_else(|| dir.clone()).join("Hafif");
+            let target = out.join(save_name(&src));
+            match std::fs::create_dir_all(&out).and_then(|_| std::fs::copy(&src, &target)) {
+                Ok(_) => s.toast("İndirilenler/Hafif klasörüne kaydedildi"),
+                Err(e) => s.toast(&format!("Kaydedilemedi: {e}")),
+            }
+        }
     }
+}
+
+/// Puts the picture in `path` on the clipboard.
+fn copy_image(path: &std::path::Path) -> Result<(), String> {
+    let img = image::open(path).map_err(|e| e.to_string())?.to_rgba8();
+    let (w, h) = img.dimensions();
+    let data = arboard::ImageData { width: w as usize, height: h as usize, bytes: img.into_raw().into() };
+    arboard::Clipboard::new().and_then(|mut c| c.set_image(data)).map_err(|e| e.to_string())
 }
 
 fn action(app: &AppWindow, s: &Arc<Shared>, what: &str) {
@@ -276,7 +323,7 @@ fn action(app: &AppWindow, s: &Arc<Shared>, what: &str) {
             app.global::<ViewerState>().set_starred(!m.starred);
         }
         "play" => {
-            if let Some(path) = crate::media::downloaded(&s.media_dir(), &m) {
+            if let Some(path) = crate::media::view_file(&s.media_dir(), &m) {
                 crate::video::play(app, &path);
             } else {
                 VIEW.with_borrow_mut(|v| {
@@ -285,20 +332,23 @@ fn action(app: &AppWindow, s: &Arc<Shared>, what: &str) {
                     }
                 });
                 crate::ui::show_toast(app, "İndiriliyor…");
-                s.send(Cmd::FetchMedia { chat, id });
+                s.send(Cmd::FetchBest { chat, id });
             }
         }
-        "save" => {
-            if crate::media::downloaded(&s.media_dir(), &m).is_some() {
-                save(s, &m);
+        "save" | "save-as" | "copy-image" => {
+            if what == "copy-image" && m.media != "image" {
+                return;
+            }
+            if crate::media::view_file(&s.media_dir(), &m).is_some() {
+                use_file(s, &m, what);
             } else {
                 VIEW.with_borrow_mut(|v| {
                     if let Some(v) = v {
-                        v.pending_save = Some(id.clone());
+                        v.pending_save = Some((id.clone(), what.to_string()));
                     }
                 });
                 crate::ui::show_toast(app, "İndiriliyor…");
-                s.send(Cmd::FetchMedia { chat, id });
+                s.send(Cmd::FetchBest { chat, id });
             }
         }
         _ => {}

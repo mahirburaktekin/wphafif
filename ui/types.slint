@@ -97,6 +97,8 @@ export struct MsgItem {
     file-info: string,
     // Being downloaded right now.
     loading: bool,
+    // Sent in HD: an "HD" badge; opening fetches the HD copy.
+    hd: bool,
     can-edit: bool,
     can-revoke: bool,
     // Voice note: player with waveform bars (0..1) and its length "0:07".

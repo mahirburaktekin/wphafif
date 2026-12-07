@@ -45,6 +45,9 @@ pub enum Cmd {
     FetchSticker { chat: String, id: String },
     /// Downloads a photo so its bubble shows it (see `media::download`).
     FetchMedia { chat: String, id: String },
+    /// Like `FetchMedia`, but takes the HD copy when there is one: for
+    /// opening a photo, not for the bubble.
+    FetchBest { chat: String, id: String },
     Poll { chat: String, question: String, options: Vec<String> },
     /// Disappearing-messages timer of a chat in seconds; 0 turns it off.
     SetEphemeral { chat: String, secs: u32 },
@@ -109,6 +112,7 @@ pub fn spawn(
 }
 
 async fn run(shared: Arc<Shared>, db_path: PathBuf, mut rx: UnboundedReceiver<Cmd>) {
+    fold_stored_hd(&shared);
     let mut handle = start_bot(&shared, &db_path, None).await;
     let mut last_typing: HashMap<String, Instant> = HashMap::new();
 
@@ -494,6 +498,12 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
                 }
                 Ok(())
             }
+            Cmd::FetchBest { chat, id } => {
+                if let Err(e) = crate::media::download_best(&s, &client, &chat, &id).await {
+                    log::debug!("media download failed: {e}");
+                }
+                Ok(())
+            }
             Cmd::Poll { chat, question, options } => {
                 crate::media::send_poll(s.clone(), client, chat, question, options).await;
                 Ok(())
@@ -760,6 +770,8 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
                 app.set_view("main".into());
             });
             refresh_labels(s, client);
+            // Profile pictures do not wait for the syncs below.
+            tokio::spawn(load_avatars(s.clone(), client.clone()));
             let s = s.clone();
             let client = client.clone();
             tokio::spawn(async move {
@@ -777,8 +789,7 @@ async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {
                 crate::account::load_privacy(&s, &client).await;
                 sync_contacts(s.clone(), client.clone()).await;
                 sync_stars(s.clone(), client.clone()).await;
-                sync_stickers(s.clone(), client.clone()).await;
-                load_avatars(s, client).await;
+                sync_stickers(s, client).await;
             });
         }
         Event::ContactUpdate(c) => {
@@ -1236,6 +1247,9 @@ pub fn classify(msg: &wa::Message) -> Inbound {
         });
         return Inbound::Show { text, media: "view-once", thumb: None, quote };
     }
+    if is_paired_child(base) {
+        return Inbound::Ignore;
+    }
     let Some(text) = describe(msg) else { return Inbound::Ignore };
     let (media, thumb) = if let Some(i) = base.image_message.as_option() {
         ("image", i.jpeg_thumbnail.clone())
@@ -1258,6 +1272,121 @@ pub fn classify(msg: &wa::Message) -> Inbound {
         Some((id, c.participant.clone().unwrap_or_default(), text))
     });
     Inbound::Show { text, media, thumb: thumb.filter(|t| !t.is_empty()), quote }
+}
+
+/// A photo or video sent in HD goes out twice: a normal-quality parent and,
+/// a moment later, the HD copy as its child. WhatsApp shows only the parent,
+/// so the child is not shown here either.
+pub fn is_paired_child(base: &wa::Message) -> bool {
+    use wa::context_info::PairedMediaType as P;
+    matches!(
+        context_info(base).and_then(|c| c.paired_media_type),
+        Some(
+            P::HD_VIDEO_CHILD
+                | P::HD_IMAGE_CHILD
+                | P::MOTION_PHOTO_CHILD
+                | P::HEVC_VIDEO_CHILD
+                | P::AV1_VIDEO_CHILD
+                | P::STREAMED_VIDEO_CHILD
+                | P::ORIGINAL_VIDEO_CHILD
+                | P::ORIGINAL_IMAGE_CHILD
+        )
+    )
+}
+
+/// The id of the normal-quality message an HD copy belongs to, when the
+/// copy names it (in its association, possibly under the child wrapper).
+pub fn hd_parent_id(msg: &wa::Message) -> Option<String> {
+    let mut current = Some(msg);
+    for _ in 0..4 {
+        let m = current?;
+        let id = m
+            .message_context_info
+            .as_option()
+            .and_then(|c| c.message_association.as_option())
+            .and_then(|a| a.parent_message_key.as_option())
+            .and_then(|k| k.id.clone())
+            .filter(|i| !i.is_empty());
+        if id.is_some() {
+            return id;
+        }
+        current = m
+            .associated_child_message
+            .as_option()
+            .and_then(|f| f.message.as_option())
+            .or_else(|| m.device_sent_message.as_option().and_then(|d| d.message.as_option()));
+    }
+    None
+}
+
+/// Links the HD copy `msg` of a photo or video to the message it belongs to:
+/// its file info is kept as `<parent>.hd.pb`, so the bubble shows the
+/// normal one with an "HD" badge and opening it fetches the HD file.
+/// Without an association, the nearest same kind of media from the same
+/// sender within a minute is taken. Returns false when no parent is known.
+#[allow(clippy::too_many_arguments)]
+pub fn attach_hd(
+    s: &Shared,
+    data: &store::Data,
+    chat: &str,
+    msg: &wa::Message,
+    from_me: bool,
+    sender: &str,
+    ts: i64,
+    own_id: &str,
+) -> bool {
+    let base = msg.get_base_message();
+    let kind = if base.image_message.is_set() { "image" } else { "video" };
+    let dir = s.media_dir();
+    let parent = hd_parent_id(msg).or_else(|| {
+        let c = data.chats.get(chat)?;
+        c.msgs
+            .iter()
+            .filter(|m| {
+                m.media == kind
+                    && m.id != own_id
+                    && m.from_me == from_me
+                    && (from_me || m.sender_id.is_empty() || m.sender_id == sender)
+                    && (m.ts - ts).abs() <= 60
+                    && !crate::media::hd_pb(&dir, &m.id).is_file()
+            })
+            .min_by_key(|m| (m.ts - ts).abs())
+            .map(|m| m.id.clone())
+    });
+    let Some(parent) = parent.filter(|p| !media_stem(p).is_empty()) else { return false };
+    let _ = std::fs::create_dir_all(&dir);
+    let ok = std::fs::write(crate::media::hd_pb(&dir, &parent), base.encode_to_vec()).is_ok();
+    crate::media::HD_LINKED.fetch_add(1, Ordering::Relaxed);
+    ok
+}
+
+/// HD copies saved as messages of their own by earlier versions: linked to
+/// their parents and taken out of the chat.
+fn fold_stored_hd(s: &Arc<Shared>) {
+    let dir = s.media_dir();
+    let mut data = s.data.lock().unwrap();
+    let children: Vec<(String, Msg, wa::Message)> = data
+        .chats
+        .iter()
+        .flat_map(|(chat, c)| c.msgs.iter().map(move |m| (chat, m)))
+        .filter(|(_, m)| matches!(m.media.as_str(), "image" | "video") && !m.deleted)
+        .filter_map(|(chat, m)| {
+            let raw = std::fs::read(dir.join(format!("{}.pb", media_stem(&m.id)))).ok()?;
+            let msg = wa::Message::decode(&mut raw.as_slice()).ok()?;
+            is_paired_child(msg.get_base_message()).then(|| (chat.clone(), m.clone(), msg))
+        })
+        .collect();
+    let mut changed = false;
+    for (chat, m, msg) in children {
+        if attach_hd(s, &data, &chat, &msg, m.from_me, &m.sender_id, m.ts, &m.id) {
+            data.delete_for_me(&chat, &m.id);
+            changed = true;
+        }
+    }
+    drop(data);
+    if changed {
+        s.changed();
+    }
 }
 
 /// WhatsApp shows "Forwarded many times" from this score on.
@@ -1417,13 +1546,21 @@ fn save_media(s: &Shared, id: &str, msg: &wa::Message, thumb: Option<&[u8]>) -> 
     }
 }
 
-async fn open_media(s: &Shared, client: &Client, chat: &str, id: &str) -> Result<(), String> {
+async fn open_media(s: &Arc<Shared>, client: &Client, chat: &str, id: &str) -> Result<(), String> {
     // Fetched already (photos arrive by themselves): open that copy.
-    let on_disk = {
+    let (on_disk, hd) = {
         let mut data = s.data.lock().unwrap();
-        data.msg_mut(chat, id).and_then(|m| crate::media::downloaded(&s.media_dir(), m))
+        let dir = s.media_dir();
+        match data.msg_mut(chat, id) {
+            Some(m) => (crate::media::view_file(&dir, m), crate::media::has_hd(&dir, m)),
+            None => (None, false),
+        }
     };
     if let Some(path) = on_disk {
+        return opener::open(&path).map_err(|e| e.to_string());
+    }
+    if hd {
+        let path = crate::media::download_best(s, client, chat, id).await?;
         return opener::open(&path).map_err(|e| e.to_string());
     }
     let stem = media_stem(id);
@@ -1630,6 +1767,14 @@ fn on_messages(s: &Arc<Shared>, batch: &MessageBatch, client: &Arc<Client>) {
         let from_me = info.source.is_from_me;
         let sender_id = info.source.sender.to_non_ad_string();
         let by = if from_me { String::new() } else { sender_id.clone() };
+        if is_paired_child(m.message.get_base_message()) {
+            let data = s.data.lock().unwrap();
+            if attach_hd(s, &data, &chat_id, &m.message, from_me, &sender_id, info.timestamp.as_secs() as i64, "") {
+                drop(data);
+                s.changed();
+            }
+            continue;
+        }
         let inbound = classify(&m.message);
         let mut data = s.data.lock().unwrap();
         match inbound {
@@ -1916,6 +2061,8 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync, own: Option<String>) {
                 .filter(|n| !n.is_empty());
             let unread = conv.unread_count.unwrap_or(0) as usize;
             let mut incoming_seen = 0usize;
+            // HD copies wait until their normal-quality parents are in.
+            let mut hd_children = Vec::new();
             // Newest first, so the last `unread` incoming messages stay unseen.
             for hm in conv.messages.iter().rev() {
                 let Some(wmi) = hm.message.as_option() else { continue };
@@ -1926,6 +2073,11 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync, own: Option<String>) {
                     .clone()
                     .or_else(|| wmi.key.participant.clone())
                     .unwrap_or_else(|| id.clone());
+                if is_paired_child(msg.get_base_message()) {
+                    let own = wmi.key.id.clone().unwrap_or_default();
+                    hd_children.push((msg, from_me, participant, wmi.message_timestamp.unwrap_or(0) as i64, own));
+                    continue;
+                }
                 let by = if from_me { String::new() } else { participant.clone() };
                 match classify(msg) {
                     Inbound::Show { text, media, thumb, quote } => {
@@ -2041,6 +2193,15 @@ fn on_history_sync(s: &Arc<Shared>, hs: &wa::HistorySync, own: Option<String>) {
                     Inbound::Vote { .. } | Inbound::Ephemeral { .. } | Inbound::Ignore => {}
                 }
             }
+            for (msg, from_me, participant, ts, own) in hd_children {
+                if attach_hd(s, &data, &id, msg, from_me, &participant, ts, &own)
+                    && !own.is_empty()
+                    && data.chats.get(&id).is_some_and(|c| c.msgs.iter().any(|m| m.id == own))
+                {
+                    // Saved on its own by an earlier version.
+                    data.delete_for_me(&id, &own);
+                }
+            }
             let known_name = data.names.get(&id).cloned();
             let chat = data.chat_mut(&id);
             if let Some(n) = name.or(if is_group { None } else { known_name }) {
@@ -2075,7 +2236,7 @@ async fn sync_stars(s: Arc<Shared>, client: Arc<Client>) {
         return;
     }
     log::info!("Yıldız senkronu: telefondaki yıldızlar isteniyor");
-    match client.resync_app_state_collection(WAPatchName::RegularHigh).await {
+    match resync_fully(&client, WAPatchName::RegularHigh, "Yıldız").await.then_some(()).ok_or("yarım") {
         Ok(_) => {
             s.data.lock().unwrap().stars_synced = true;
             s.changed();
@@ -2093,16 +2254,36 @@ async fn sync_stars(s: Arc<Shared>, client: Arc<Client>) {
     }
 }
 
+/// Replays one app-state collection from the start. The call itself
+/// succeeds even when the collection did not come in (right after linking
+/// the key to read it is often not there yet), so look at the report and
+/// try again a few times. True only when it all came in.
+async fn resync_fully(client: &Client, name: WAPatchName, what: &str) -> bool {
+    for attempt in 1..=4u64 {
+        match client.resync_app_state_collection(name).await {
+            Ok(r) if r.all_synced() => return true,
+            Ok(r) => log::warn!("{what} senkronu yarım kaldı (deneme {attempt}): {r:?}"),
+            Err(e) => log::warn!("{what} senkronu olmadı (deneme {attempt}): {e}"),
+        }
+        tokio::time::sleep(Duration::from_secs(15 * attempt)).await;
+    }
+    false
+}
+
+/// Saved names from the phone's address book. Earlier versions marked this
+/// done even when the sync came back incomplete, so `contacts_complete`
+/// (not the old `contacts_synced`) says it really finished.
 async fn sync_contacts(s: Arc<Shared>, client: Arc<Client>) {
-    if s.data.lock().unwrap().contacts_synced {
+    if s.data.lock().unwrap().contacts_complete {
         return;
     }
-    match client.resync_app_state_collection(WAPatchName::CriticalUnblockLow).await {
-        Ok(_) => {
-            s.data.lock().unwrap().contacts_synced = true;
-            s.changed();
-        }
-        Err(e) => log::warn!("contact sync failed: {e}"),
+    if resync_fully(&client, WAPatchName::CriticalUnblockLow, "Kişi").await {
+        let mut data = s.data.lock().unwrap();
+        data.contacts_synced = true;
+        data.contacts_complete = true;
+        log::info!("Kişi senkronu bitti: {} kayıtlı isim", data.contacts.len());
+        drop(data);
+        s.changed();
     }
 }
 
@@ -2113,27 +2294,39 @@ async fn sync_stickers(s: Arc<Shared>, client: Arc<Client>) {
     if s.data.lock().unwrap().stickers_synced {
         return;
     }
-    match client.resync_app_state_collection(WAPatchName::RegularLow).await {
-        Ok(_) => {
-            s.data.lock().unwrap().stickers_synced = true;
-            s.changed();
-        }
-        Err(e) => log::warn!("sticker sync failed: {e}"),
+    if resync_fully(&client, WAPatchName::RegularLow, "Çıkartma").await {
+        s.data.lock().unwrap().stickers_synced = true;
+        s.changed();
     }
 }
 
 /// Group names and which groups belong to which community.
 /// Profile pictures for the most recent chats, one at a time so the
 /// connection is not flooded. Each picture is asked for at most once a day.
+/// Profile pictures of every chat, newest first, a few at a time.
 async fn load_avatars(s: Arc<Shared>, client: Arc<Client>) {
+    const AT_ONCE: usize = 6;
     let ids: Vec<String> = {
         let data = s.data.lock().unwrap();
-        let mut chats: Vec<_> = data.chats.values().filter(|c| !c.archived).collect();
-        chats.sort_by_key(|c| std::cmp::Reverse((c.pinned, c.last_ts)));
-        chats.into_iter().take(120).map(|c| c.id.clone()).collect()
+        let mut chats: Vec<_> = data.chats.values().collect();
+        chats.sort_by_key(|c| std::cmp::Reverse((!c.archived, c.pinned, c.last_ts)));
+        chats.into_iter().map(|c| c.id.clone()).collect()
     };
-    for id in ids {
-        fetch_avatar(&s, &client, &id, 24 * 3600).await;
+    let queue = Arc::new(std::sync::Mutex::new(ids.into_iter()));
+    let workers: Vec<_> = (0..AT_ONCE)
+        .map(|_| {
+            let (s, client, queue) = (s.clone(), client.clone(), queue.clone());
+            tokio::spawn(async move {
+                loop {
+                    let next = queue.lock().unwrap().next();
+                    let Some(id) = next else { break };
+                    fetch_avatar(&s, &client, &id, 24 * 3600).await;
+                }
+            })
+        })
+        .collect();
+    for w in workers {
+        let _ = w.await;
     }
 }
 
@@ -2421,6 +2614,42 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn classify_hides_hd_child_but_keeps_parent() {
+        use wa::context_info::PairedMediaType as P;
+        let photo = |kind| {
+            let mut m = wa::Message::default();
+            let mut i = wa::message::ImageMessage::default();
+            let mut c = wa::ContextInfo::default();
+            c.paired_media_type = Some(kind);
+            i.context_info = MessageField::some(c);
+            m.image_message = MessageField::some(i);
+            m
+        };
+        assert!(matches!(classify(&photo(P::SD_IMAGE_PARENT)), Inbound::Show { media: "image", .. }));
+        assert_eq!(classify(&photo(P::HD_IMAGE_CHILD)), Inbound::Ignore);
+    }
+
+    #[test]
+    fn hd_parent_from_association_under_child_wrapper() {
+        let mut key = wa::MessageKey::default();
+        key.id = Some("PARENT1".into());
+        let mut assoc = wa::MessageAssociation::default();
+        assoc.parent_message_key = MessageField::some(key);
+        let mut ctx = wa::MessageContextInfo::default();
+        ctx.message_association = MessageField::some(assoc);
+        let mut inner = wa::Message::default();
+        inner.image_message = MessageField::some(Default::default());
+        inner.message_context_info = MessageField::some(ctx);
+        let mut fp = wa::message::FutureProofMessage::default();
+        fp.message = MessageField::some(inner.clone());
+        let mut outer = wa::Message::default();
+        outer.associated_child_message = MessageField::some(fp);
+        assert_eq!(hd_parent_id(&inner).as_deref(), Some("PARENT1"));
+        assert_eq!(hd_parent_id(&outer).as_deref(), Some("PARENT1"));
+        assert_eq!(hd_parent_id(&text("x")), None);
     }
 
     #[test]
