@@ -37,8 +37,9 @@ pub const API_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
 pub const SKIP: &str = "[SKIP]";
 
 /// Wait after the last incoming message before answering, so a burst of
-/// messages gets one reply and replies are never instant.
-const DEBOUNCE_SECS: u64 = 25;
+/// messages gets one reply and replies are never instant: (min, default,
+/// max) seconds, the user picks.
+pub const REPLY_WAIT: (u32, u32, u32) = (3, 25, 300);
 /// At least this long between any two auto-replies, across all chats.
 const GLOBAL_GAP_SECS: i64 = 20;
 /// Only answer messages this fresh; anything older waits for the user.
@@ -83,13 +84,19 @@ fn default_gap() -> i64 {
 fn default_cap() -> u32 {
     30
 }
+fn default_wait() -> u32 {
+    REPLY_WAIT.1
+}
 
 // How much of the chats goes to the model. More context helps the model
 // but every message costs tokens (money, time), so the user picks.
 pub const REPLY_CONTEXT: (u32, u32, u32) = (5, 30, 500);
 pub const ASSISTANT_CONTEXT: (u32, u32, u32) = (5, 80, 500);
-pub const PERSONA_MSGS: (u32, u32, u32) = (20, 200, 2000);
-pub const PERSONA_CHARS: (u32, u32, u32) = (1_000, 10_000, 200_000);
+pub const PERSONA_MSGS: (u32, u32, u32) = (20, 1000, 2000);
+pub const PERSONA_CHARS: (u32, u32, u32) = (1_000, 50_000, 200_000);
+/// The first defaults; settings still holding them move to the new ones,
+/// which read enough messages for a detailed profile.
+const OLD_PERSONA_DEFAULTS: (u32, u32) = (200, 10_000);
 /// A long message in full text mode is cut here, so one pasted essay
 /// cannot eat the whole budget.
 pub const FULL_TEXT_MAX_CHARS: usize = 2_000;
@@ -155,6 +162,9 @@ pub struct Config {
     /// Auto-replies per rolling 24 hours, all chats together.
     #[serde(default = "default_cap")]
     pub daily_cap: u32,
+    /// Seconds of quiet in a chat before an auto-reply or suggestion.
+    #[serde(default = "default_wait")]
+    pub reply_wait_secs: u32,
     /// Times of recent auto-replies, kept so restarts do not reset limits.
     #[serde(default)]
     pub sent: Vec<(String, i64)>,
@@ -185,6 +195,7 @@ impl Default for Config {
             modes: HashMap::new(),
             min_gap_secs: default_gap(),
             daily_cap: default_cap(),
+            reply_wait_secs: default_wait(),
             sent: Vec::new(),
             reply_context: default_reply_ctx(),
             assistant_context: default_assistant_ctx(),
@@ -202,6 +213,10 @@ impl Config {
         if cfg.model.trim() == OLD_DEFAULT_MODEL {
             cfg.model = DEFAULT_MODEL.into();
         }
+        if (cfg.persona_msgs, cfg.persona_chars) == OLD_PERSONA_DEFAULTS {
+            cfg.persona_msgs = PERSONA_MSGS.1;
+            cfg.persona_chars = PERSONA_CHARS.1;
+        }
         cfg.clamp_counts();
         cfg
     }
@@ -212,6 +227,7 @@ impl Config {
         self.assistant_context = clamp(self.assistant_context as i64, ASSISTANT_CONTEXT);
         self.persona_msgs = clamp(self.persona_msgs as i64, PERSONA_MSGS);
         self.persona_chars = clamp(self.persona_chars as i64, PERSONA_CHARS);
+        self.reply_wait_secs = clamp(self.reply_wait_secs as i64, REPLY_WAIT);
     }
 
     pub fn reply_ctx(&self) -> Context {
@@ -253,6 +269,18 @@ impl Config {
             return Err("bu sohbette bekleme süresi dolmadı");
         }
         Ok(())
+    }
+
+    /// Seconds until the gaps between replies let one go to `chat`, or
+    /// `None` when something other than a gap (the daily cap) is in the way.
+    pub fn gap_left(&self, chat: &str, now: i64) -> Option<i64> {
+        let day: Vec<&(String, i64)> = self.sent.iter().filter(|(_, t)| now - t < 86_400).collect();
+        if day.len() as u32 >= self.daily_cap {
+            return None;
+        }
+        let global = day.iter().map(|(_, t)| t + GLOBAL_GAP_SECS - now).max().unwrap_or(0);
+        let here = day.iter().filter(|(c, _)| c == chat).map(|(_, t)| t + self.min_gap_secs - now).max().unwrap_or(0);
+        Some(global.max(here).max(0))
     }
 
     pub fn record(&mut self, chat: &str, now: i64) {
@@ -641,8 +669,8 @@ pub fn style_stats(samples: &[String]) -> String {
 pub fn persona_prompt(samples: &[String]) -> Prompt {
     let system = "Bir yazım stili analistisin. Sana bir kişinin WhatsApp'ta gönderdiği mesajlar verilecek. \
 Bu kişinin yazma tarzını başka bir yazarın taklit edebileceği kadar net anlatan bir profil çıkar. \
-Türkçe yaz, düz metin kullan, en fazla 250 kelime. Başlıklar: Genel ton; Hitap ve selamlaşma; \
-Argo, kısaltma ve yazım alışkanlıkları; Emoji kullanımı; Mesaj uzunluğu ve bölme; Noktalama ve büyük harf; \
+Türkçe yaz, düz metin kullan, en fazla 450 kelime. Başlıklar: Genel ton; Hitap ve selamlaşma; \
+Argo, kısaltma ve yazım alışkanlıkları; Emoji kullanımı; Mesaj uzunluğu ve bölme (bir düşünceyi art arda kısa mesajlara bölüyor mu, kaç parçaya); Noktalama ve büyük harf; \
 Sık kullandığı ifadeler; Örnek cümleler (3-5 tane, onun ağzından, yeni yazılmış). \
 İsim, telefon, adres ya da başka kişisel bilgi yazma.";
     let user = format!(
@@ -702,6 +730,8 @@ pub fn reply_prompt(data: &Data, chat: &Chat, persona: &str, ctx: Context) -> Pr
 Kurallar:\n\
 - Sadece gönderilecek mesaj metnini yaz; tırnak, açıklama, isim etiketi yok.\n\
 - Tarzı, uzunluğu ve emoji alışkanlığını profile göre ayarla. Karşı tarafın diline uy.\n\
+- Her satır ayrı bir WhatsApp mesajı olarak gider. Kullanıcı mesajlarını bölerek atıyorsa sen de her mesajı \
+ayrı satıra yaz; tek mesajlık bir yanıt tek satır olsun.\n\
 - Bilmediğin bir şeyi uydurma; buluşma, para, söz, adres, şifre ya da kod gibi konularda karar verme.\n\
 - Mesaj yanıt gerektirmiyorsa, önemli ya da hassassa, ciddi bir karar istiyorsa ya da karşı taraf \
 bot olup olmadığını soruyorsa sadece {SKIP} yaz.",
@@ -718,7 +748,8 @@ bot olup olmadığını soruyorsa sadece {SKIP} yaz.",
 pub fn assistant_prompt(data: &Data, chat: &Chat, persona: &str, ask: &str, ctx: Context) -> Prompt {
     let system = format!(
         "Kullanıcının kişisel WhatsApp asistanısın. Aşağıda bir sohbetin dökümü var; kullanıcı \"Ben\" olarak geçiyor. \
-Soruları bu döküme dayanarak, Türkçe ve kısa yanıtla. Kullanıcı adına mesaj yazman istenirse sadece mesaj metnini ver.\n{}",
+Soruları bu döküme dayanarak, Türkçe ve kısa yanıtla. Kullanıcı adına mesaj yazman istenirse sadece mesaj metnini ver; \
+her satır ayrı bir mesaj olarak gönderilir.\n{}",
         persona_block(persona)
     );
     let task = match ask {
@@ -753,9 +784,26 @@ pub fn clean_reply(text: &str) -> Option<String> {
     Some(t.chars().take(1000).collect())
 }
 
-/// A pause that looks like typing: longer replies take longer.
-pub fn typing_delay(text: &str) -> Duration {
-    Duration::from_millis((1500 + text.chars().count() as u64 * 120).min(9000))
+/// Most parts one reply is sent in; the rest stay in the last one.
+const MAX_PARTS: usize = 6;
+
+/// A reply split into the messages it is sent as: one per line, the way
+/// people send short bursts on WhatsApp.
+pub fn split_reply(text: &str) -> Vec<String> {
+    let mut parts: Vec<String> =
+        text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
+    if parts.len() > MAX_PARTS {
+        let rest = parts.split_off(MAX_PARTS - 1).join("\n");
+        parts.push(rest);
+    }
+    parts
+}
+
+/// A pause that looks like typing: longer replies take longer, but never
+/// longer than the wait the user chose before answering.
+pub fn typing_delay(text: &str, wait_secs: u32) -> Duration {
+    let max = (wait_secs as u64 * 1000).clamp(1500, 9000);
+    Duration::from_millis((1500 + text.chars().count() as u64 * 120).min(max))
 }
 
 // ------------------------------------------------------------------ state
@@ -779,8 +827,8 @@ pub struct Ai {
     counter: AtomicU64,
     /// Tests swap in a fake model here.
     pub llm_override: Mutex<Option<Arc<dyn Llm>>>,
-    /// Seconds to wait before answering; tests use 0.
-    pub debounce_secs: AtomicU64,
+    /// Overrides the wait before answering when set; tests use 0.
+    pub debounce_secs: Mutex<Option<u64>>,
     /// Pause as if typing before an auto-reply goes out.
     pub simulate_typing: std::sync::atomic::AtomicBool,
     /// Where the API keys are kept.
@@ -817,7 +865,7 @@ impl Ai {
             pending: Mutex::default(),
             counter: AtomicU64::new(0),
             llm_override: Mutex::new(None),
-            debounce_secs: AtomicU64::new(DEBOUNCE_SECS),
+            debounce_secs: Mutex::new(None),
             simulate_typing: std::sync::atomic::AtomicBool::new(true),
         };
         let (provider, old_key) = {
@@ -921,13 +969,34 @@ pub fn on_incoming(s: &Arc<Shared>, chat: &str) {
     let s = s.clone();
     let chat = chat.to_string();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(s.ai.debounce_secs.load(Ordering::Relaxed)));
-        if s.ai.pending.lock().unwrap().get(&chat) != Some(&generation) {
-            return; // a newer message restarted the wait
-        }
-        let now = chrono::Utc::now().timestamp();
-        if let Err(e) = auto_reply(&s, &chat, now) {
-            log::info!("auto-reply skipped: {e}");
+        let wait = s.ai.debounce_secs.lock().unwrap().unwrap_or(s.ai.cfg.lock().unwrap().reply_wait_secs as u64);
+        std::thread::sleep(Duration::from_secs(wait));
+        // A reply held back by the gap between replies is tried again once
+        // the gap is over, instead of leaving the message unanswered.
+        for _ in 0..3 {
+            if s.ai.pending.lock().unwrap().get(&chat) != Some(&generation) {
+                return; // a newer message restarted the wait
+            }
+            let now = chrono::Utc::now().timestamp();
+            match auto_reply(&s, &chat, now) {
+                Ok(()) => return,
+                Err(e) => {
+                    let left = {
+                        let cfg = s.ai.cfg.lock().unwrap();
+                        if cfg.mode(&chat) != Mode::Auto || cfg.allow(&chat, now).is_ok() { None } else { cfg.gap_left(&chat, now) }
+                    };
+                    match left {
+                        Some(secs) if secs > 0 && secs <= MAX_AGE_SECS => {
+                            log::info!("auto-reply waits {secs}s: {e}");
+                            std::thread::sleep(Duration::from_secs(secs as u64 + 1));
+                        }
+                        _ => {
+                            log::info!("auto-reply skipped: {e}");
+                            return;
+                        }
+                    }
+                }
+            }
         }
     });
 }
@@ -973,16 +1042,21 @@ pub fn auto_reply(s: &Arc<Shared>, chat_id: &str, now: i64) -> Result<(), String
         cfg.record(chat_id, now);
     }
     s.ai.save();
-    if s.ai.simulate_typing.load(Ordering::Relaxed) {
-        s.send(Cmd::Typing { chat: chat_id.to_string() });
-        std::thread::sleep(typing_delay(&text));
-        // The user may have answered meanwhile.
-        let data = s.data.lock().unwrap();
-        if data.chats.get(chat_id).is_some_and(|c| c.msgs.last().is_some_and(|m| m.from_me)) {
-            return Err("kullanıcı yanıtladı".into());
+    let mine = |s: &Shared| s.data.lock().unwrap().chats.get(chat_id).map_or(0, |c| c.msgs.iter().filter(|m| m.from_me).count());
+    let before = mine(s);
+    let wait = s.ai.cfg.lock().unwrap().reply_wait_secs;
+    for (i, part) in split_reply(&text).into_iter().enumerate() {
+        if s.ai.simulate_typing.load(Ordering::Relaxed) {
+            s.send(Cmd::Typing { chat: chat_id.to_string() });
+            std::thread::sleep(typing_delay(&part, if i == 0 { wait } else { wait.min(3) }));
+            // The user may have answered meanwhile: more own messages than
+            // the parts sent so far.
+            if mine(s) > before + i {
+                return Err("kullanıcı yanıtladı".into());
+            }
         }
+        s.send(Cmd::Send { chat: chat_id.to_string(), text: part, reply_to: None });
     }
-    s.send(Cmd::Send { chat: chat_id.to_string(), text, reply_to: None });
     s.toast("✨ Otomatik yanıt gönderildi");
     Ok(())
 }
@@ -1038,6 +1112,9 @@ fn set_status(s: &Shared, text: &str) {
     s.ui_do(move |app| app.global::<AiState>().set_persona_status(text));
 }
 
+/// How a draft request shows in the assistant panel.
+const DRAFT_ASK: &str = "Benim tarzımda yanıt taslağı yaz";
+
 pub fn ask(s: &Arc<Shared>, chat_id: &str, ask: &str) {
     let Some(llm) = s.ai.llm() else { return };
     let (persona, ctx) = {
@@ -1051,7 +1128,7 @@ pub fn ask(s: &Arc<Shared>, chat_id: &str, ask: &str) {
     };
     let shown = match ask {
         "summary" => "Sohbeti özetle",
-        "draft" => "Benim tarzımda yanıt taslağı yaz",
+        "draft" => DRAFT_ASK,
         "meaning" => "Ne demek istiyor?",
         other => other,
     };
@@ -1146,7 +1223,17 @@ pub fn sync_ui(app: &AppWindow, s: &Shared) {
         .lock()
         .unwrap()
         .get(&chat)
-        .map(|v| v.iter().map(|(r, t)| AiNote { role: r.into(), text: t.into() }).collect())
+        .map(|v| {
+            // An answer to a draft request can be sent as it is.
+            let mut prev = "";
+            v.iter()
+                .map(|(r, t)| {
+                    let role = if r == "ai" && prev == DRAFT_ASK { "draft" } else { r.as_str() };
+                    prev = if r == "you" { t.as_str() } else { "" };
+                    AiNote { role: role.into(), text: t.into() }
+                })
+                .collect()
+        })
         .unwrap_or_default();
     let current = g.get_notes();
     let same = current.row_count() == notes.len()
@@ -1165,6 +1252,7 @@ fn load_settings_into_ui(app: &AppWindow, s: &Shared) {
     g.set_persona(cfg.persona.clone().into());
     g.set_min_gap(cfg.min_gap_secs as i32);
     g.set_daily_cap(cfg.daily_cap as i32);
+    g.set_reply_wait(cfg.reply_wait_secs as i32);
     g.set_reply_context(cfg.reply_context.to_string().into());
     g.set_assistant_context(cfg.assistant_context.to_string().into());
     g.set_persona_msgs(cfg.persona_msgs.to_string().into());
@@ -1194,6 +1282,7 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
             cfg.persona = g.get_persona().to_string();
             cfg.min_gap_secs = g.get_min_gap().max(30) as i64;
             cfg.daily_cap = g.get_daily_cap().max(1) as u32;
+            cfg.reply_wait_secs = clamp(g.get_reply_wait() as i64, REPLY_WAIT);
             cfg.reply_context = parse_count(&g.get_reply_context(), REPLY_CONTEXT, cfg.reply_context);
             cfg.assistant_context = parse_count(&g.get_assistant_context(), ASSISTANT_CONTEXT, cfg.assistant_context);
             cfg.persona_msgs = parse_count(&g.get_persona_msgs(), PERSONA_MSGS, cfg.persona_msgs);
@@ -1333,8 +1422,22 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
         let Some(app) = weak.upgrade() else { return };
         let chat = app.get_current_chat_id().to_string();
         if let Some(text) = s.ai.suggestions.lock().unwrap().remove(&chat) {
-            s.send(Cmd::Send { chat, text, reply_to: None });
+            for part in split_reply(&text) {
+                s.send(Cmd::Send { chat: chat.clone(), text: part, reply_to: None });
+            }
         }
+        crate::ui::refresh(&app, &s);
+    });
+
+    let weak = app.as_weak();
+    let s = shared.clone();
+    g.on_send_text(move |text| {
+        let Some(app) = weak.upgrade() else { return };
+        let chat = app.get_current_chat_id().to_string();
+        for part in split_reply(&text) {
+            s.send(Cmd::Send { chat: chat.clone(), text: part, reply_to: None });
+        }
+        crate::ui::show_toast(&app, "Taslak gönderildi");
         crate::ui::refresh(&app, &s);
     });
 
@@ -1665,6 +1768,38 @@ data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"buluşma.\"}]},\"fin
     }
 
     #[test]
+    fn replies_are_split_into_messages() {
+        assert_eq!(split_reply("neee lan ciddi misin\n\n ohoooo tebrik ederim \nkime"), ["neee lan ciddi misin", "ohoooo tebrik ederim", "kime"]);
+        assert_eq!(split_reply("tek"), ["tek"]);
+        let many = split_reply("1\n2\n3\n4\n5\n6\n7\n8");
+        assert_eq!(many.len(), MAX_PARTS);
+        assert_eq!(many.last().unwrap(), "6\n7\n8");
+    }
+
+    #[test]
+    fn old_persona_defaults_move_up() {
+        let dir = std::env::temp_dir().join(format!("hafif-ai-persona-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ai.json");
+        std::fs::write(&path, r#"{"persona_msgs":200,"persona_chars":10000}"#).unwrap();
+        let c = Config::load(&path);
+        assert_eq!((c.persona_msgs, c.persona_chars), (1000, 50_000));
+        std::fs::write(&path, r#"{"persona_msgs":500,"persona_chars":10000}"#).unwrap();
+        assert_eq!(Config::load(&path).persona_msgs, 500, "a choice of the user's stays");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reply_wait_is_kept_in_bounds() {
+        let mut c = Config { reply_wait_secs: 0, ..Default::default() };
+        c.clamp_counts();
+        assert_eq!(c.reply_wait_secs, REPLY_WAIT.0);
+        assert_eq!(Config::default().reply_wait_secs, 25);
+        let old: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.reply_wait_secs, 25, "older ai.json files keep the old wait");
+    }
+
+    #[test]
     fn limits() {
         let mut c = Config { min_gap_secs: 120, daily_cap: 3, ..Default::default() };
         assert!(c.allow("a", 1000).is_ok());
@@ -1672,10 +1807,15 @@ data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"buluşma.\"}]},\"fin
         assert_eq!(c.allow("b", 1010), Err("çok sık"));
         assert!(c.allow("b", 1030).is_ok());
         assert_eq!(c.allow("a", 1100), Err("bu sohbette bekleme süresi dolmadı"));
+        // A held-back reply knows how long to wait before trying again.
+        assert_eq!(c.gap_left("a", 1100), Some(20));
+        assert_eq!(c.gap_left("b", 1010), Some(10));
+        assert_eq!(c.gap_left("b", 1030), Some(0));
         assert!(c.allow("a", 1121).is_ok());
         c.record("b", 1030);
         c.record("a", 1200);
         assert_eq!(c.allow("c", 2000), Err("günlük sınır doldu"));
+        assert_eq!(c.gap_left("c", 2000), None, "the daily cap is not waited out");
         assert_eq!(c.sent_today(2000), 3);
         // A day later the old replies no longer count, and get dropped.
         assert!(c.allow("c", 1000 + 86_400 + 300).is_ok());
@@ -1722,8 +1862,9 @@ data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"buluşma.\"}]},\"fin
         assert_eq!(clean_reply("  \"Ben: tamamdır 👍\" "), Some("tamamdır 👍".into()));
         assert_eq!(clean_reply("[SKIP]"), None);
         assert_eq!(clean_reply("  "), None);
-        assert!(typing_delay("kısa") < typing_delay(&"uzun ".repeat(20)));
-        assert!(typing_delay(&"x".repeat(5000)) <= Duration::from_secs(9));
+        assert!(typing_delay("kısa", 25) < typing_delay(&"uzun ".repeat(20), 25));
+        assert!(typing_delay(&"x".repeat(5000), 25) <= Duration::from_secs(9));
+        assert!(typing_delay(&"x".repeat(5000), 5) <= Duration::from_secs(5), "a short wait keeps typing short too");
     }
 
     #[test]
@@ -1748,7 +1889,7 @@ data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"buluşma.\"}]},\"fin
     #[test]
     fn context_counts_default_clamp_and_persist() {
         let c = Config::default();
-        assert_eq!((c.reply_context, c.assistant_context, c.persona_msgs, c.persona_chars, c.full_text), (30, 80, 200, 10_000, false));
+        assert_eq!((c.reply_context, c.assistant_context, c.persona_msgs, c.persona_chars, c.full_text), (30, 80, 1000, 50_000, false));
         assert_eq!(clamp(0, REPLY_CONTEXT), 5);
         assert_eq!(clamp(9999, ASSISTANT_CONTEXT), 500);
         assert_eq!(clamp(120, REPLY_CONTEXT), 120);

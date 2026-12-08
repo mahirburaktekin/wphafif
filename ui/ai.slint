@@ -28,12 +28,14 @@ export global AiState {
     // Seconds between two auto-replies in one chat, and replies per day.
     in-out property <int> min-gap: 120;
     in-out property <int> daily-cap: 30;
+    // Seconds of quiet in a chat before answering.
+    in-out property <int> reply-wait: 25;
     // How much of the chats goes to the model; typed as text, Rust keeps
     // them inside their bounds on save.
     in-out property <string> reply-context: "30";
     in-out property <string> assistant-context: "80";
-    in-out property <string> persona-msgs: "200";
-    in-out property <string> persona-chars: "10000";
+    in-out property <string> persona-msgs: "1000";
+    in-out property <string> persona-chars: "50000";
     in-out property <bool> full-text;
     callback save-settings();
     // Picks another provider; Rust fills in its key and model.
@@ -56,6 +58,8 @@ export global AiState {
     callback quick(string);
     callback set-mode(string);
     callback use-text(string);
+    // Sends a draft, one message per line.
+    callback send-text(string);
     callback send-suggestion();
     callback dismiss-suggestion();
     callback clear-notes();
@@ -253,12 +257,19 @@ component NoteBubble inherits HorizontalLayout {
                 color: Look.text;
                 font-size: 13px;
             }
-            if note.role == "ai": HorizontalLayout {
+            if note.role == "ai" || note.role == "draft": HorizontalLayout {
                 alignment: end;
+                spacing: 6px;
                 Pill {
                     height: 24px;
                     label: "Mesaja koy";
                     clicked => { AiState.use-text(root.note.text); }
+                }
+                if note.role == "draft": Pill {
+                    height: 24px;
+                    primary: true;
+                    label: "Taslağı gönder";
+                    clicked => { AiState.send-text(root.note.text); }
                 }
             }
         }
@@ -368,7 +379,7 @@ export component AiPanel inherits Pane {
                         spacing: 8px;
                         alignment: start;
                         Text {
-                            text: AiState.notes.length > 0 && AiState.notes[AiState.notes.length - 1].role == "ai" ? AiState.provider-name + " yazıyor…" : AiState.provider-name + " düşünüyor…";
+                            text: AiState.notes.length > 0 && (AiState.notes[AiState.notes.length - 1].role == "ai" || AiState.notes[AiState.notes.length - 1].role == "draft") ? AiState.provider-name + " yazıyor…" : AiState.provider-name + " düşünüyor…";
                             color: Look.muted;
                             font-size: 12px;
                             vertical-alignment: center;
@@ -538,8 +549,8 @@ export component AiSettings inherits Rectangle {
                 Heading { text: "YAPAY ZEKÂYA GİDEN MESAJLAR"; }
                 CountRow { label: "Öneri / oto-yanıt"; unit: "son mesaj"; picks: [10, 30, 100]; value <=> AiState.reply-context; }
                 CountRow { label: "Asistan paneli"; unit: "son mesaj"; picks: [30, 80, 200]; value <=> AiState.assistant-context; }
-                CountRow { label: "Kişilik: en çok"; unit: "mesajım"; picks: [100, 200, 500]; value <=> AiState.persona-msgs; }
-                CountRow { label: "Kişilik: en çok"; unit: "karakter"; picks: [5000, 10000, 30000]; value <=> AiState.persona-chars; }
+                CountRow { label: "Kişilik: en çok"; unit: "mesajım"; picks: [200, 1000, 2000]; value <=> AiState.persona-msgs; }
+                CountRow { label: "Kişilik: en çok"; unit: "karakter"; picks: [10000, 50000, 200000]; value <=> AiState.persona-chars; }
                 HorizontalLayout {
                     spacing: 6px;
                     Text { text: "Mesaj metni"; color: Look.muted; font-size: 12px; vertical-alignment: center; min-width: 150px; }
@@ -565,8 +576,17 @@ export component AiSettings inherits Rectangle {
                 Heading { text: "OTO-YANIT SINIRLARI"; }
                 HorizontalLayout {
                     spacing: 6px;
+                    Text { text: "Yanıtlamadan önce bekle"; color: Look.muted; font-size: 12px; vertical-alignment: center; }
+                    for w in [{ v: 5, l: "5 sn" }, { v: 10, l: "10 sn" }, { v: 25, l: "25 sn" }, { v: 60, l: "1 dk" }]: Pill {
+                        label: w.l;
+                        active: AiState.reply-wait == w.v;
+                        clicked => { AiState.reply-wait = w.v; }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
                     Text { text: "Aynı sohbette en az"; color: Look.muted; font-size: 12px; vertical-alignment: center; }
-                    for g in [{ v: 60, l: "1 dk" }, { v: 120, l: "2 dk" }, { v: 600, l: "10 dk" }, { v: 1800, l: "30 dk" }]: Pill {
+                    for g in [{ v: 30, l: "30 sn" }, { v: 60, l: "1 dk" }, { v: 120, l: "2 dk" }, { v: 600, l: "10 dk" }, { v: 1800, l: "30 dk" }]: Pill {
                         label: g.l;
                         active: AiState.min-gap == g.v;
                         clicked => { AiState.min-gap = g.v; }

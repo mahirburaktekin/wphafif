@@ -927,6 +927,31 @@ fn ai_auto_mode_sends_within_limits() {
 }
 
 #[test]
+fn ai_replies_go_out_one_message_per_line() {
+    let t = setup("main");
+    t.fake(&["neee lan ciddi misin\nohoooo tebrik ederim", "tabi gelirim\nne zaman bakıcaz"]);
+    t.ai().set_panel_open(true);
+    t.refresh();
+    t.click("Otomatik");
+    let now = chrono::Utc::now().timestamp() + 200;
+    t.incoming(DM, "in1", "terfi aldım", now - 10);
+    ai::auto_reply(&t.s, DM, now).unwrap();
+    t.refresh();
+    // The test's incoming message is ahead of the wall clock; leave it out.
+    let texts: Vec<String> = t.texts().into_iter().filter(|x| x != "terfi aldım").collect();
+    assert_eq!(texts[texts.len() - 2..], ["neee lan ciddi misin", "ohoooo tebrik ederim"]);
+    // A draft from the assistant panel is sent the same way.
+    t.click("Kapalı");
+    t.ai().invoke_quick("draft".into());
+    t.wait(|| t.s.ai.busy.lock().unwrap().is_none() && t.s.ai.notes.lock().unwrap()[DM].len() == 2);
+    assert_eq!(t.ai().get_notes().row_data(1).unwrap().role, "draft");
+    t.click("Taslağı gönder");
+    t.refresh();
+    let texts: Vec<String> = t.texts().into_iter().filter(|x| x != "terfi aldım").collect();
+    assert_eq!(texts[texts.len() - 2..], ["tabi gelirim", "ne zaman bakıcaz"]);
+}
+
+#[test]
 fn ai_groups_only_get_suggestions() {
     let t = setup("main");
     t.fake(&["selam"]);
@@ -952,6 +977,7 @@ fn ai_settings_save_key_and_build_persona() {
     t.ai().set_api_key("  AIza-test  ".into());
     t.click("2 dk");
     t.click("10 yanıt");
+    t.click("10 sn");
     let fake = t.fake(&["Genel ton: samimi"]);
     t.click("Mesajlarımı tara ve oluştur");
     t.wait(|| !t.s.ai.persona_busy.load(std::sync::atomic::Ordering::Relaxed) && !t.s.ai.cfg.lock().unwrap().persona.is_empty());
@@ -969,6 +995,7 @@ fn ai_settings_save_key_and_build_persona() {
     assert_eq!(cfg.persona, "Genel ton: samimi");
     assert_eq!(cfg.daily_cap, 10);
     assert_eq!(cfg.min_gap_secs, 120);
+    assert_eq!(cfg.reply_wait_secs, 10);
 }
 
 #[test]
