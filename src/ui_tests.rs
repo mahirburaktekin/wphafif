@@ -873,11 +873,8 @@ fn ai_suggest_mode_waits_for_approval() {
     assert!(!t.by_label("Oto-yanıt durumu").is_empty(), "header shows the mode");
     t.incoming(DM, "in1", "akşam geliyor musun?", chrono::Utc::now().timestamp());
     let now = chrono::Utc::now().timestamp();
-    // The user wrote a minute ago in the sample chat: nothing happens.
-    assert!(ai::auto_reply(&t.s, DM, now).is_err());
-    assert!(fake.prompts.lock().unwrap().is_empty());
-    // Later, with the user away, a suggestion appears but nothing is sent.
-    ai::auto_reply(&t.s, DM, now + 200).unwrap();
+    // A suggestion appears but nothing is sent.
+    assert_eq!(ai::auto_reply(&t.s, DM, now), Ok(ai::Outcome::Suggested));
     t.refresh();
     assert_eq!(t.ai().get_suggestion(), "8'de oradayım 👍");
     assert_ne!(t.texts().last().unwrap(), "8'de oradayım 👍");
@@ -949,6 +946,31 @@ fn ai_replies_go_out_one_message_per_line() {
     t.refresh();
     let texts: Vec<String> = t.texts().into_iter().filter(|x| x != "terfi aldım").collect();
     assert_eq!(texts[texts.len() - 2..], ["tabi gelirim", "ne zaman bakıcaz"]);
+}
+
+#[test]
+fn ai_auto_mode_only_suggests_while_the_user_writes() {
+    let t = setup("main");
+    t.fake(&["oha noldu lan niye iptal", "oha noldu lan niye iptal"]);
+    t.ai().set_panel_open(true);
+    t.refresh();
+    t.click("Otomatik");
+    let now = chrono::Utc::now().timestamp() + 200;
+    t.incoming(DM, "in1", "o iş iptal oldu", now - 10);
+    // Something is in the input: the reply waits as a suggestion.
+    t.s.data.lock().unwrap().drafts.insert(DM.into(), "ya şey".into());
+    assert_eq!(ai::auto_reply(&t.s, DM, now), Ok(ai::Outcome::HeldForDraft));
+    t.refresh();
+    assert_eq!(t.ai().get_suggestion(), "oha noldu lan niye iptal");
+    assert_eq!(t.texts().last().unwrap(), "o iş iptal oldu");
+    assert_eq!(t.s.ai.cfg.lock().unwrap().sent_today(now), 0);
+    // The user wrote just before the friend: no waiting, it answers.
+    t.s.data.lock().unwrap().drafts.remove(DM);
+    t.s.ai.suggestions.lock().unwrap().clear();
+    assert_eq!(ai::auto_reply(&t.s, DM, now), Ok(ai::Outcome::Sent));
+    t.refresh();
+    assert!(t.texts().contains(&"oha noldu lan niye iptal".to_string()), "{:?}", t.texts());
+    assert_eq!(t.ai().get_suggestion(), "");
 }
 
 #[test]

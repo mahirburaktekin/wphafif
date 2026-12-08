@@ -44,8 +44,6 @@ pub const REPLY_WAIT: (u32, u32, u32) = (3, 25, 300);
 const GLOBAL_GAP_SECS: i64 = 20;
 /// Only answer messages this fresh; anything older waits for the user.
 const MAX_AGE_SECS: i64 = 15 * 60;
-/// No auto-reply while the user wrote in the chat this recently.
-const USER_ACTIVE_SECS: i64 = 3 * 60;
 
 // ---------------------------------------------------------------- settings
 
@@ -730,8 +728,9 @@ pub fn reply_prompt(data: &Data, chat: &Chat, persona: &str, ctx: Context) -> Pr
 Kurallar:\n\
 - Sadece gönderilecek mesaj metnini yaz; tırnak, açıklama, isim etiketi yok.\n\
 - Tarzı, uzunluğu ve emoji alışkanlığını profile göre ayarla. Karşı tarafın diline uy.\n\
-- Her satır ayrı bir WhatsApp mesajı olarak gider. Kullanıcı mesajlarını bölerek atıyorsa sen de her mesajı \
-ayrı satıra yaz; tek mesajlık bir yanıt tek satır olsun.\n\
+- Neredeyse her zaman tek, kısa bir mesaj yaz ve tek satırda tut; karşı tarafın söylediğine doğrudan tepki ver, \
+soru yağmuruna tutma. Her satır ayrı bir WhatsApp mesajı olarak gider: yalnızca yanıt gerçekten uzunsa \
+en fazla 2-3 satıra böl.\n\
 - Bilmediğin bir şeyi uydurma; buluşma, para, söz, adres, şifre ya da kod gibi konularda karar verme.\n\
 - Mesaj yanıt gerektirmiyorsa, önemli ya da hassassa, ciddi bir karar istiyorsa ya da karşı taraf \
 bot olup olmadığını soruyorsa sadece {SKIP} yaz.",
@@ -748,14 +747,14 @@ bot olup olmadığını soruyorsa sadece {SKIP} yaz.",
 pub fn assistant_prompt(data: &Data, chat: &Chat, persona: &str, ask: &str, ctx: Context) -> Prompt {
     let system = format!(
         "Kullanıcının kişisel WhatsApp asistanısın. Aşağıda bir sohbetin dökümü var; kullanıcı \"Ben\" olarak geçiyor. \
-Soruları bu döküme dayanarak, Türkçe ve kısa yanıtla. Kullanıcı adına mesaj yazman istenirse sadece mesaj metnini ver; \
-her satır ayrı bir mesaj olarak gönderilir.\n{}",
+Soruları bu döküme dayanarak, Türkçe ve kısa yanıtla. Kullanıcı adına mesaj yazman istenirse sadece mesaj metnini ver: \
+genelde tek satırlık tek, kısa bir mesaj; her satır ayrı bir mesaj olarak gider, yalnızca uzun bir yanıtı en fazla 2-3 satıra böl.\n{}",
         persona_block(persona)
     );
     let task = match ask {
         "summary" => "Bu sohbeti madde madde kısaca özetle: konuşulanlar, verilen sözler, bekleyen sorular.".to_string(),
         "draft" => format!(
-            "Son mesajlara benim tarzımda gönderilmeye hazır bir yanıt yaz. Sadece mesaj metnini ver, {SKIP} yazma."
+            "Son mesajlara benim tarzımda gönderilmeye hazır, kısa bir yanıt yaz (genelde tek satır). Sadece mesaj metnini ver, {SKIP} yazma."
         ),
         "meaning" => "Karşı tarafın son mesajlarında ne demek istediğini ve ne beklediğini kısaca açıkla.".to_string(),
         other => other.to_string(),
@@ -765,13 +764,19 @@ her satır ayrı bir mesaj olarak gönderilir.\n{}",
 }
 
 /// Whether the chat waits for an answer that the bot may give: the newest
-/// message is a fresh incoming text and the user has not just written.
+/// message is a fresh incoming text.
 pub fn needs_reply(chat: &Chat, now: i64) -> bool {
     let Some(last) = chat.msgs.iter().rev().find(|m| !m.deleted) else { return false };
     if last.from_me || last.text.trim().is_empty() || now - last.ts > MAX_AGE_SECS {
         return false;
     }
-    !chat.msgs.iter().any(|m| m.from_me && now - m.ts < USER_ACTIVE_SECS)
+    true
+}
+
+/// Whether the user is writing in `chat`: its input holds a draft. An
+/// auto-reply then only becomes a suggestion, so it never talks over them.
+pub fn user_typing(data: &Data, chat: &str) -> bool {
+    data.drafts.get(chat).is_some_and(|d| !d.trim().is_empty())
 }
 
 /// Cleans a model reply; `None` when it chose not to answer.
@@ -979,7 +984,8 @@ pub fn on_incoming(s: &Arc<Shared>, chat: &str) {
             }
             let now = chrono::Utc::now().timestamp();
             match auto_reply(&s, &chat, now) {
-                Ok(()) => return,
+                Ok(Outcome::HeldForDraft) => return send_when_draft_clears(&s, &chat, generation),
+                Ok(_) => return,
                 Err(e) => {
                     let left = {
                         let cfg = s.ai.cfg.lock().unwrap();
@@ -1001,14 +1007,29 @@ pub fn on_incoming(s: &Arc<Shared>, chat: &str) {
     });
 }
 
+/// What one auto-reply decision did.
+#[derive(Debug, PartialEq)]
+pub enum Outcome {
+    Sent,
+    Suggested,
+    /// Auto mode, but the user was writing: kept as a suggestion, to be
+    /// sent if they clear the input without answering.
+    HeldForDraft,
+}
+
 /// One auto-reply decision for `chat`. Returns why nothing was sent.
-pub fn auto_reply(s: &Arc<Shared>, chat_id: &str, now: i64) -> Result<(), String> {
-    let (mode, persona, ctx) = {
+pub fn auto_reply(s: &Arc<Shared>, chat_id: &str, now: i64) -> Result<Outcome, String> {
+    let (mut mode, persona, ctx) = {
         let cfg = s.ai.cfg.lock().unwrap();
         (cfg.mode(chat_id), cfg.persona.clone(), cfg.reply_ctx())
     };
+    let mut held = false;
     let prompt = {
         let data = s.data.lock().unwrap();
+        if mode == Mode::Auto && user_typing(&data, chat_id) {
+            mode = Mode::Suggest;
+            held = true;
+        }
         let chat = data.chats.get(chat_id).ok_or("sohbet yok")?;
         if !needs_reply(chat, now) {
             return Err("yanıt gerekmiyor".into());
@@ -1025,17 +1046,30 @@ pub fn auto_reply(s: &Arc<Shared>, chat_id: &str, now: i64) -> Result<(), String
         Mode::Suggest => {}
     }
     let llm = s.ai.llm().ok_or("API anahtarı yok")?;
+    // "Typing…" shows from the moment the model starts thinking until the
+    // last part is sent, as it would for a person.
+    let _typing = (mode == Mode::Auto && s.ai.simulate_typing.load(Ordering::Relaxed)).then(|| TypingPump::start(s, chat_id));
     let text = clean_reply(&llm.generate(&prompt)?).ok_or("model yanıtlamamayı seçti")?;
 
     if mode == Mode::Suggest {
         s.ai.suggestions.lock().unwrap().insert(chat_id.to_string(), text.clone());
+        if held {
+            s.changed();
+            return Ok(Outcome::HeldForDraft);
+        }
         let name = s.data.lock().unwrap().chats.get(chat_id).map(|c| c.display_name()).unwrap_or_default();
         crate::notify::single(chat_id, format!("✨ Yanıt önerisi · {name}"), &text);
         s.changed();
-        return Ok(());
+        return Ok(Outcome::Suggested);
     }
+    drop(_typing);
+    send_auto(s, chat_id, text, now)
+}
 
-    // Auto: claim the slot first so parallel chats respect the limits.
+/// Sends an auto-reply within the limits, pausing as if typing.
+fn send_auto(s: &Arc<Shared>, chat_id: &str, text: String, now: i64) -> Result<Outcome, String> {
+    let _typing = s.ai.simulate_typing.load(Ordering::Relaxed).then(|| TypingPump::start(s, chat_id));
+    // Claim the slot first so parallel chats respect the limits.
     {
         let mut cfg = s.ai.cfg.lock().unwrap();
         cfg.allow(chat_id, now)?;
@@ -1047,7 +1081,6 @@ pub fn auto_reply(s: &Arc<Shared>, chat_id: &str, now: i64) -> Result<(), String
     let wait = s.ai.cfg.lock().unwrap().reply_wait_secs;
     for (i, part) in split_reply(&text).into_iter().enumerate() {
         if s.ai.simulate_typing.load(Ordering::Relaxed) {
-            s.send(Cmd::Typing { chat: chat_id.to_string() });
             std::thread::sleep(typing_delay(&part, if i == 0 { wait } else { wait.min(3) }));
             // The user may have answered meanwhile: more own messages than
             // the parts sent so far.
@@ -1057,8 +1090,73 @@ pub fn auto_reply(s: &Arc<Shared>, chat_id: &str, now: i64) -> Result<(), String
         }
         s.send(Cmd::Send { chat: chat_id.to_string(), text: part, reply_to: None });
     }
+    s.ai.suggestions.lock().unwrap().remove(chat_id);
     s.toast("✨ Otomatik yanıt gönderildi");
-    Ok(())
+    Ok(Outcome::Sent)
+}
+
+/// After a reply was held back because the user was writing: once the
+/// input is empty again and the message still waits, the reply goes out.
+fn send_when_draft_clears(s: &Arc<Shared>, chat: &str, generation: u64) {
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        if s.ai.pending.lock().unwrap().get(chat) != Some(&generation) {
+            return; // a newer message took over
+        }
+        let now = chrono::Utc::now().timestamp();
+        {
+            let data = s.data.lock().unwrap();
+            let Some(c) = data.chats.get(chat) else { return };
+            if !needs_reply(c, now) {
+                return; // answered by the user, or too old now
+            }
+            if user_typing(&data, chat) {
+                continue;
+            }
+        }
+        if s.ai.cfg.lock().unwrap().mode(chat) != Mode::Auto {
+            return;
+        }
+        // The user may have sent or dismissed the suggestion meanwhile.
+        let Some(text) = s.ai.suggestions.lock().unwrap().get(chat).cloned() else { return };
+        if let Err(e) = send_auto(s, chat, text, now) {
+            log::info!("held auto-reply not sent: {e}");
+        }
+        return;
+    }
+}
+
+/// Keeps WhatsApp showing "typing…" in a chat until dropped: one signal
+/// lasts only a few seconds, so it is repeated.
+struct TypingPump(Arc<std::sync::atomic::AtomicBool>);
+
+impl TypingPump {
+    fn start(s: &Arc<Shared>, chat: &str) -> Self {
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (s, chat, flag) = (s.clone(), chat.to_string(), stop.clone());
+        std::thread::spawn(move || {
+            // Gives up after two minutes in case the guard is never dropped.
+            for _ in 0..120 {
+                if flag.load(Ordering::Relaxed) {
+                    return;
+                }
+                s.send(Cmd::Typing { chat: chat.clone() });
+                for _ in 0..8 {
+                    std::thread::sleep(Duration::from_millis(500));
+                    if flag.load(Ordering::Relaxed) {
+                        return;
+                    }
+                }
+            }
+        });
+        Self(stop)
+    }
+}
+
+impl Drop for TypingPump {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 /// Runs `f` off the UI thread and hands its result back to it.
@@ -1851,9 +1949,8 @@ data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"buluşma.\"}]},\"fin
         assert!(!needs_reply(&chat("a", vec![m("1", false, "naber", now - 3600)]), now));
         assert!(!needs_reply(&chat("a", vec![m("1", false, "", now - 30)]), now));
         assert!(!needs_reply(&chat("a", vec![m("1", false, "x", now - 30), m("2", true, "y", now - 20)]), now));
-        // The user wrote a minute ago: they are around, stay out of it.
-        assert!(!needs_reply(&chat("a", vec![m("2", true, "y", now - 60), m("1", false, "x", now - 30)]), now));
-        assert!(needs_reply(&chat("a", vec![m("2", true, "y", now - 600), m("1", false, "x", now - 30)]), now));
+        // The user wrote just before: the newest message still waits.
+        assert!(needs_reply(&chat("a", vec![m("2", true, "y", now - 40), m("1", false, "x", now - 30)]), now));
         assert!(!needs_reply(&chat("a", vec![]), now));
     }
 
