@@ -179,6 +179,7 @@ impl Db {
                  text TEXT NOT NULL,
                  at INTEGER NOT NULL
              );
+             CREATE INDEX IF NOT EXISTS scheduled_at ON scheduled(at);
              CREATE TABLE IF NOT EXISTS stars (
                  chat TEXT NOT NULL,
                  id TEXT NOT NULL,
@@ -295,6 +296,15 @@ impl Db {
     pub fn schedule_remove(&self, id: i64) -> rusqlite::Result<()> {
         self.conn.execute("DELETE FROM scheduled WHERE id = ?1", [id])?;
         Ok(())
+    }
+
+    pub fn due_plans(&self, now: i64) -> rusqlite::Result<Vec<Scheduled>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, chat, text, at FROM scheduled WHERE at <= ?1 ORDER BY at, id",
+        )?;
+        stmt.query_map([now], |r| {
+            Ok(Scheduled { id: r.get(0)?, chat: r.get(1)?, text: r.get(2)?, at: r.get(3)? })
+        })?.collect()
     }
 
     /// Planned messages, soonest first; of one chat, or all.
@@ -914,7 +924,7 @@ impl crate::ui::Shared {
         let before = count();
         // Messages sharing the first one's second are read again and skipped.
         self.older_msgs(chat, first + 1, limit + same_second);
-        count() - before
+        count().saturating_sub(before)
     }
 
     /// Folds chats kept under a LID into the chat under its phone number,

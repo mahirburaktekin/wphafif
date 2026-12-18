@@ -192,12 +192,8 @@ export component AppWindow inherits Window {
         chat-view.at-bottom
     }
 
-    public pure function bottom-offset() -> length {
-        chat-view.bottom-offset()
-    }
-
-    public function keep-bottom-offset(offset: length) {
-        chat-view.keep-bottom-offset(offset);
+    public function anchor-page(id: string, newer: bool) {
+        chat-view.anchor-page(id, newer);
     }
 
     // Privacy mode on or off (saved). Turning it on takes the keyboard from

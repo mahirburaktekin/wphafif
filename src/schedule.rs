@@ -91,6 +91,8 @@ pub fn due<'a>(items: &'a [Scheduled], now: i64, held: &[i64]) -> Vec<&'a Schedu
 struct State {
     /// Plans missed while the app was closed, waiting for the user.
     held: Vec<i64>,
+    in_flight: std::collections::HashSet<i64>,
+    failed: std::collections::HashSet<i64>,
     /// The plan being edited; 0 for a new one.
     editing: i64,
     items: Rc<VecModel<SchedItem>>,
@@ -149,20 +151,49 @@ fn tick(app: &AppWindow, s: &Arc<Shared>) {
         return;
     }
     let now = chrono::Utc::now().timestamp();
-    let items = all(s, None);
-    let held = STATE.with_borrow(|st| st.held.clone());
-    let go: Vec<Scheduled> = due(&items, now, &held).into_iter().cloned().collect();
-    for sc in &go {
-        // Removed first, so a slow send can never go out twice.
-        if with_db(s, |db| db.schedule_remove(sc.id)).is_none() {
-            continue;
+    // A cache write can hold this lock for a while. Retry next tick
+    // instead of blocking the UI during a scroll.
+    let items = {
+        let Ok(db) = s.db.try_lock() else { return };
+        let Some(db) = db.as_ref() else { return };
+        match db.due_plans(now) {
+            Ok(items) => items,
+            Err(e) => {
+                log::warn!("due plans: {e}");
+                return;
+            }
         }
-        s.send(Cmd::Send { chat: sc.chat.clone(), text: sc.text.clone(), reply_to: None });
+    };
+    let held = STATE.with_borrow(|st| st.held.clone());
+    let editing = app.global::<ScheduleState>().get_open();
+    for sc in due(&items, now, &held) {
+        if !STATE.with_borrow(|st| st.failed.contains(&sc.id) || (editing && st.editing == sc.id)) {
+            dispatch(s, sc);
+        }
     }
-    if !go.is_empty() {
-        show_toast(app, if go.len() == 1 { "Planlı mesaj gönderildi" } else { "Planlı mesajlar gönderildi" });
-        sync_ui(app, s);
-    }
+}
+
+fn dispatch(s: &Arc<Shared>, sc: &Scheduled) {
+    let id = sc.id;
+    if !STATE.with_borrow_mut(|st| st.in_flight.insert(id)) { return; }
+    let weak = Arc::downgrade(s);
+    let delivery = crate::backend::Delivery::new(move |sent| {
+        let Some(s) = weak.upgrade() else { return };
+        let removed = sent && with_db(&s, |db| db.schedule_remove(id)).is_some();
+        let shared = s.clone();
+        let finish = move |app: AppWindow| {
+            STATE.with_borrow_mut(|st| {
+                st.in_flight.remove(&id);
+                if removed { st.failed.remove(&id); } else { st.failed.insert(id); }
+            });
+            show_toast(&app, if removed { "Planlı mesaj gönderildi" }
+                else if sent { "Mesaj gönderildi ama plan silinemedi. Tekrar göndermeyin." }
+                else { "Mesaj gönderilemedi. Planı düzenleyin veya yeniden gönderin." });
+            sync_ui(&app, &shared);
+        };
+        if let Some(app) = s.window() { finish(app); } else { s.ui_do(finish); }
+    });
+    s.send(Cmd::Tracked { chat: sc.chat.clone(), text: sc.text.clone(), delivery });
 }
 
 /// Opens the planning dialog, for a new message or one already planned.
@@ -208,6 +239,7 @@ fn save(app: &AppWindow, s: &Arc<Shared>) {
         return;
     }
     g.set_open(false);
+    STATE.with_borrow_mut(|st| { st.failed.remove(&editing); });
     if editing == 0 {
         app.set_draft("".into());
     }
@@ -288,6 +320,10 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     g.on_action(move |action, id| {
         let Some(app) = weak.upgrade() else { return };
         let id = id as i64;
+        if STATE.with_borrow(|st| st.in_flight.contains(&id)) {
+            show_toast(&app, "Mesaj gönderiliyor");
+            return;
+        }
         let Some(sc) = all(&s, None).into_iter().find(|sc| sc.id == id) else { return };
         match action.as_str() {
             "edit" => {
@@ -295,13 +331,13 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
                 open_dialog(&app, id, &sc.text, at);
             }
             "now" => {
-                if with_db(&s, |db| db.schedule_remove(id)).is_some() {
-                    s.send(Cmd::Send { chat: sc.chat, text: sc.text, reply_to: None });
-                }
+                dispatch(&s, &sc);
             }
             "cancel" => {
-                with_db(&s, |db| db.schedule_remove(id));
-                show_toast(&app, "Planlı mesaj iptal edildi");
+                if with_db(&s, |db| db.schedule_remove(id)).is_some() {
+                    STATE.with_borrow_mut(|st| { st.failed.remove(&id); });
+                    show_toast(&app, "Planlı mesaj iptal edildi");
+                }
             }
             _ => {}
         }

@@ -492,10 +492,7 @@ component Bubble inherits VerticalLayout {
             border-radius: Theme.radius;
             border-width: root.sticker ? 0px : msg.mentions-me ? 1.5px : 1px;
             border-color: msg.mentions-me ? Theme.accent : msg.mine ? #ffffff33 : #ffffff1f;
-            // A shadow is a blurred GPU texture the size of the bubble (and the
-            // driver keeps a RAM copy): only on text bubbles, never on pictures.
-            drop-shadow-blur: msg.mine && !root.visual && msg.card-kind == "" && !msg.deleted ? 14px : 0px;
-            drop-shadow-color: Theme.accent.darker(40%).with-alpha(0.25);
+            // No per-row shadow: even zero blur can allocate a full GPU texture.
             accessible-role: text;
             accessible-label: msg.text;
             accessible-description: msg.status;
@@ -686,7 +683,7 @@ component Bubble inherits VerticalLayout {
                         triggered => { root.anim-ms += 80; }
                     }
                     property <image> frame: moving ? StickerAnim.frame(msg.id, root.anim-ms) : msg.thumb;
-                    Image {
+                    if root.near: Image {
                         width: parent.width;
                         height: parent.height;
                         source: frame.width > 0 ? frame : msg.thumb;
@@ -1022,7 +1019,7 @@ export component ChatView inherits VerticalLayout {
     // Message picked with the keyboard (Up / Shift+Up / Ctrl+Up), to reply
     // to with Enter or edit with E. "" when none.
     in-out property <string> picked-id;
-    changed chat => { root.picked-id = ""; }
+    changed chat => { root.picked-id = ""; root.anchor-id = ""; }
     // Sent, cancelled or replaced from the menu: no longer picked.
     changed reply-text => {
         if root.reply-text == "" {
@@ -1033,7 +1030,8 @@ export component ChatView inherits VerticalLayout {
     property <length> capsule-height: max(60px, input.wanted-height + 36px);
     property <length> capsule-extra: root.capsule-height - 60px;
 
-    out property <bool> at-bottom: scroller.content-y <= scroller.visible-height - scroller.content-height + 48px;
+    property <bool> page-end: scroller.content-y <= scroller.visible-height - scroller.content-height + 48px;
+    out property <bool> at-bottom: !root.windowed && root.page-end;
     changed at-bottom => {
         if self.at-bottom {
             self.show-jump = false;
@@ -1042,6 +1040,7 @@ export component ChatView inherits VerticalLayout {
     }
 
     public function scroll-to-bottom() {
+        root.anchor-id = "";
         scroller.content-y = min(0px, scroller.visible-height - scroller.content-height);
         root.show-jump = false;
         root.jump-count = 0;
@@ -1069,24 +1068,39 @@ export component ChatView inherits VerticalLayout {
     property <length> content-size: scroller.content-height;
     property <length> view-size: scroller.visible-height;
     changed content-size => {
-        if root.follow {
+        if root.follow && !root.windowed && root.anchor-id == "" {
             scroller.content-y = min(0px, scroller.visible-height - scroller.content-height);
         }
     }
     changed view-size => {
-        if root.follow {
+        if root.follow && !root.windowed && root.anchor-id == "" {
             scroller.content-y = min(0px, scroller.visible-height - scroller.content-height);
         }
     }
 
-    // How far the end of the messages is below the top of the view. Kept
-    // while older messages are added above, so the view does not jump.
-    public pure function bottom-offset() -> length {
-        scroller.content-height + scroller.content-y
+    // Restore the common edge message after the new rows have been laid out.
+    property <string> anchor-id;
+    property <length> anchor-screen-y;
+    property <bool> anchor-end;
+    property <length> first-edge;
+    property <length> last-edge;
+    property <bool> anchor-ready;
+    Timer {
+        running: root.anchor-id != "";
+        interval: 1ms;
+        triggered => {
+            // Give the repeater a layout pass. Release the guard even if
+            // the anchored message was deleted during the page change.
+            if root.anchor-ready { root.anchor-id = ""; }
+            else { root.anchor-ready = true; }
+        }
     }
-
-    public function keep-bottom-offset(offset: length) {
-        scroller.content-y = min(0px, offset - scroller.content-height);
+    public function anchor-page(id: string, newer: bool) {
+        root.follow = false;
+        root.anchor-ready = false;
+        root.anchor-end = newer;
+        root.anchor-screen-y = scroller.content-y + (newer ? root.last-edge : root.first-edge);
+        root.anchor-id = id;
     }
 
     public function focus-input() {
@@ -1377,10 +1391,11 @@ export component ChatView inherits VerticalLayout {
         scroller := ScrollView {
             scrolled => {
                 root.last-scroll = animation-tick();
+                if root.anchor-id != "" { return; }
                 root.follow = root.at-bottom;
                 if self.content-y >= -40px && self.content-height > self.visible-height {
                     root.load-older();
-                } else if root.windowed && root.at-bottom {
+                } else if root.windowed && root.page-end {
                     root.load-newer();
                 }
             }
@@ -1399,7 +1414,30 @@ export component ChatView inherits VerticalLayout {
                 // over the bottom.
                 padding-bottom: (root.composing ? 150px : 96px) + root.capsule-extra;
                 spacing: 6px;
-                for m in root.messages: entry := VerticalLayout {
+                for m[i] in root.messages: entry := VerticalLayout {
+                    property <length> end-edge: i == root.messages.length - 1 ? self.y + self.height : -1px;
+                    property <length> start-edge: i == 0 ? self.y + row.y : -1px;
+                    init => {
+                        if self.start-edge >= 0px { root.first-edge = self.start-edge; }
+                        if self.end-edge >= 0px { root.last-edge = self.end-edge; }
+                    }
+                    changed start-edge => {
+                        if self.start-edge >= 0px { root.first-edge = self.start-edge; }
+                    }
+                    changed end-edge => {
+                        if self.end-edge >= 0px { root.last-edge = self.end-edge; }
+                    }
+                    property <bool> anchor: root.anchor-ready && root.anchor-id != "" && m.id == root.anchor-id;
+                    changed anchor => {
+                        if self.anchor {
+                            // Day and unread separators may appear/disappear
+                            // above the same bubble at a page boundary.
+                            let edge = self.y + (root.anchor-end ? self.height : row.y);
+                            scroller.content-y = clamp(root.anchor-screen-y - edge,
+                                scroller.visible-height - scroller.content-height, 0px);
+                            root.anchor-id = "";
+                        }
+                    }
                     spacing: 6px;
                     if m.day-label != "": DayLabel { text: m.day-label; }
                     if m.unread-label != "": UnreadLabel {

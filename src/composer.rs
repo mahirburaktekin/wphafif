@@ -250,18 +250,35 @@ fn fit(img: &RgbaImage, side: u32) -> RgbaImage {
     image::imageops::resize(img, ((w as f32 * s) as u32).max(1), ((h as f32 * s) as u32).max(1), image::imageops::FilterType::Triangle)
 }
 
+pub struct EditedPhoto(pub PathBuf);
+
+impl Drop for EditedPhoto {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_file(&self.0) {
+            log::warn!("temporary photo cleanup: {e}");
+        }
+    }
+}
+
 /// Writes the edited photo as a JPEG next to the other temporary files and
 /// returns its path.
 pub fn export(item: &Item, dir: &Path) -> Result<PathBuf, String> {
-    let img = image::open(&item.path).map_err(|e| e.to_string())?.to_rgba8();
+    let img = image::open(&item.path).map_err(|e| e.to_string())?.into_rgba8();
     let out = render(img, &item.ops);
-    let rgb = image::DynamicImage::ImageRgba8(out).to_rgb8();
+    let rgb = image::DynamicImage::ImageRgba8(out).into_rgb8();
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let stem = item.path.file_stem().and_then(|s| s.to_str()).unwrap_or("foto");
     let path = dir.join(format!("{stem}-{}.jpg", chrono::Utc::now().timestamp_millis()));
-    let file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
-    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(file), 90);
-    enc.encode_image(&rgb).map_err(|e| e.to_string())?;
+    let file = std::fs::File::create_new(&path).map_err(|e| e.to_string())?;
+    let mut writer = std::io::BufWriter::new(file);
+    let result = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, 90)
+        .encode_image(&rgb).map_err(|e| e.to_string())
+        .and_then(|_| std::io::Write::flush(&mut writer).map_err(|e| e.to_string()));
+    drop(writer);
+    if let Err(e) = result {
+        drop(EditedPhoto(path));
+        return Err(e);
+    }
     Ok(path)
 }
 
@@ -271,8 +288,8 @@ struct Screen {
     chat: String,
     items: Vec<Item>,
     current: usize,
-    /// Screen-sized copy of the current photo before its edits.
-    base: Option<(PathBuf, RgbaImage)>,
+    /// Only the current preview, with the number of operations baked in.
+    base: Option<(PathBuf, usize, RgbaImage)>,
     /// Strip thumbnails by path.
     thumbs: Vec<(PathBuf, Image)>,
     /// The line being drawn right now (0..1 of the picture).
@@ -312,6 +329,7 @@ pub fn add(app: &AppWindow, chat: &str, files: Vec<(PathBuf, String)>) {
         }
         let sc = s.as_mut().unwrap();
         let first_new = sc.items.len();
+        if first_new < MAX_ITEMS { sc.base = None; }
         for (path, kind) in files {
             if sc.items.len() >= MAX_ITEMS {
                 break;
@@ -342,7 +360,14 @@ fn show(app: &AppWindow) {
                 continue;
             }
             let img = if it.kind == "media" && !it.is_video() {
-                image::open(&it.path).ok().map(|i| to_image(&fit(&i.to_rgba8(), THUMB_SIDE)))
+                image::open(&it.path).ok().map(|i| {
+                    let pixels = i.into_rgba8();
+                    let thumb = to_image(&fit(&pixels, THUMB_SIDE));
+                    if item.as_ref().is_some_and(|current| current.path == it.path) {
+                        sc.base = Some((it.path.clone(), 0, fit(&pixels, PREVIEW_SIDE)));
+                    }
+                    thumb
+                })
             } else {
                 None
             };
@@ -383,17 +408,23 @@ fn show(app: &AppWindow) {
     g.set_file_info(size.into());
     if item.kind == "media" && !item.is_video() {
         let base = with(|sc| {
-            if sc.base.as_ref().is_none_or(|(p, _)| *p != item.path) {
-                sc.base = image::open(&item.path).ok().map(|i| (item.path.clone(), fit(&i.to_rgba8(), PREVIEW_SIDE)));
-            }
-            sc.base.as_ref().map(|(_, b)| b.clone())
+            // Apply only the new stroke/rotation. Undo reconstructs the
+            // preview from the original, without keeping a second buffer.
+            let (_, applied, pixels) = sc.base.take()
+                .filter(|(p, n, _)| *p == item.path && *n <= item.ops.len())
+                .or_else(|| image::open(&item.path).ok()
+                    .map(|i| (item.path.clone(), 0, fit(&i.into_rgba8(), PREVIEW_SIDE))))?;
+            let shown = render(pixels, &item.ops[applied..]);
+            let ratio = shown.width() as f32 / shown.height().max(1) as f32;
+            let picture = to_image(&shown);
+            sc.base = Some((item.path.clone(), item.ops.len(), shown));
+            Some((ratio, picture))
         })
         .flatten();
         match base {
-            Some(b) => {
-                let shown = render(b, &item.ops);
-                g.set_ratio(shown.width() as f32 / shown.height().max(1) as f32);
-                g.set_picture(to_image(&shown));
+            Some((ratio, picture)) => {
+                g.set_ratio(ratio);
+                g.set_picture(picture);
                 g.set_has_picture(true);
             }
             None => g.set_has_picture(false),
@@ -447,23 +478,26 @@ pub fn close(app: &AppWindow) {
 
 fn send(app: &AppWindow, s: &Arc<Shared>) {
     keep_caption(app);
-    let Some(sc) = SCREEN.with_borrow_mut(|s| s.take()) else { return };
-    close(app);
     let dir = std::env::temp_dir().join("hafif-send");
-    for it in sc.items {
-        let path = if it.editable() && !it.ops.is_empty() {
-            match export(&it, &dir) {
-                Ok(p) => p,
-                Err(e) => {
-                    log::warn!("düzenlenen fotoğraf yazılamadı: {e}");
-                    s.toast("Düzenlenen fotoğraf kaydedilemedi, aslı gönderiliyor");
-                    it.path.clone()
-                }
-            }
+    // Prepare the entire batch before queuing anything. A failed redaction
+    // must never send the original or discard the user's edits.
+    let Some(batch) = with(|sc| sc.items.iter().map(|it| {
+        let chat = sc.chat.clone();
+        let caption = it.caption.clone();
+        if it.editable() && !it.ops.is_empty() {
+            let file = EditedPhoto(export(it, &dir)?);
+            Ok(Cmd::EditedPhoto { chat, file, caption })
         } else {
-            it.path.clone()
-        };
-        s.send(Cmd::SendFile { chat: sc.chat.clone(), path, kind: it.kind.clone(), caption: it.caption.clone() });
+            Ok(Cmd::SendFile { chat, path: it.path.clone(), kind: it.kind.clone(), caption })
+        }
+    }).collect::<Result<Vec<_>, String>>()) else { return };
+    let Ok(batch) = batch else {
+        s.toast("Fotoğraf düzenlemeleri kaydedilemedi. Hiçbir dosya gönderilmedi.");
+        return;
+    };
+    close(app);
+    for cmd in batch {
+        s.send(cmd);
     }
     app.invoke_scroll_to_bottom();
 }
@@ -504,7 +538,11 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
     g.on_select(move |i| {
         let Some(app) = w.upgrade() else { return };
         keep_caption(&app);
-        with(|sc| sc.current = (i.max(0) as usize).min(sc.items.len().saturating_sub(1)));
+        with(|sc| {
+            let index = (i.max(0) as usize).min(sc.items.len().saturating_sub(1));
+            if sc.current != index { sc.base = None; }
+            sc.current = index;
+        });
         app.global::<ComposerState>().set_tool("".into());
         show(&app);
     });
@@ -515,6 +553,7 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
         let empty = with(|sc| {
             let i = i.max(0) as usize;
             if i < sc.items.len() {
+                if i == sc.current { sc.base = None; }
                 sc.items.remove(i);
             }
             if sc.current >= sc.items.len() {

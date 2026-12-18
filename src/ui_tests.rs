@@ -580,6 +580,7 @@ fn sticker_picker_lists_and_sends() {
     assert_eq!(t.app.get_stickers().row_count(), 5);
     let first = t.app.get_stickers().row_data(0).unwrap();
     assert_eq!((first.id.as_str(), first.favorite), ("fav-demo", true), "phone favourites come first");
+    assert!(first.image.size().width <= 112 && first.image.size().height <= 112);
     t.app.invoke_send_sticker("st1".into());
     t.refresh();
     let last = t.app.get_messages().iter().last().unwrap();
@@ -595,7 +596,7 @@ fn received_sticker_shows_picture() {
     assert_eq!(st.media, "sticker");
     assert!(st.has_thumb);
     // Decoded no larger than a bubble needs.
-    assert_eq!(st.thumb.size().width, 480);
+    assert_eq!(st.thumb.size().width, 224);
 }
 
 #[test]
@@ -889,6 +890,39 @@ fn ai_suggest_mode_waits_for_approval() {
 }
 
 #[test]
+fn ai_discards_obsolete_replies_and_releases_failed_quota() {
+    struct Interrupt(std::sync::Weak<Shared>, bool);
+    impl ai::Llm for Interrupt {
+        fn generate(&self, _: &ai::Prompt) -> Result<String, String> {
+            let s = self.0.upgrade().unwrap();
+            if self.1 {
+                s.ai.cfg.lock().unwrap().set_mode(DM, Mode::Off);
+            } else {
+                let mut data = s.data.lock().unwrap();
+                let chat = data.chats.get_mut(DM).unwrap();
+                chat.msgs.last_mut().unwrap().id = "newer".into();
+            }
+            Ok("stale".into())
+        }
+    }
+    let t = setup("main");
+    let now = chrono::Utc::now().timestamp() + 200;
+    t.incoming(DM, "old", "naber", now - 10);
+    for disable in [true, false] {
+        t.s.ai.cfg.lock().unwrap().set_mode(DM, Mode::Auto);
+        *t.s.ai.llm_override.lock().unwrap() = Some(Arc::new(Interrupt(Arc::downgrade(&t.s), disable)));
+        assert!(ai::auto_reply(&t.s, DM, now).is_err());
+        assert_eq!(t.s.ai.cfg.lock().unwrap().sent_today(now), 0);
+    }
+    t.fake(&["deneme"]);
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    drop(rx);
+    t.s.connect(tx);
+    ai::auto_reply(&t.s, DM, now).unwrap();
+    assert_eq!(t.s.ai.cfg.lock().unwrap().sent_today(now), 0);
+}
+
+#[test]
 fn ai_auto_mode_sends_within_limits() {
     let t = setup("main");
     t.fake(&["tamamdır 😂", "olur", "[SKIP]"]);
@@ -1154,6 +1188,44 @@ fn transcribe_action_marks_note_busy() {
 
 
 #[test]
+fn paging_keeps_the_same_bubble_at_the_same_height() {
+    use i_slint_backend_testing::mock_elapsed_time;
+    use std::time::Duration;
+    let t = setup("long");
+    ui::open_chat(&t.app, &t.s, DM);
+    let visible = || {
+        i_slint_backend_testing::ElementQuery::from_root(&t.app)
+            .match_descendants()
+            .match_accessible_role(i_slint_backend_testing::AccessibleRole::TextInput)
+            .find_all().into_iter()
+            .filter_map(|e| {
+                let value = e.accessible_value()?.to_string();
+                value.starts_with("Uzun sohbet").then(|| (value, e.absolute_position().y))
+            }).collect::<Vec<_>>()
+    };
+    let settle = || {
+        for _ in 0..4 { mock_elapsed_time(Duration::from_millis(20)); }
+    };
+    settle();
+    let center = || visible().into_iter().min_by_key(|(_, y)| (y - 390.).abs() as i32).expect("visible bubble");
+    let check = |text: String, before: f32| {
+        let rows = visible();
+        assert!(rows.iter().any(|(id, y)| *id == text && (before - y).abs() < 2.),
+            "{text} at {before} moved: {rows:?}");
+    };
+    let (first, before) = center();
+    t.app.invoke_load_older();
+    settle();
+    check(first, before);
+    t.app.invoke_load_older();
+    settle();
+    let (last, before) = center();
+    t.app.invoke_load_newer();
+    settle();
+    check(last, before);
+}
+
+#[test]
 fn long_chat_shows_one_page_and_grows_when_scrolled_up() {
     let t = setup("long");
     t.app.set_current_chat_id(DM.into());
@@ -1165,6 +1237,17 @@ fn long_chat_shows_one_page_and_grows_when_scrolled_up() {
     assert_eq!(last.id, t.s.data.lock().unwrap().chats[DM].msgs.last().unwrap().id.as_str());
     t.app.invoke_load_older();
     assert_eq!(t.app.get_messages().row_count(), 2 * ui::PAGE);
+    let first_page = t.app.get_messages().iter().map(|m| m.id).collect::<Vec<_>>();
+    t.app.invoke_load_older();
+    let older = t.app.get_messages().iter().map(|m| m.id).collect::<Vec<_>>();
+    assert!(t.app.get_windowed());
+    assert!(!t.app.invoke_at_bottom());
+    assert!(older.len() <= ui::MAX_SHOWN);
+    let overlap = older.iter().position(|id| *id == first_page[0]).unwrap();
+    assert_eq!(&older[overlap..], &first_page[..older.len() - overlap]);
+    t.app.invoke_load_newer();
+    assert_eq!(t.app.get_messages().iter().map(|m| m.id).collect::<Vec<_>>(), first_page);
+    assert!(!t.app.get_windowed());
     // Another chat starts again from one page.
     t.click("Halı saha");
     t.click("Ayşe");
@@ -1328,6 +1411,26 @@ fn logout_with_wipe_returns_to_login_without_chats() {
 
 fn planned(t: &Ui) -> Vec<crate::db::Scheduled> {
     t.s.db.lock().unwrap().as_ref().unwrap().scheduled(None).unwrap()
+}
+
+#[test]
+fn scheduled_send_waits_for_confirmation_and_survives_failure() {
+    let t = setup("main");
+    let id = t.s.db.lock().unwrap().as_ref().unwrap().schedule_add(DM, "deneme", 1).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    t.s.connect(tx);
+    crate::schedule::tick_now(&t.app, &t.s);
+    crate::schedule::tick_now(&t.app, &t.s);
+    assert_eq!(planned(&t).len(), 1);
+    let crate::backend::Cmd::Tracked { delivery, .. } = rx.try_recv().unwrap() else { panic!() };
+    delivery.finish(false);
+    crate::schedule::tick_now(&t.app, &t.s);
+    assert!(rx.try_recv().is_err());
+    assert_eq!(planned(&t).len(), 1);
+    t.app.global::<crate::ScheduleState>().invoke_action("now".into(), id as i32);
+    let crate::backend::Cmd::Tracked { delivery, .. } = rx.try_recv().unwrap() else { panic!() };
+    delivery.finish(true);
+    assert!(planned(&t).is_empty());
 }
 
 #[test]
@@ -2130,6 +2233,30 @@ fn message_text_can_be_selected_with_the_mouse() {
 }
 
 #[test]
+fn failed_edit_keeps_composer_and_sends_nothing() {
+    let t = setup("main");
+    let pic = t._dir.join("edit.png");
+    image::RgbaImage::new(40, 30).save(&pic).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    t.s.connect(tx);
+    crate::composer::add(&t.app, DM, vec![(pic.clone(), "media".into())]);
+    let g = t.app.global::<crate::ComposerState>();
+    g.invoke_rotate();
+    std::fs::remove_file(&pic).unwrap();
+    g.invoke_send();
+    assert!(g.get_open());
+    assert!(rx.try_recv().is_err());
+    image::RgbaImage::new(40, 30).save(&pic).unwrap();
+    g.invoke_send();
+    let crate::backend::Cmd::EditedPhoto { file, .. } = rx.try_recv().unwrap() else { panic!() };
+    let path = file.0.clone();
+    assert_eq!(image::image_dimensions(&path).unwrap(), (30, 40));
+    drop(file);
+    assert!(!path.exists());
+    assert!(pic.exists());
+}
+
+#[test]
 fn opening_another_chat_while_the_composer_is_open() {
     use slint::platform::Key;
     let t = setup("main");
@@ -2160,12 +2287,11 @@ fn new_messages_keep_a_scrolled_back_view_in_place() {
     ui::open_chat(&t.app, &t.s, DM);
     let first = |t: &Ui| t.app.get_messages().row_data(0).unwrap().id.to_string();
     let oldest = t.s.data.lock().unwrap().chats[DM].msgs[0].id.clone();
-    // Scroll all the way back (pages are spaced like real scrolling).
+    // Rapid paging must not skip the beginning.
     for _ in 0..12 {
         if first(&t) == oldest {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(260));
         t.app.invoke_load_older();
     }
     assert_eq!(first(&t), oldest);

@@ -920,25 +920,44 @@ pub fn on_incoming(s: &Arc<Shared>, chat: &str) {
     s.ai.pending.lock().unwrap().insert(chat.to_string(), generation);
     let s = s.clone();
     let chat = chat.to_string();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(s.ai.debounce_secs.load(Ordering::Relaxed)));
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(s.ai.debounce_secs.load(Ordering::Relaxed))).await;
         if s.ai.pending.lock().unwrap().get(&chat) != Some(&generation) {
             return; // a newer message restarted the wait
         }
-        let now = chrono::Utc::now().timestamp();
-        if let Err(e) = auto_reply(&s, &chat, now) {
-            log::info!("auto-reply skipped: {e}");
+        let worker = tokio::task::spawn_blocking(move || {
+            let now = chrono::Utc::now().timestamp();
+            if let Err(e) = reply_for_generation(&s, &chat, now, Some(generation)) {
+                log::info!("auto-reply skipped: {e}");
+            }
+            let mut pending = s.ai.pending.lock().unwrap();
+            if pending.get(&chat) == Some(&generation) {
+                pending.remove(&chat);
+            }
+        });
+        if let Err(e) = worker.await {
+            log::warn!("auto-reply worker: {e}");
         }
     });
 }
 
 /// One auto-reply decision for `chat`. Returns why nothing was sent.
+#[cfg(test)]
 pub fn auto_reply(s: &Arc<Shared>, chat_id: &str, now: i64) -> Result<(), String> {
+    reply_for_generation(s, chat_id, now, None)
+}
+
+fn reply_for_generation(s: &Arc<Shared>, chat_id: &str, now: i64, generation: Option<u64>) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    let stale = || generation.is_some_and(|g| s.ai.pending.lock().unwrap().get(chat_id) != Some(&g));
+    if stale() {
+        return Err("yanıt iptal edildi".into());
+    }
     let (mode, persona, ctx) = {
         let cfg = s.ai.cfg.lock().unwrap();
         (cfg.mode(chat_id), cfg.persona.clone(), cfg.reply_ctx())
     };
-    let prompt = {
+    let (prompt, target) = {
         let data = s.data.lock().unwrap();
         let chat = data.chats.get(chat_id).ok_or("sohbet yok")?;
         if !needs_reply(chat, now) {
@@ -948,7 +967,8 @@ pub fn auto_reply(s: &Arc<Shared>, chat_id: &str, now: i64) -> Result<(), String
         if mode == Mode::Auto && chat.is_group() {
             return Err("grup".into());
         }
-        reply_prompt(&data, chat, &persona, ctx)
+        let last = chat.msgs.iter().rev().find(|m| !m.deleted).ok_or("mesaj yok")?;
+        (reply_prompt(&data, chat, &persona, ctx), (last.id.clone(), last.text.clone()))
     };
     match mode {
         Mode::Off => return Err("kapalı".into()),
@@ -958,6 +978,21 @@ pub fn auto_reply(s: &Arc<Shared>, chat_id: &str, now: i64) -> Result<(), String
     let llm = s.ai.llm().ok_or("API anahtarı yok")?;
     let text = clean_reply(&llm.generate(&prompt)?).ok_or("model yanıtlamamayı seçti")?;
 
+    let validate = || -> Result<i64, String> {
+        let at = now + started.elapsed().as_secs() as i64;
+        if s.ai.cfg.lock().unwrap().mode(chat_id) != mode || stale() {
+            return Err("yanıt iptal edildi".into());
+        }
+        let data = s.data.lock().unwrap();
+        let chat = data.chats.get(chat_id).ok_or("sohbet yok")?;
+        let last = chat.msgs.iter().rev().find(|m| !m.deleted);
+        if !needs_reply(chat, at) || !last.is_some_and(|m| m.id == target.0 && m.text == target.1) {
+            return Err("mesaj değişti".into());
+        }
+        Ok(at)
+    };
+    validate()?;
+
     if mode == Mode::Suggest {
         s.ai.suggestions.lock().unwrap().insert(chat_id.to_string(), text.clone());
         let name = s.data.lock().unwrap().chats.get(chat_id).map(|c| c.display_name()).unwrap_or_default();
@@ -966,24 +1001,32 @@ pub fn auto_reply(s: &Arc<Shared>, chat_id: &str, now: i64) -> Result<(), String
         return Ok(());
     }
 
-    // Auto: claim the slot first so parallel chats respect the limits.
-    {
-        let mut cfg = s.ai.cfg.lock().unwrap();
-        cfg.allow(chat_id, now)?;
-        cfg.record(chat_id, now);
-    }
-    s.ai.save();
     if s.ai.simulate_typing.load(Ordering::Relaxed) {
         s.send(Cmd::Typing { chat: chat_id.to_string() });
         std::thread::sleep(typing_delay(&text));
-        // The user may have answered meanwhile.
-        let data = s.data.lock().unwrap();
-        if data.chats.get(chat_id).is_some_and(|c| c.msgs.last().is_some_and(|m| m.from_me)) {
-            return Err("kullanıcı yanıtladı".into());
-        }
     }
-    s.send(Cmd::Send { chat: chat_id.to_string(), text, reply_to: None });
-    s.toast("✨ Otomatik yanıt gönderildi");
+    let at = validate()?;
+    {
+        let mut cfg = s.ai.cfg.lock().unwrap();
+        if cfg.mode(chat_id) != Mode::Auto || stale() {
+            return Err("yanıt iptal edildi".into());
+        }
+        cfg.allow(chat_id, at)?;
+        cfg.record(chat_id, at);
+    }
+    let weak = Arc::downgrade(s);
+    let chat = chat_id.to_string();
+    let delivery = crate::backend::Delivery::new(move |ok| {
+        let Some(s) = weak.upgrade() else { return };
+        if ok {
+            s.toast("✨ Otomatik yanıt gönderildi");
+        } else {
+            s.ai.cfg.lock().unwrap().sent.retain(|(c, t)| c != &chat || *t != at);
+            s.toast("Otomatik yanıt gönderilemedi");
+        }
+        s.ai.save();
+    });
+    s.send(Cmd::Tracked { chat: chat_id.to_string(), text, delivery });
     Ok(())
 }
 
@@ -1286,6 +1329,7 @@ pub fn install(app: &AppWindow, shared: &Arc<Shared>) {
             mode = Mode::Suggest;
         }
         s.ai.cfg.lock().unwrap().set_mode(&chat, mode);
+        s.ai.pending.lock().unwrap().remove(&chat);
         if mode == Mode::Off {
             s.ai.suggestions.lock().unwrap().remove(&chat);
         }

@@ -518,9 +518,10 @@ mod tests {
             let conn = rusqlite::Connection::open(&db).unwrap();
             conn.pragma_update(None, "journal_mode", "WAL").unwrap();
             conn.execute_batch("CREATE TABLE t (x TEXT); INSERT INTO t VALUES ('gizli mesaj'); PRAGMA user_version = 7;").unwrap();
-            // Still only in the WAL when the copy starts.
-            std::mem::forget(conn);
+            // Leave the writes in the WAL, but release Windows file handles.
+            conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true).unwrap();
         }
+        assert!(dir.join("hafif.db-wal").exists());
         let key = Key(random());
         assert!(encrypt_database(&db, &key).unwrap());
         assert!(!encrypt_database(&db, &key).unwrap(), "already encrypted");
@@ -530,9 +531,11 @@ mod tests {
 
         let plain = rusqlite::Connection::open(&db).unwrap();
         assert!(plain.query_row("SELECT count(*) FROM t", [], |r| r.get::<_, i64>(0)).is_err());
+        drop(plain);
         let wrong = rusqlite::Connection::open(&db).unwrap();
         wrong.execute_batch(&Key(random()).pragma()).unwrap();
         assert!(wrong.query_row("SELECT count(*) FROM t", [], |r| r.get::<_, i64>(0)).is_err());
+        drop(wrong);
 
         let conn = rusqlite::Connection::open(&db).unwrap();
         conn.execute_batch(&key.pragma()).unwrap();

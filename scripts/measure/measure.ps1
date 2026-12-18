@@ -47,16 +47,22 @@ function GpuPercent([int]$id) {
 }
 
 "{0,-12} {1,8} {2,9} {3,7} {4,10} {5,10} {6,10} {7,12}" -f "mod", "CPU", "CPU (TM)", "GPU", "RAM MB", "ortalama", "tepe", "private MB"
-foreach ($mode in $Modes) {
-    Get-Process hafif -ErrorAction SilentlyContinue | Stop-Process -Force
-    Start-Sleep -Milliseconds 500
-    if ($mode -eq "real") {
-        Remove-Item Env:HAFIF_DEMO -ErrorAction SilentlyContinue
-    } else {
-        $env:HAFIF_DEMO = $mode
+foreach ($mode in ($Modes -split ',')) {
+    if ($mode -eq "real" -and (Get-Process -Name hafif -ErrorAction SilentlyContinue)) {
+        Write-Warning "Hafif zaten açık. Gerçek hesap ölçümü atlandı."
+        continue
     }
-    $proc = Start-Process -FilePath $Bin -PassThru
-    Remove-Item Env:HAFIF_DEMO -ErrorAction SilentlyContinue
+    $previousDemo = $env:HAFIF_DEMO
+    try {
+        if ($mode -eq "real") {
+            Remove-Item Env:HAFIF_DEMO -ErrorAction SilentlyContinue
+        } else {
+            $env:HAFIF_DEMO = $mode
+        }
+        $proc = Start-Process -FilePath $Bin -PassThru
+    } finally {
+        $env:HAFIF_DEMO = $previousDemo
+    }
     Start-Sleep -Seconds $Warmup
     if ($proc.HasExited) {
         Write-Warning "$($mode): Hafif kapandı"
@@ -81,5 +87,11 @@ foreach ($mode in $Modes) {
         $mode, $cpu, ($cpu / $cores), ($gpu | Measure-Object -Average).Average,
         ($ram[-1] / $mb), (($ram | Measure-Object -Average).Average / $mb),
         (($ram | Measure-Object -Maximum).Maximum / $mb), ($proc.PrivateMemorySize64 / $mb)
-    Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+    if (-not $proc.HasExited) {
+        [void]$proc.CloseMainWindow()
+        if (-not $proc.WaitForExit(5000)) {
+            Write-Warning "$($mode): Hafif kapanmadı, ölçüm durduruldu."
+            break
+        }
+    }
 }

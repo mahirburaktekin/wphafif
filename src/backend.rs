@@ -17,7 +17,29 @@ use whatsapp_rust::{PinDuration, SendOptions, SendRequest, SendResult, WAPatchNa
 use crate::store::{self, Msg, Quote, Typing};
 use crate::ui::Shared;
 
+/// A dropped command (closed channel, missing client or cancelled task)
+/// must release its reservation just like a failed network request.
+pub struct Delivery(Option<Box<dyn FnOnce(bool) + Send>>);
+
+impl Delivery {
+    pub fn new(done: impl FnOnce(bool) + Send + 'static) -> Self {
+        Self(Some(Box::new(done)))
+    }
+
+    pub fn finish(mut self, ok: bool) {
+        if let Some(done) = self.0.take() { done(ok); }
+    }
+}
+
+impl Drop for Delivery {
+    fn drop(&mut self) {
+        if let Some(done) = self.0.take() { done(false); }
+    }
+}
+
 pub enum Cmd {
+    Tracked { chat: String, text: String, delivery: Delivery },
+    EditedPhoto { chat: String, file: crate::composer::EditedPhoto, caption: String },
     Send { chat: String, text: String, reply_to: Option<String> },
     Edit { chat: String, id: String, text: String },
     Revoke { chat: String, id: String },
@@ -353,6 +375,14 @@ async fn revoke(s: Arc<Shared>, client: Arc<Client>, chat: String, id: String, o
 async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
     let result: Result<(), String> = async {
         match cmd {
+            Cmd::Tracked { chat, text, delivery } => {
+                delivery.finish(send_text(s.clone(), client, chat, text, None).await);
+                Ok(())
+            }
+            Cmd::EditedPhoto { chat, file, caption } => {
+                crate::media::send_file(s.clone(), client, chat, file.0.clone(), "media".into(), caption).await;
+                Ok(())
+            }
             Cmd::Send { chat, text, reply_to } => {
                 send_text(s.clone(), client, chat, text, reply_to).await;
                 Ok(())
@@ -660,7 +690,7 @@ async fn start_bot(shared: &Arc<Shared>, db_path: &Path, phone: Option<String>) 
     }
 }
 
-async fn send_text(s: Arc<Shared>, client: Arc<Client>, chat: String, text: String, reply_to: Option<String>) {
+async fn send_text(s: Arc<Shared>, client: Arc<Client>, chat: String, text: String, reply_to: Option<String>) -> bool {
     let local_id = format!("local-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());
     let quote = reply_to.as_ref().and_then(|rid| {
         let data = s.data.lock().unwrap();
@@ -717,6 +747,7 @@ async fn send_text(s: Arc<Shared>, client: Arc<Client>, chat: String, text: Stri
         None => wa::Message::text(text),
     };
     let result = send_to_chat(&s, &client, &chat, message).await;
+    let sent = result.is_ok();
 
     {
         let mut data = s.data.lock().unwrap();
@@ -729,6 +760,7 @@ async fn send_text(s: Arc<Shared>, client: Arc<Client>, chat: String, text: Stri
         }
     }
     s.changed();
+    sent
 }
 
 async fn handle_event(s: &Arc<Shared>, event: &Event, client: &Arc<Client>) {

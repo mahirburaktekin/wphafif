@@ -75,11 +75,20 @@ impl Shared {
     /// Hands an action to the WhatsApp side. Without a connection (demo and
     /// tests) the action is applied to the local data only.
     pub fn send(self: &Arc<Self>, cmd: Cmd) {
-        if let Some(tx) = self.tx.lock().unwrap().as_ref() {
-            let _ = tx.send(cmd);
+        let tx = self.tx.lock().unwrap().clone();
+        if let Some(tx) = tx {
+            if tx.send(cmd).is_err() {
+                log::warn!("WhatsApp command channel closed");
+                self.toast("Bağlantı kapalı, işlem tamamlanamadı");
+            }
             return;
         }
         match cmd {
+            Cmd::Tracked { chat, text, delivery } => {
+                self.send(Cmd::Send { chat, text, reply_to: None });
+                delivery.finish(true);
+            }
+            Cmd::EditedPhoto { .. } => self.toast("Bunun için bağlantı gerekiyor"),
             Cmd::Send { chat, text, reply_to } => {
                 let mut data = self.data.lock().unwrap();
                 let quote = reply_to.and_then(|rid| {
@@ -269,8 +278,6 @@ struct Models {
     hot: std::collections::VecDeque<String>,
     /// What the files of each shown media message looked like, by id.
     views: HashMap<String, (String, crate::media::MediaView)>,
-    /// When the last page of older messages was added.
-    last_older: Option<std::time::Instant>,
     /// The open chat whose first message is on screen: nothing older to read.
     chat_start: Option<String>,
     /// `Shared::history_gen` when `chat_start` was set.
@@ -296,6 +303,7 @@ thread_local! {
     static REFRESH_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Full pictures being decoded on a worker thread, by cache key.
     static DECODING: RefCell<std::collections::HashSet<String>> = RefCell::default();
+    static BAD_PICTURES: RefCell<std::collections::HashSet<String>> = RefCell::default();
     /// Waveform bars per message, reused so an unchanged message compares
     /// equal and the list is not rebuilt.
     static WAVES: RefCell<HashMap<String, (Vec<u8>, ModelRc<f32>)>> = RefCell::default();
@@ -625,9 +633,6 @@ fn install_background(app: &AppWindow, saved: &str) {
     });
 }
 
-/// Least time between two pages of older messages.
-const OLDER_GAP_MS: u64 = 250;
-
 /// Bubbles added to the open chat at a time.
 pub const PAGE: usize = 60;
 /// The most bubbles on screen at once. Scrolling further up drops the
@@ -651,16 +656,12 @@ fn load_older(app: &AppWindow, s: &Arc<Shared>) {
     }
     // Every scroll step near the top asks again; one page at a time, and no
     // more database reads once the start of the chat was reached.
-    let now = std::time::Instant::now();
     let busy = MODELS.with_borrow(|m| {
-        (m.chat_start.as_deref() == Some(chat.as_str()) && m.start_gen == s.history_gen.load(Ordering::Relaxed))
-            || m.last_older.is_some_and(|t| now.duration_since(t) < std::time::Duration::from_millis(OLDER_GAP_MS))
+        m.chat_start.as_deref() == Some(chat.as_str()) && m.start_gen == s.history_gen.load(Ordering::Relaxed)
     });
     if busy {
         return;
     }
-    MODELS.with_borrow_mut(|m| m.last_older = Some(now));
-    let offset = app.invoke_bottom_offset();
     // Messages above the first one on screen.
     let hidden = {
         let data = s.data.lock().unwrap();
@@ -683,20 +684,7 @@ fn load_older(app: &AppWindow, s: &Arc<Shared>) {
         });
         return;
     }
-    MODELS.with_borrow_mut(|m| m.limit += PAGE);
-    refresh_messages(app, s);
-    app.set_show_jump(false);
-    {
-        let _t = crate::perf::span("yerleşim");
-        app.invoke_keep_bottom_offset(offset);
-    }
-    // Past the cap, the newest rows (far below the view) go, so the window
-    // slides up instead of growing. The view keeps its place from the top.
-    let over = MODELS.with_borrow(|m| m.limit.saturating_sub(MAX_SHOWN));
-    if over > 0 {
-        slide_window(&chat, s, -(over as isize));
-        refresh_messages(app, s);
-    }
+    page_messages(app, s, &chat, false);
 }
 
 /// Past the oldest message on this computer, asks the phone for older
@@ -723,22 +711,34 @@ fn ask_phone_for_older(s: &Arc<Shared>, chat: &str) {
     }
 }
 
-/// Moves the bottom of the window of shown messages by `by` messages
-/// (negative: towards older) and shrinks or grows `limit` to match.
-fn slide_window(chat: &str, s: &Arc<Shared>, by: isize) {
+/// Compute both edges before publishing a single model change. At the
+/// beginning/end of history the last page may be shorter than PAGE.
+fn page_messages(app: &AppWindow, s: &Arc<Shared>, chat: &str, newer: bool) {
     let data = s.data.lock().unwrap();
     let Some(c) = data.chats.get(chat) else { return };
-    MODELS.with_borrow_mut(|m| {
+    let anchor = MODELS.with_borrow_mut(|m| {
         let end = window_end(m, &c.msgs);
-        let new_end = (end as isize + by).clamp(1, c.msgs.len() as isize) as usize;
+        let start = end.saturating_sub(m.limit);
+        let (first, new_end) = if newer {
+            let next = (end + PAGE).min(c.msgs.len());
+            (start.max(next.saturating_sub(MAX_SHOWN)), next)
+        } else {
+            let first = start.saturating_sub(PAGE);
+            (first, end.min(first + MAX_SHOWN))
+        };
+        if new_end <= first { return None; }
+        let edge = if newer { m.messages.row_count().saturating_sub(1) } else { 0 };
+        let anchor = m.messages.row_data(edge).filter(|row|
+            c.msgs[first..new_end].iter().any(|msg| msg.id == row.id.as_str()));
         m.to_id = (new_end < c.msgs.len()).then(|| c.msgs[new_end - 1].id.clone());
         m.to_ts = c.msgs[new_end - 1].ts;
-        if by < 0 {
-            m.limit = m.limit.saturating_sub(end - new_end).max(PAGE);
-        } else {
-            m.limit += new_end - end;
-        }
+        m.limit = new_end - first;
+        m.chat_start = None;
+        anchor
     });
+    drop(data);
+    if let Some(row) = anchor { app.invoke_anchor_page(row.id, newer); }
+    refresh_messages(app, s);
 }
 
 /// Scrolled to the bottom of a window slid up: brings back a page of newer
@@ -746,27 +746,10 @@ fn slide_window(chat: &str, s: &Arc<Shared>, by: isize) {
 fn load_newer(app: &AppWindow, s: &Arc<Shared>) {
     let _t = crate::perf::span("yeni sayfa");
     let chat = app.get_current_chat_id().to_string();
-    let now = std::time::Instant::now();
-    let busy = MODELS.with_borrow(|m| {
-        m.to_id.is_none()
-            || m.last_older.is_some_and(|t| now.duration_since(t) < std::time::Duration::from_millis(OLDER_GAP_MS))
-    });
-    if chat.is_empty() || busy {
+    if chat.is_empty() || MODELS.with_borrow(|m| m.to_id.is_none()) {
         return;
     }
-    MODELS.with_borrow_mut(|m| {
-        m.last_older = Some(now);
-        m.chat_start = None;
-    });
-    slide_window(&chat, s, PAGE as isize);
-    refresh_messages(app, s);
-    let offset = app.invoke_bottom_offset();
-    MODELS.with_borrow_mut(|m| m.limit = m.limit.min(MAX_SHOWN));
-    refresh_messages(app, s);
-    {
-        let _t = crate::perf::span("yerleşim");
-        app.invoke_keep_bottom_offset(offset);
-    }
+    page_messages(app, s, &chat, true);
 }
 
 /// The jump button: back to the newest messages.
@@ -1831,6 +1814,13 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
         // newest message: that must not move the view.)
         if m.shown.0 == key.0 && m.shown.2 != key.2 && chat.msgs.last().is_some_and(|x| x.from_me) {
             m.to_id = None;
+        } else if m.shown.0 == key.0 && !was_at_bottom && m.to_id.is_none() && key.1 > m.limit
+            && key.2 != m.shown.2 && key.1 >= m.shown.1
+            && let Some(last) = chat.msgs.iter().rev().find(|x| x.id == m.shown.2)
+        {
+            // Incoming messages must not evict the top row while reading.
+            m.to_id = Some(last.id.clone());
+            m.to_ts = last.ts;
         }
         let end = window_end(m, &chat.msgs);
         if end == chat.msgs.len() {
@@ -1882,7 +1872,10 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
                 used.borrow_mut().insert(msg.id.clone());
                 shown
             },
-            |msg| card_picture(&mut thumbs.borrow_mut(), &media_dir, &msg.id),
+            |msg| {
+                used.borrow_mut().insert(format!("card:{}", msg.id));
+                card_picture(&mut thumbs.borrow_mut(), &media_dir, &msg.id)
+            },
             |msg| crate::sticker_anim::animated(&media_dir, &msg.id),
         );
         m.thumbs = thumbs.into_inner();
@@ -1893,9 +1886,9 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
             item.unread_label = format!("{n} okunmamış mesaj").into();
         }
         // Decoded photos stay in memory only while their bubble is shown;
-        // profile pictures, stickers and link cards are small and kept.
+        // profile pictures and picker stickers are reused across chats.
         let used = used.into_inner();
-        m.thumbs.retain(|k, _| !is_media_key(k) || used.contains(k));
+        m.thumbs.retain(|k, _| used.contains(k) || (!is_media_key(k) && !k.starts_with("card:")));
         m.views = views.into_inner();
         m.views.retain(|k, _| used.contains(k));
         update_items(&m.messages, msgs);
@@ -1925,16 +1918,17 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
     });
     drop(msgs_t);
 
-    let picker = data.picker_stickers();
-    if MODELS.with_borrow(|m| m.sticker_ids != picker) {
-        let items: Vec<StickerItem> = picker
-            .iter()
-            .filter_map(|id| {
-                let img = MODELS.with_borrow_mut(|m| thumb_for(&mut m.thumbs, &media_dir, id))?;
-                Some(StickerItem { id: id.clone().into(), image: img, favorite: data.favorite_stickers.contains(id) })
-            })
-            .collect();
+    if !MESSAGES_ONLY.get() {
+        let picker = data.picker_stickers();
         MODELS.with_borrow_mut(|m| {
+            if m.sticker_ids == picker { return; }
+            for id in std::mem::take(&mut m.sticker_ids) {
+                if !picker.contains(&id) { m.thumbs.remove(&id); }
+            }
+            let items: Vec<StickerItem> = picker.iter().filter_map(|id| {
+                let image = thumb_for(&mut m.thumbs, &media_dir, id)?;
+                Some(StickerItem { id: id.clone().into(), image, favorite: data.favorite_stickers.contains(id) })
+            }).collect();
             m.stickers.set_vec(items);
             m.sticker_ids = picker;
         });
@@ -1972,14 +1966,18 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
     crate::account::sync_ui(app, &data);
     drop(presence);
     drop(data);
-    crate::schedule::sync_ui(app, s);
-    crate::ai::sync_ui(app, s);
+    if !MESSAGES_ONLY.get() {
+        crate::schedule::sync_ui(app, s);
+        crate::ai::sync_ui(app, s);
+    }
 
     if scroll {
         // Let the layout pick up the new content height first.
+        let chat = app.get_current_chat_id();
         let weak = app.as_weak();
         slint::Timer::single_shot(std::time::Duration::from_millis(16), move || {
             if let Some(app) = weak.upgrade() {
+                if app.get_current_chat_id() != chat || app.get_windowed() { return; }
                 match to_unread {
                     Some(n) => app.invoke_scroll_to_unread(n),
                     None => app.invoke_scroll_to_bottom(),
@@ -2055,7 +2053,8 @@ fn shown_media(
         if let Some(img) = cache.get(&key) {
             return Some(img.clone());
         }
-        let img = load_scaled(p, PICTURE_SIDE)?;
+        let side = if m.media == "sticker" { 224 } else { PICTURE_SIDE };
+        let img = load_scaled(p, side)?;
         cache.insert(key.clone(), img.clone());
         Some(img)
     });
@@ -2071,9 +2070,9 @@ fn shown_media(
 const PICTURE_SIDE: u32 = 480;
 /// Media messages at the bottom of the open chat that always get their
 /// full picture.
-const SHARP_NEWEST: usize = 12;
+const SHARP_NEWEST: usize = 4;
 /// Media scrolled near the view that keep their full picture.
-const HOT: usize = 12;
+const HOT: usize = 8;
 /// Bubbles the unread separator may add to the first page.
 const UNREAD_PAGE_MAX: usize = 150;
 
@@ -2085,9 +2084,9 @@ pub(crate) fn load_scaled(path: &std::path::Path, side: u32) -> Option<Image> {
 
 /// The pixels of `load_scaled`; works on any thread.
 fn decode_scaled(path: &std::path::Path, side: u32) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> {
-    let img = image::open(path).ok()?;
+    let img = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
     let img = if img.width() > side || img.height() > side { img.thumbnail(side, side) } else { img };
-    let rgba = img.to_rgba8();
+    let rgba = img.into_rgba8();
     Some(slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(rgba.as_raw(), rgba.width(), rgba.height()))
 }
 
@@ -2133,18 +2132,25 @@ fn refresh_soon() {
 /// small thumbnail until it is ready. Decoding a photo takes tens of
 /// milliseconds: on the UI thread that stalls scrolling.
 fn decode_later(path: PathBuf, key: String) {
-    if !DECODING.with_borrow_mut(|d| d.insert(key.clone())) {
+    // Only two full-size source images at once. Completion refreshes the
+    // current page, so fast scrolling never builds up a queue of old pages.
+    if BAD_PICTURES.with_borrow(|bad| bad.contains(&key))
+        || !DECODING.with_borrow_mut(|d| d.len() < 2 && d.insert(key.clone())) {
         return;
     }
     std::thread::spawn(move || {
         let pixels = decode_scaled(&path, PICTURE_SIDE);
         let _ = slint::invoke_from_event_loop(move || {
-            // A picture that fails stays listed: it is not tried again.
+            DECODING.with_borrow_mut(|d| d.remove(&key));
             if let Some(buf) = pixels {
-                DECODING.with_borrow_mut(|d| d.remove(&key));
                 MODELS.with_borrow_mut(|m| m.thumbs.insert(key, Image::from_rgba8(buf)));
-                refresh_soon();
+            } else {
+                BAD_PICTURES.with_borrow_mut(|bad| {
+                    if bad.len() >= 256 { bad.clear(); }
+                    bad.insert(key);
+                });
             }
+            refresh_soon();
         });
     });
 }
@@ -2159,7 +2165,7 @@ fn card_picture(cache: &mut HashMap<String, Image>, dir: &std::path::Path, id: &
     if !path.is_file() {
         return None;
     }
-    let img = Image::load_from_path(&path).ok()?;
+    let img = load_scaled(&path, 360)?;
     cache.insert(key, img.clone());
     Some(img)
 }
@@ -2173,7 +2179,7 @@ fn thumb_for(cache: &mut HashMap<String, Image>, dir: &std::path::Path, id: &str
         .iter()
         .map(|ext| dir.join(format!("{stem}.{ext}")))
         .filter(|p| p.exists())
-        .find_map(|p| Image::load_from_path(&p).ok())?;
+        .find_map(|p| load_scaled(&p, 112))?;
     cache.insert(id.to_string(), img.clone());
     Some(img)
 }
@@ -2187,7 +2193,7 @@ pub(crate) fn set_photo(item: &mut ChatItem, data: &Data, media_dir: &std::path:
             return Some(img.clone());
         }
         let path = avatar_path(media_dir, &item.id);
-        let img = Image::load_from_path(&path).ok()?;
+        let img = load_scaled(&path, 96)?;
         m.thumbs.insert(key, img.clone());
         Some(img)
     });
