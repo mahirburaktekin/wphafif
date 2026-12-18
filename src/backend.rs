@@ -106,6 +106,7 @@ pub enum Cmd {
     StatusReply { id: String, text: String },
     /// Profile pictures of people with statuses (who may have no chat).
     StatusAvatars { keys: Vec<String> },
+    GroupAvatars { keys: Vec<String> },
     /// Something that happens to a call (see `call::step`).
     Call(crate::call::Ev),
     Quit,
@@ -623,6 +624,12 @@ async fn remote(s: Arc<Shared>, client: Arc<Client>, cmd: Cmd) {
             }
             Cmd::StatusReply { id, text } => {
                 crate::status::reply(s.clone(), Some(client), id, text).await;
+                Ok(())
+            }
+            Cmd::GroupAvatars { keys } => {
+                for k in &keys {
+                    fetch_avatar(&s, &client, k, 24 * 3600).await;
+                }
                 Ok(())
             }
             Cmd::StatusAvatars { keys } => {

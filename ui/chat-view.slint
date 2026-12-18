@@ -486,6 +486,18 @@ component Bubble inherits VerticalLayout {
 
     HorizontalLayout {
         alignment: msg.mine ? LayoutAlignment.end : LayoutAlignment.start;
+        if root.group && !msg.mine: Rectangle {
+            width: 40px;
+            min-height: msg.show-sender ? 32px : 0px;
+            if msg.show-sender && root.near: Avatar {
+                y: 0px;
+                size: 32px;
+                picture: msg.sender-photo;
+                has-picture: msg.sender-photo.width > 0;
+                initial: msg.sender-initial;
+                tint: #5975a3;
+            }
+        }
         bubble := Rectangle {
             max-width: root.max-bubble-width;
             background: root.sticker ? transparent : msg.deleted ? #ffffff10 : msg.mine ? Theme.bubble-out : Theme.bubble-in;

@@ -292,6 +292,7 @@ struct Models {
     thumbs: HashMap<String, Image>,
     stickers: Rc<VecModel<StickerItem>>,
     sticker_ids: Vec<String>,
+    requested_avatars: std::collections::HashSet<String>,
 }
 
 thread_local! {
@@ -1782,6 +1783,7 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
     // Read before the message list changes: were we following the newest?
     let was_at_bottom = app.invoke_at_bottom();
     let mut to_unread = None;
+    let mut avatars = Vec::new();
     let msgs_t = crate::perf::span("mesaj satırları");
     let scroll = MODELS.with_borrow_mut(|m| {
         if let Some((items, tiles)) = lists {
@@ -1879,6 +1881,21 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
             |msg| crate::sticker_anim::animated(&media_dir, &msg.id),
         );
         m.thumbs = thumbs.into_inner();
+        if chat.is_group() {
+            for (row, msg) in msgs.iter_mut().zip(&chat.msgs[from..end]) {
+                if !row.show_sender || msg.sender_id.is_empty() { continue; }
+                let id = data.resolve(&msg.sender_id);
+                let mut photo = cached_photo(&mut m.thumbs, &data, &media_dir, id);
+                if photo.is_none() && id != msg.sender_id && !data.avatars.contains_key(id) {
+                    photo = cached_photo(&mut m.thumbs, &data, &media_dir, &msg.sender_id);
+                }
+                if let Some(photo) = photo {
+                    row.sender_photo = photo;
+                } else if app.get_online() && m.requested_avatars.insert(id.to_owned()) {
+                    avatars.push(id.to_owned());
+                }
+            }
+        }
         crate::select::mark(&chat.id, &mut msgs);
         if let Some((_, id, n)) = &mark
             && let Some(item) = msgs.iter_mut().find(|x| x.id == id.as_str())
@@ -1966,6 +1983,11 @@ pub fn refresh(app: &AppWindow, s: &Shared) {
     crate::account::sync_ui(app, &data);
     drop(presence);
     drop(data);
+    if !avatars.is_empty() && let Some(tx) = s.tx.lock().unwrap().as_ref() {
+        if tx.send(Cmd::GroupAvatars { keys: avatars }).is_err() {
+            log::debug!("avatar request channel closed");
+        }
+    }
     if !MESSAGES_ONLY.get() {
         crate::schedule::sync_ui(app, s);
         crate::ai::sync_ui(app, s);
@@ -2186,21 +2208,20 @@ fn thumb_for(cache: &mut HashMap<String, Image>, dir: &std::path::Path, id: &str
 
 /// Fills in the profile picture the WhatsApp side saved for this chat.
 pub(crate) fn set_photo(item: &mut ChatItem, data: &Data, media_dir: &std::path::Path) {
-    let Some(pic) = data.avatars.get(item.id.as_str()).filter(|p| !p.is_empty()) else { return };
-    let key = format!("avatar:{}:{pic}", item.id);
-    let img = MODELS.with_borrow_mut(|m| {
-        if let Some(img) = m.thumbs.get(&key) {
-            return Some(img.clone());
-        }
-        let path = avatar_path(media_dir, &item.id);
-        let img = load_scaled(&path, 96)?;
-        m.thumbs.insert(key, img.clone());
-        Some(img)
-    });
+    let img = MODELS.with_borrow_mut(|m| cached_photo(&mut m.thumbs, data, media_dir, &item.id));
     if let Some(img) = img {
         item.photo = img;
         item.has_photo = true;
     }
+}
+
+fn cached_photo(cache: &mut HashMap<String, Image>, data: &Data, dir: &std::path::Path, id: &str) -> Option<Image> {
+    let pic = data.avatars.get(id).filter(|p| !p.is_empty())?;
+    let key = format!("avatar:{id}:{pic}");
+    if let Some(img) = cache.get(&key) { return Some(img.clone()); }
+    let img = load_scaled(&avatar_path(dir, id), 96)?;
+    cache.insert(key, img.clone());
+    Some(img)
 }
 
 pub fn avatar_path(media_dir: &std::path::Path, chat: &str) -> PathBuf {
@@ -2363,8 +2384,9 @@ pub fn message_items_from(
         };
         prev_day = day;
         let sender = data.sender_name(m);
-        let show_sender = group && !m.from_me && prev_sender != Some(sender);
-        prev_sender = Some(sender);
+        let identity = if m.sender_id.is_empty() { sender } else { data.resolve(&m.sender_id) };
+        let show_sender = group && !m.from_me && prev_sender != Some(identity);
+        prev_sender = (!m.from_me).then_some(identity);
         let shown = if m.deleted || m.media.is_empty() { MediaShown::default() } else { media(m) };
         let image = shown.picture.clone();
         let quote = m.quote.as_ref().filter(|_| !m.deleted);
@@ -2395,6 +2417,8 @@ pub fn message_items_from(
             mine: m.from_me,
             sender: sender.into(),
             show_sender,
+            sender_initial: if show_sender { initial(sender).into() } else { Default::default() },
+            sender_photo: Image::default(),
             day_label: day_label.into(),
             status: status_name(m).into(),
             deleted: m.deleted,

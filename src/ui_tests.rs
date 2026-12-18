@@ -590,6 +590,33 @@ fn sticker_picker_lists_and_sends() {
 }
 
 #[test]
+fn group_photo_only_on_first_message_per_sender() {
+    let t = setup("group");
+    let dir = t.s.media_dir();
+    std::fs::create_dir_all(dir.join("avatars")).unwrap();
+    let id = "123@s.whatsapp.net";
+    image::RgbImage::new(48, 48).save(ui::avatar_path(&dir, id)).unwrap();
+    {
+        let mut d = t.s.data.lock().unwrap();
+        d.avatars.insert(id.into(), "pic".into());
+        let now = chrono::Utc::now().timestamp();
+        for (i, sender) in [id, id, "456@s.whatsapp.net", id].iter().enumerate() {
+            d.add_msg(GROUP, store::Msg {
+                id: format!("avatar-{i}"), sender_id: sender.to_string(), sender: "Ali".into(),
+                text: "test".into(), ts: now + 100 + i as i64, ..Default::default()
+            });
+        }
+    }
+    t.refresh();
+    assert_eq!(t.msg("avatar-0").sender_photo.size().width, 48);
+    assert!(!t.msg("avatar-1").show_sender);
+    assert_eq!(t.msg("avatar-1").sender_photo.size().width, 0);
+    assert!(t.msg("avatar-2").show_sender);
+    assert_eq!(t.msg("avatar-2").sender_initial, "A");
+    assert_eq!(t.msg("avatar-3").sender_photo.size().width, 48);
+}
+
+#[test]
 fn received_sticker_shows_picture() {
     let t = setup("group");
     let st = t.msg("st0");
